@@ -32,13 +32,14 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "",
     "def seventh_axis_program():",
     `  set_tcp(p[0, 0, ${fmt(ARM.tool)}, 0, 0, 0])`,
-    "  set_payload(1.5)",
+    "  set_payload(0.0)",
     `  home = ${urPose(HOME)}`,
     `  v_move = ${v}  # m/s`,
     "  v_slow = 0.150  # m/s, approach and retreat",
     "  a_lin = 0.8",
     "  a_joint = 1.2",
     "  v_joint = 1.05",
+    "  v_joint_slow = 0.5  # rad/s, carrying something fragile",
     "",
     "  set_digital_out(0, False)  # gripper open",
     "  movej(home, a=a_joint, v=v_joint)",
@@ -50,7 +51,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
         lines.push("", `  # ${c.text}`);
         break;
       case "movej":
-        lines.push(`  movej(${urPose(c.pose)}, a=a_joint, v=v_joint)`);
+        lines.push(`  movej(${urPose(c.pose)}, a=a_joint, v=${c.slow ? "v_joint_slow" : "v_joint"})`);
         break;
       case "movel":
         lines.push(`  movel(${urPose(c.pose)}, a=a_lin, v=${c.slow ? "v_slow" : "v_move"})`);
@@ -60,6 +61,19 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
         break;
       case "sleep":
         lines.push(`  sleep(${c.seconds.toFixed(2)})`);
+        break;
+      case "payload":
+        lines.push(`  set_payload(${c.kg.toFixed(1)})`);
+        break;
+      case "cycle":
+        lines.push(
+          "  set_digital_out(1, True)  # CNC cycle start",
+          "  sleep(0.20)",
+          "  set_digital_out(1, False)",
+          `  while not get_digital_in(1):  # wait for cycle complete, about ${c.seconds.toFixed(0)} s in simulation`,
+          "    sync()",
+          "  end",
+        );
         break;
     }
   }
