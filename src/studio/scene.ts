@@ -62,7 +62,7 @@ export class CellScene {
   /** Boxes riding the belt: when they set off, from where, and for how long. */
   private readonly arrivals = new Map<string, { t0: number; fromX: number; seconds: number }>();
 
-  // Poly Haven models (CC0): cardboard box and crate templates, plus set dressing
+  // Poly Haven models (CC0): cardboard box and crate templates
   private readonly templates: { box?: THREE.Object3D; crate?: THREE.Object3D } = {};
   private pmrem!: THREE.PMREMGenerator;
 
@@ -360,7 +360,7 @@ export class CellScene {
     if (this.cutLight) this.cutLight.intensity = spindle ? 1.4 + Math.sin(time * 37) * 0.5 : 0;
   }
 
-  /** Real lighting from a machine-shop HDRI, textured boxes and crate, and props around the cell. */
+  /** Real lighting from a machine-shop HDRI, and textured boxes and crate. */
   private async loadAssets(): Promise<void> {
     new HDRLoader().load("/models/shop.hdr", (tex) => {
       tex.mapping = THREE.EquirectangularReflectionMapping;
@@ -374,9 +374,7 @@ export class CellScene {
         .loadAsync(`/models/${name}.glb`)
         .then((g) => g.scene)
         .catch(() => null);
-    const [box, crate, chest, cart, lamp, shelf, barrel] = await Promise.all(
-      ["box", "crate", "tool-chest", "cart", "lamp", "shelf", "barrel"].map(get),
-    );
+    const [box, crate] = await Promise.all(["box", "crate"].map(get));
     // Fit the templates to the collision sizes the planner uses.
     if (box) this.templates.box = fit(box, KINDS.box, Math.PI / 2);
     if (crate) this.templates.crate = fit(crate, KINDS.crate, 0);
@@ -390,28 +388,6 @@ export class CellScene {
     this.finishedParts.clear();
     if (this.lastState) this.syncObjects(this.lastState);
 
-    const prop = (obj: THREE.Object3D | null, x: number, z: number, turn: number, y = 0) => {
-      if (!obj) return;
-      obj.position.set(x, y, z);
-      obj.rotation.y = turn;
-      obj.traverse((m) => {
-        m.castShadow = true;
-        m.receiveShadow = true;
-      });
-      this.scene.add(obj);
-    };
-    prop(shelf, -1.9, -1.75, Math.PI / 4);
-    prop(chest, 1.95, -1.55, -Math.PI / 5);
-    prop(cart, -2.45, 0.9, Math.PI / 2.4);
-    prop(barrel, -2.2, -0.55, 0);
-    prop(barrel?.clone() ?? null, -2.55, -0.05, 1.2);
-    // Work lights hang behind the conveyor, clear of the default camera.
-    for (const x of [-1.1, 1.1]) {
-      prop(lamp?.clone() ?? null, x, -1.45, 0, 2.55);
-      const light = new THREE.PointLight(0xffd9a8, 2.4, 6, 2);
-      light.position.set(x, 2.6, -1.45);
-      this.scene.add(light);
-    }
   }
 
   private makeObject(o: ObjectState): THREE.Object3D {
