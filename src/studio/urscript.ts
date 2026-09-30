@@ -1,0 +1,69 @@
+import { ARM } from "./kinematics.ts";
+import type { Pose } from "./kinematics.ts";
+import { HOME, type Program } from "./motion.ts";
+
+// URScript uses a z-up base frame in metres; the Studio is y-up.
+// UR (x, y, z) = Studio (x, -z, y). A tool pointing straight down with yaw psi
+// about +z is a half turn about the axis (-sin(psi/2), cos(psi/2), 0).
+function urPose(p: Pose): string {
+  const rx = -Math.PI * Math.sin(p.yaw / 2);
+  const ry = Math.PI * Math.cos(p.yaw / 2);
+  return `p[${[p.x, -p.z, p.y, rx, ry, 0].map(fmt).join(", ")}]`;
+}
+
+function fmt(n: number): string {
+  const v = Math.abs(n) < 5e-5 ? 0 : n;
+  return v.toFixed(4);
+}
+
+export interface ScriptMeta {
+  instruction: string;
+  generatedAt: Date;
+}
+
+export function toURScript(program: Program, meta: ScriptMeta): string {
+  const v = (program.speed / 1000).toFixed(3);
+  const lines = [
+    "# Seventh Axis program",
+    `# Generated ${meta.generatedAt.toISOString()} from:`,
+    `#   "${meta.instruction.replace(/\s+/g, " ").slice(0, 200)}"`,
+    `# Simulated cycle time ${program.cycleTime.toFixed(1)} s, TCP speed capped at ${program.speed} mm/s.`,
+    "# Review in simulation on the teach pendant before running on the arm.",
+    "",
+    "def seventh_axis_program():",
+    `  set_tcp(p[0, 0, ${fmt(ARM.tool)}, 0, 0, 0])`,
+    "  set_payload(1.5)",
+    `  home = ${urPose(HOME)}`,
+    `  v_move = ${v}  # m/s`,
+    "  v_slow = 0.150  # m/s, approach and retreat",
+    "  a_lin = 0.8",
+    "  a_joint = 1.2",
+    "  v_joint = 1.05",
+    "",
+    "  set_digital_out(0, False)  # gripper open",
+    "  movej(home, a=a_joint, v=v_joint)",
+  ];
+
+  for (const c of program.commands) {
+    switch (c.kind) {
+      case "comment":
+        lines.push("", `  # ${c.text}`);
+        break;
+      case "movej":
+        lines.push(`  movej(${urPose(c.pose)}, a=a_joint, v=v_joint)`);
+        break;
+      case "movel":
+        lines.push(`  movel(${urPose(c.pose)}, a=a_lin, v=${c.slow ? "v_slow" : "v_move"})`);
+        break;
+      case "gripper":
+        lines.push(`  set_digital_out(0, ${c.close ? "True" : "False"})  # gripper ${c.close ? "close" : "open"}`);
+        break;
+      case "sleep":
+        lines.push(`  sleep(${c.seconds.toFixed(2)})`);
+        break;
+    }
+  }
+
+  lines.push("end", "", "seventh_axis_program()", "");
+  return lines.join("\n");
+}
