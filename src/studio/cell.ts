@@ -135,8 +135,8 @@ export interface ObjectState {
   fragile?: boolean;
   damaged?: boolean;
   finished?: boolean;
-  /** Where it came to rest when location is "floor" (after a throw): x, y, z and yaw. */
-  pose?: [number, number, number, number];
+  /** Where it came to rest when location is "floor" (after a throw): x, y, z and a quaternion. */
+  pose?: [number, number, number, number, number, number, number];
 }
 
 const INITIAL: ObjectState[] = [
@@ -219,7 +219,7 @@ export class CellState {
   }
 
   /** Leave an object lying on the floor. */
-  drop(id: string, pose: [number, number, number, number]): void {
+  drop(id: string, pose: [number, number, number, number, number, number, number]): void {
     const o = this.objects.get(id);
     if (o) Object.assign(o, { location: "floor", slot: -1, layer: 0, pose });
   }
@@ -281,13 +281,13 @@ export class CellState {
           ...(o.color ? { color: o.color } : {}),
           size_mm: [k.w * 1000, k.h * 1000, k.d * 1000],
           weight_kg: k.kg,
-          at: o.location,
+          at: o.location === "floor" && o.pose ? restingIn(o.pose) : o.location,
           slot: o.slot,
           layer: o.layer,
           ...(o.fragile ? { fragile: true } : {}),
           ...(o.kind === "box" ? { condition: o.damaged ? ("damaged" as const) : ("ok" as const) } : {}),
           ...(o.kind === "billet" ? { state: o.finished ? ("finished" as const) : ("raw" as const) } : {}),
-          ...(o.location === "floor" && o.pose ? { within_reach: Math.hypot(o.pose[0], o.pose[2]) < 1.15 } : {}),
+          ...(o.location === "floor" && o.pose ? { within_reach: isGrabbable(o.pose) } : {}),
         };
       }),
     };
@@ -328,3 +328,23 @@ export const FIXTURES: Aabb[] = [
   slab(cncX + cncW / 2, cncZ, WALL, cncD, -0.1, CNC.wallTop),
   slab(0, 0, 0.36, 0.36, FLOOR_Y, 0), // pedestal
 ];
+
+/** A loose object can be picked if it's upright (within about 15°) and in reach. */
+export function isGrabbable(pose: number[]): boolean {
+  const [x, , z, qx, , qz] = pose;
+  const up = 1 - 2 * (qx * qx + qz * qz);
+  // Square to the gripper too (boxes are symmetric under a half turn).
+  const [, , , , qy, , qw] = pose;
+  const yaw = 2 * Math.atan2(qy, qw);
+  return up > 0.96 && Math.cos(2 * yaw) > 0.9 && Math.hypot(x, z) < 1.15 && Math.hypot(x, z) > 0.3;
+}
+
+/** Name the place a loose object ended up in, if it landed in one. */
+export function restingIn(pose: number[]): string {
+  const [x, , z] = pose;
+  const inside = (cx: number, cz: number, w: number, d: number) => Math.abs(x - cx) < w / 2 && Math.abs(z - cz) < d / 2;
+  if (inside(BIN.center[0], BIN.center[1], BIN.size[0], BIN.size[1])) return "reject_bin";
+  if (inside(0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1])) return "pallet_a";
+  if (inside(-0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1])) return "pallet_b";
+  return "floor";
+}
