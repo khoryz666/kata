@@ -1,10 +1,16 @@
-import type { Color, SceneDescription, SceneLocation } from "../shared/plan.ts";
+import type { Color, ObjectKind, SceneDescription, SceneLocation } from "../shared/plan.ts";
 import { REACH } from "./kinematics.ts";
 
-// Palletising cell 1. Units are metres in the robot base frame (y up); the
-// base sits on a pedestal, so floor-level things have negative y.
+// Palletising and machine-tending cell 1. Units are metres in the robot base
+// frame (y up); the base sits on a pedestal, so floor-level things have negative y.
 
-export const BOX = { w: 0.26, h: 0.18, d: 0.2 } as const;
+export const KINDS: Record<ObjectKind, { w: number; h: number; d: number; kg: number }> = {
+  box: { w: 0.26, h: 0.18, d: 0.2, kg: 4.5 },
+  crate: { w: 0.26, h: 0.18, d: 0.2, kg: 14 },
+  billet: { w: 0.09, h: 0.14, d: 0.09, kg: 1.2 },
+};
+export const BOX = KINDS.box;
+export const PAYLOAD_KG = 10;
 export const PEDESTAL_HEIGHT = 0.6;
 export const FLOOR_Y = -PEDESTAL_HEIGHT;
 
@@ -27,6 +33,7 @@ export const LOCATIONS: LocationDef[] = [
     surface: 0.15,
     slots: conveyorSlots.length,
     max_layers: 1,
+    accepts: ["box", "crate"],
     slotXZ: conveyorSlots,
   },
   {
@@ -38,6 +45,7 @@ export const LOCATIONS: LocationDef[] = [
     surface: -0.45,
     slots: 4,
     max_layers: 4,
+    accepts: ["box", "crate"],
     slotXZ: [
       [0.58, 0.25],
       [0.86, 0.25],
@@ -54,6 +62,7 @@ export const LOCATIONS: LocationDef[] = [
     surface: -0.45,
     slots: 4,
     max_layers: 4,
+    accepts: ["box", "crate"],
     slotXZ: [
       [-0.58, 0.25],
       [-0.86, 0.25],
@@ -70,10 +79,42 @@ export const LOCATIONS: LocationDef[] = [
     surface: -0.53,
     slots: 2,
     max_layers: 2,
+    accepts: ["box", "billet"],
     slotXZ: [
       [-0.15, 0.8],
       [0.15, 0.8],
     ],
+  },
+  {
+    id: "parts_table",
+    kind: "table",
+    label: "Parts table",
+    labelMs: "Meja komponen",
+    labelZh: "零件台",
+    surface: -0.15,
+    slots: 6,
+    max_layers: 1,
+    accepts: ["billet"],
+    slotXZ: [
+      [0.67, -0.3],
+      [0.8, -0.3],
+      [0.93, -0.3],
+      [0.67, -0.1],
+      [0.8, -0.1],
+      [0.93, -0.1],
+    ],
+  },
+  {
+    id: "cnc",
+    kind: "machine",
+    label: "CNC machine",
+    labelMs: "Mesin CNC",
+    labelZh: "数控机床",
+    surface: -0.1,
+    slots: 1,
+    max_layers: 1,
+    accepts: ["billet"],
+    slotXZ: [[-0.86, -0.2]],
   },
 ];
 
@@ -81,22 +122,33 @@ export const LOCATION_BY_ID = new Map(LOCATIONS.map((l) => [l.id, l]));
 
 export const BIN = { center: [0, 0.8] as [number, number], size: [0.66, 0.34], wallTop: -0.12 };
 export const PALLET_SIZE = [0.62, 0.5] as const;
+export const PARTS_TABLE = { center: [0.8, -0.2] as [number, number], size: [0.44, 0.44] };
+export const CNC = { center: [-0.86, -0.2] as [number, number], size: [0.56, 0.52], wallTop: 0.2 };
 
-export interface BoxState {
+export interface ObjectState {
   id: string;
-  color: Color;
+  kind: ObjectKind;
+  color?: Color;
   location: string;
   slot: number;
   layer: number;
+  fragile?: boolean;
+  damaged?: boolean;
+  finished?: boolean;
 }
 
-const INITIAL: [string, Color][] = [
-  ["box_r1", "red"],
-  ["box_b1", "blue"],
-  ["box_r2", "red"],
-  ["box_y1", "yellow"],
-  ["box_r3", "red"],
-  ["box_b2", "blue"],
+const INITIAL: ObjectState[] = [
+  { id: "box_r1", kind: "box", color: "red", location: "conveyor", slot: 0, layer: 0 },
+  { id: "box_b1", kind: "box", color: "blue", location: "conveyor", slot: 1, layer: 0 },
+  { id: "box_r2", kind: "box", color: "red", location: "conveyor", slot: 2, layer: 0 },
+  { id: "box_y1", kind: "box", color: "yellow", location: "conveyor", slot: 3, layer: 0, fragile: true },
+  { id: "box_r3", kind: "box", color: "red", location: "conveyor", slot: 4, layer: 0 },
+  { id: "box_b2", kind: "box", color: "blue", location: "conveyor", slot: 5, layer: 0, damaged: true },
+  { id: "crate_1", kind: "crate", location: "pallet_b", slot: 3, layer: 0 },
+  { id: "billet_1", kind: "billet", location: "parts_table", slot: 0, layer: 0 },
+  { id: "billet_2", kind: "billet", location: "parts_table", slot: 1, layer: 0 },
+  { id: "billet_3", kind: "billet", location: "parts_table", slot: 2, layer: 0 },
+  { id: "billet_4", kind: "billet", location: "parts_table", slot: 3, layer: 0 },
 ];
 
 export interface Aabb {
@@ -105,35 +157,44 @@ export interface Aabb {
 }
 
 export class CellState {
-  readonly boxes: Map<string, BoxState>;
+  readonly objects: Map<string, ObjectState>;
 
-  constructor(boxes: BoxState[]) {
-    this.boxes = new Map(boxes.map((b) => [b.id, { ...b }]));
+  constructor(objects: ObjectState[]) {
+    this.objects = new Map(objects.map((o) => [o.id, { ...o }]));
   }
 
   static initial(): CellState {
-    return new CellState(
-      INITIAL.map(([id, color], slot) => ({ id, color, location: "conveyor", slot, layer: 0 })),
-    );
+    return new CellState(INITIAL);
   }
 
   clone(): CellState {
-    return new CellState([...this.boxes.values()]);
+    return new CellState([...this.objects.values()]);
   }
 
-  stack(location: string, slot: number): BoxState[] {
-    return [...this.boxes.values()]
-      .filter((b) => b.location === location && b.slot === slot)
+  get(id: string): ObjectState | undefined {
+    return this.objects.get(id);
+  }
+
+  stack(location: string, slot: number): ObjectState[] {
+    return [...this.objects.values()]
+      .filter((o) => o.location === location && o.slot === slot)
       .sort((a, b) => a.layer - b.layer);
   }
 
-  isTopmost(id: string): boolean {
-    const box = this.boxes.get(id);
-    if (!box) return false;
-    return !this.stack(box.location, box.slot).some((b) => b.layer > box.layer);
+  top(location: string, slot: number): ObjectState | undefined {
+    return this.stack(location, slot).at(-1);
   }
 
-  /** Where a box would land. Without a slot, fill the lowest stack first. */
+  isTopmost(id: string): boolean {
+    const o = this.objects.get(id);
+    if (!o) return false;
+    return !this.stack(o.location, o.slot).some((b) => b.layer > o.layer);
+  }
+
+  /**
+   * Where an object would land. Without a slot, fill the lowest stack first and
+   * never put anything on a fragile box.
+   */
   chooseSlot(location: string, slot?: number): { slot: number; layer: number } | null {
     const loc = LOCATION_BY_ID.get(location);
     if (!loc) return null;
@@ -143,36 +204,43 @@ export class CellState {
     }
     let best: number | null = null;
     for (let s = 0; s < loc.slots; s++) {
-      if (height(s) < loc.max_layers && (best === null || height(s) < height(best))) best = s;
+      if (height(s) >= loc.max_layers || this.top(location, s)?.fragile) continue;
+      if (best === null || height(s) < height(best)) best = s;
     }
     return best === null ? null : { slot: best, layer: height(best) };
   }
 
   move(id: string, location: string, slot: number, layer: number): void {
-    const box = this.boxes.get(id);
-    if (box) Object.assign(box, { location, slot, layer });
+    const o = this.objects.get(id);
+    if (o) Object.assign(o, { location, slot, layer });
   }
 
-  /** Centre of a box resting at (location, slot, layer). */
-  static centreAt(location: string, slot: number, layer: number): [number, number, number] {
+  finish(id: string): void {
+    const o = this.objects.get(id);
+    if (o?.kind === "billet") o.finished = true;
+  }
+
+  /** Centre of an object of this kind resting at (location, slot, layer). */
+  static centreAt(location: string, slot: number, layer: number, kind: ObjectKind = "box"): [number, number, number] {
     const loc = LOCATION_BY_ID.get(location)!;
     const [x, z] = loc.slotXZ[slot];
-    return [x, loc.surface + layer * BOX.h + BOX.h / 2, z];
+    const h = KINDS[kind].h;
+    return [x, loc.surface + layer * h + h / 2, z];
   }
 
   centre(id: string): [number, number, number] {
-    const b = this.boxes.get(id)!;
-    return CellState.centreAt(b.location, b.slot, b.layer);
+    const o = this.objects.get(id)!;
+    return CellState.centreAt(o.location, o.slot, o.layer, o.kind);
   }
 
-  boxAabb(id: string): Aabb {
-    return boxAabbAt(this.centre(id));
+  aabb(id: string): Aabb {
+    return aabbAt(this.centre(id), this.objects.get(id)!.kind);
   }
 
-  /** Static geometry plus every box except the ones listed. */
+  /** Static geometry plus every object except the ones listed. */
   obstacles(except: string[] = []): Aabb[] {
     const out: Aabb[] = [...FIXTURES];
-    for (const id of this.boxes.keys()) if (!except.includes(id)) out.push(this.boxAabb(id));
+    for (const id of this.objects.keys()) if (!except.includes(id)) out.push(this.aabb(id));
     return out;
   }
 
@@ -182,33 +250,44 @@ export class CellState {
 
   describe(): SceneDescription {
     return {
-      cell: "Palletising cell 1: a conveyor of boxes behind the robot, pallet A to its right, pallet B to its left, a reject bin in front.",
-      robot: { name: "6-axis collaborative arm", reach_mm: Math.round(REACH * 1000), payload_kg: 10 },
-      locations: LOCATIONS.map(({ id, kind, label, slots, max_layers }) => ({
+      cell:
+        "Cell 1: a conveyor of boxes behind the robot, pallet A to its right, pallet B to its left, a reject bin in front, " +
+        "a CNC machine back-left and a parts table of aluminium billets back-right. A camera at the conveyor flags damaged boxes.",
+      robot: { name: "6-axis collaborative arm", reach_mm: Math.round(REACH * 1000), payload_kg: PAYLOAD_KG },
+      locations: LOCATIONS.map(({ id, kind, label, slots, max_layers, accepts }) => ({
         id,
         kind,
         label,
         slots,
         max_layers,
+        accepts,
         fill: Array.from({ length: slots }, (_, s) => this.stack(id, s).length),
       })),
-      objects: [...this.boxes.values()].map((b) => ({
-        id: b.id,
-        kind: "box",
-        color: b.color,
-        size_mm: [BOX.w * 1000, BOX.h * 1000, BOX.d * 1000],
-        at: b.location,
-        slot: b.slot,
-        layer: b.layer,
-      })),
+      objects: [...this.objects.values()].map((o) => {
+        const k = KINDS[o.kind];
+        return {
+          id: o.id,
+          kind: o.kind,
+          ...(o.color ? { color: o.color } : {}),
+          size_mm: [k.w * 1000, k.h * 1000, k.d * 1000],
+          weight_kg: k.kg,
+          at: o.location,
+          slot: o.slot,
+          layer: o.layer,
+          ...(o.fragile ? { fragile: true } : {}),
+          ...(o.kind === "box" ? { condition: o.damaged ? ("damaged" as const) : ("ok" as const) } : {}),
+          ...(o.kind === "billet" ? { state: o.finished ? ("finished" as const) : ("raw" as const) } : {}),
+        };
+      }),
     };
   }
 }
 
-export function boxAabbAt([x, y, z]: [number, number, number]): Aabb {
+export function aabbAt([x, y, z]: [number, number, number], kind: ObjectKind = "box"): Aabb {
+  const { w, h, d } = KINDS[kind];
   return {
-    min: [x - BOX.w / 2, y - BOX.h / 2, z - BOX.d / 2],
-    max: [x + BOX.w / 2, y + BOX.h / 2, z + BOX.d / 2],
+    min: [x - w / 2, y - h / 2, z - d / 2],
+    max: [x + w / 2, y + h / 2, z + d / 2],
   };
 }
 
@@ -217,6 +296,8 @@ function slab(cx: number, cz: number, sx: number, sz: number, y0: number, y1: nu
 }
 
 const [binX, binZ] = BIN.center;
+const [cncX, cncZ] = CNC.center;
+const [cncW, cncD] = CNC.size;
 const WALL = 0.03;
 
 export const FIXTURES: Aabb[] = [
@@ -228,5 +309,11 @@ export const FIXTURES: Aabb[] = [
   slab(binX, binZ + BIN.size[1] / 2, BIN.size[0], WALL, FLOOR_Y, BIN.wallTop),
   slab(binX - BIN.size[0] / 2, binZ, WALL, BIN.size[1], FLOOR_Y, BIN.wallTop),
   slab(binX + BIN.size[0] / 2, binZ, WALL, BIN.size[1], FLOOR_Y, BIN.wallTop),
+  slab(PARTS_TABLE.center[0], PARTS_TABLE.center[1], PARTS_TABLE.size[0], PARTS_TABLE.size[1], FLOOR_Y, -0.15), // parts table
+  slab(cncX, cncZ, cncW, cncD, FLOOR_Y, -0.1), // CNC bed
+  slab(cncX, cncZ - cncD / 2, cncW, WALL, -0.1, CNC.wallTop), // CNC guarding
+  slab(cncX, cncZ + cncD / 2, cncW, WALL, -0.1, CNC.wallTop),
+  slab(cncX - cncW / 2, cncZ, WALL, cncD, -0.1, CNC.wallTop),
+  slab(cncX + cncW / 2, cncZ, WALL, cncD, -0.1, CNC.wallTop),
   slab(0, 0, 0.36, 0.36, FLOOR_Y, 0), // pedestal
 ];
