@@ -86,6 +86,9 @@ requestAnimationFrame(function frame(now: number) {
   requestAnimationFrame(frame);
 });
 
+// Lets the clip recorder frame shots during development; stripped from production builds.
+if (import.meta.env.DEV) Object.assign(window, { __studio: { scene } });
+
 // Conversation
 function addUser(text: string): void {
   const el = document.createElement("div");
