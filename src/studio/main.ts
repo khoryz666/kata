@@ -1,5 +1,7 @@
 import "../styles/base.css";
+import "../styles/site.css";
 import "../styles/studio.css";
+import { initConsent } from "../site/consent.ts";
 import type { Lang, Plan } from "../shared/plan.ts";
 import { CellState, LOCATION_BY_ID } from "./cell.ts";
 import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
@@ -79,7 +81,7 @@ function addBot(text: string, opts: { tag?: string; warn?: boolean; thinking?: b
   el.className = "msg-bot";
   const who = document.createElement("div");
   who.className = "who";
-  who.textContent = "SEVENTH AXIS";
+  who.textContent = "Seventh Axis";
   if (opts.tag) {
     const tag = document.createElement("span");
     tag.className = "tag";
@@ -141,7 +143,7 @@ async function send(instruction: string): Promise<void> {
   history.push({ role: "user", text: instruction });
   if (result.language !== lang) setLang(result.language);
 
-  const tag = result.source === "offline" ? "OFFLINE PLANNER" : undefined;
+  const tag = result.source === "offline" ? "offline planner" : undefined;
   if (result.question || result.steps.length === 0) {
     const text = result.question ?? result.reply;
     addBot(text, { tag });
@@ -323,10 +325,10 @@ els.copy.addEventListener("click", async () => {
   if (!visible) return;
   try {
     await navigator.clipboard.writeText(visible.innerText);
-    els.copy.textContent = "COPIED";
-    setTimeout(() => (els.copy.textContent = "COPY"), 1400);
+    els.copy.textContent = "Copied";
+    setTimeout(() => (els.copy.textContent = "Copy"), 1400);
   } catch {
-    els.copy.textContent = "COPY FAILED";
+    els.copy.textContent = "Copy failed";
   }
 });
 
@@ -403,13 +405,14 @@ if (speechSupported()) {
 }
 
 // Boot
+initConsent();
 setLang("en");
 addBot(UI.en.greeting);
 setPlayable(false);
 
 plannerMode().then((m) => {
   mode = m;
-  els.mode.textContent = m === "ai" ? "● AI PLANNER ONLINE" : "● OFFLINE PLANNER";
+  els.mode.textContent = m === "ai" ? "AI planner online" : "Offline planner";
   els.mode.className = `chip ${m === "ai" ? "chip-twin" : "chip-offline"}`;
   const q = new URLSearchParams(location.search).get("q");
   if (q) send(q.slice(0, 500));
