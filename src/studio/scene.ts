@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import type { Color } from "../shared/plan.ts";
 import {
@@ -56,7 +58,13 @@ export class CellScene {
   // Moving belt
   private readonly beltTexture = beltTexture();
   private beltSpeed = 0;
-  private readonly arrivals = new Map<string, number>();
+  private rideSpeed = 0.45;
+  /** Boxes riding the belt: when they set off, from where, and for how long. */
+  private readonly arrivals = new Map<string, { t0: number; fromX: number; seconds: number }>();
+
+  // Poly Haven models (CC0): cardboard box and crate templates, plus set dressing
+  private readonly templates: { box?: THREE.Object3D; crate?: THREE.Object3D } = {};
+  private pmrem!: THREE.PMREMGenerator;
 
   // Camera behaviour: a slow orbit until someone touches it, then optional follow.
   follow = true;
@@ -96,6 +104,7 @@ export class CellScene {
 
     // Soft studio reflections on every metal and painted surface
     const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.pmrem = pmrem;
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environmentIntensity = 0.45;
 
@@ -137,6 +146,7 @@ export class CellScene {
     this.addMachine();
     this.addPerson();
     this.world.add(this.robot.root);
+    void this.loadAssets();
 
     this.visionCamera.position.set(0, PEDESTAL_HEIGHT + 1.35, -0.62);
     this.visionCamera.lookAt(0, PEDESTAL_HEIGHT + 0.15, -0.72);
@@ -350,8 +360,94 @@ export class CellScene {
     if (this.cutLight) this.cutLight.intensity = spindle ? 1.4 + Math.sin(time * 37) * 0.5 : 0;
   }
 
+  /** Real lighting from a machine-shop HDRI, textured boxes and crate, and props around the cell. */
+  private async loadAssets(): Promise<void> {
+    new HDRLoader().load("/models/shop.hdr", (tex) => {
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      this.scene.environment = this.pmrem.fromEquirectangular(tex).texture;
+      this.scene.environmentIntensity = 0.6;
+      tex.dispose();
+    });
+    const loader = new GLTFLoader();
+    const get = (name: string) =>
+      loader
+        .loadAsync(`/models/${name}.glb`)
+        .then((g) => g.scene)
+        .catch(() => null);
+    const [box, crate, chest, cart, lamp, shelf, barrel] = await Promise.all(
+      ["box", "crate", "tool-chest", "cart", "lamp", "shelf", "barrel"].map(get),
+    );
+    // Fit the templates to the collision sizes the planner uses.
+    if (box) this.templates.box = fit(box, KINDS.box, Math.PI / 2);
+    if (crate) this.templates.crate = fit(crate, KINDS.crate, 0);
+    for (const mesh of this.meshes.values()) {
+      this.world.remove(mesh);
+      mesh.traverse((m) => {
+        if (m instanceof CSS2DObject) m.element.remove();
+      });
+    }
+    this.meshes.clear();
+    this.finishedParts.clear();
+    if (this.lastState) this.syncObjects(this.lastState);
+
+    const prop = (obj: THREE.Object3D | null, x: number, z: number, turn: number, y = 0) => {
+      if (!obj) return;
+      obj.position.set(x, y, z);
+      obj.rotation.y = turn;
+      obj.traverse((m) => {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      });
+      this.scene.add(obj);
+    };
+    prop(shelf, -1.9, -1.75, Math.PI / 4);
+    prop(chest, 1.95, -1.55, -Math.PI / 5);
+    prop(cart, -2.45, 0.9, Math.PI / 2.4);
+    prop(barrel, -2.2, -0.55, 0);
+    prop(barrel?.clone() ?? null, -2.55, -0.05, 1.2);
+    // Work lights hang behind the conveyor, clear of the default camera.
+    for (const x of [-1.1, 1.1]) {
+      prop(lamp?.clone() ?? null, x, -1.45, 0, 2.55);
+      const light = new THREE.PointLight(0xffd9a8, 2.4, 6, 2);
+      light.position.set(x, 2.6, -1.45);
+      this.scene.add(light);
+    }
+  }
+
   private makeObject(o: ObjectState): THREE.Object3D {
     const k = KINDS[o.kind];
+    const template = o.kind === "box" ? this.templates.box : o.kind === "crate" ? this.templates.crate : undefined;
+    if (template) {
+      const group = template.clone();
+      if (o.kind === "box") {
+        // Coloured strapping and a sticker keep each box's colour readable on cardboard.
+        const colour = new THREE.MeshStandardMaterial({ color: BOX_COLORS[o.color ?? "red"], roughness: 0.55 });
+        group.add(new THREE.Mesh(new THREE.BoxGeometry(k.w + 0.004, 0.035, k.d + 0.004), colour));
+        const sticker = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.003, 0.07), colour);
+        sticker.position.set(0.06, k.h / 2 + 0.001, 0);
+        group.add(sticker);
+        if (o.fragile || o.damaged) {
+          const t = tag(o.fragile ? "Fragile" : "Damaged", o.fragile ? "warn" : "bad");
+          t.position.y = k.h / 2 + 0.06;
+          group.add(t);
+        }
+        if (o.damaged) {
+          const dent = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.06), new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 }));
+          dent.position.set(k.w / 2 - 0.035, k.h / 2 - 0.025, k.d / 2 - 0.025);
+          dent.rotation.set(0.4, 0.3, 0.2);
+          group.add(dent);
+        }
+      } else {
+        const t = tag("14 kg", "info");
+        t.position.y = k.h / 2 + 0.06;
+        group.add(t);
+      }
+      group.traverse((m) => {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      });
+      return group;
+    }
     let mesh: THREE.Mesh;
     if (o.kind === "billet") {
       mesh = new THREE.Mesh(new THREE.CylinderGeometry(k.w / 2, k.w / 2, k.h, 32), RAW);
@@ -426,14 +522,17 @@ export class CellScene {
         this.world.add(mesh);
       }
       mesh.position.set(...state.centre(o.id));
-      mesh.rotation.set(0, o.location === "floor" && o.pose ? o.pose[3] : 0, 0);
-      const t0 = this.arrivals.get(o.id);
-      if (t0 !== undefined) {
-        // Ride in along the belt from the infeed end.
-        const p = Math.min(1, Math.max(0, (performance.now() - t0) / 1100));
-        const e = 1 - (1 - p) ** 3;
-        mesh.position.x += (1 - e) * (1.35 - mesh.position.x);
+      if (o.location === "floor" && o.pose) mesh.quaternion.set(o.pose[3], o.pose[4], o.pose[5], o.pose[6]);
+      else mesh.rotation.set(0, 0, 0);
+      const ride = this.arrivals.get(o.id);
+      if (ride && o.location === "conveyor") {
+        // Ride along the belt at belt speed, easing into the stop at the end.
+        const p = Math.min(1, Math.max(0, (performance.now() - ride.t0) / 1000 / ride.seconds));
+        const e = p < 0.85 ? p / 0.85 * 0.92 : 0.92 + (1 - (1 - (p - 0.85) / 0.15) ** 2) * 0.08;
+        mesh.position.x = ride.fromX + (mesh.position.x - ride.fromX) * e;
         if (p >= 1) this.arrivals.delete(o.id);
+      } else if (ride) {
+        this.arrivals.delete(o.id);
       }
       if (o.kind === "billet") {
         const band = this.finishedParts.get(o.id)!;
@@ -441,6 +540,13 @@ export class CellScene {
         (mesh as THREE.Mesh).material = o.finished ? MACHINED : RAW;
       }
     }
+  }
+
+  placeObjectQ(id: string, position: [number, number, number], q: [number, number, number, number]): void {
+    const mesh = this.meshes.get(id);
+    if (!mesh) return;
+    mesh.position.set(...position);
+    mesh.quaternion.set(...q);
   }
 
   placeObject(id: string, position: [number, number, number], yaw = 0, pitch = 0): void {
@@ -471,10 +577,11 @@ export class CellScene {
     this.world.add(this.path);
   }
 
-  /** New objects slide in along the conveyor instead of popping into place. */
-  arrive(ids: string[]): void {
+  /** Boxes ride the belt from where they were to their new slot. */
+  arrive(rides: { id: string; fromX: number; toX: number }[], speed: number): void {
     const now = performance.now();
-    ids.forEach((id, i) => this.arrivals.set(id, now + i * 120));
+    for (const r of rides) this.arrivals.set(r.id, { t0: now, fromX: r.fromX, seconds: Math.max(0.3, Math.abs(r.fromX - r.toX) / speed) });
+    this.rideSpeed = speed;
   }
 
   /** Belt surface speed in m/s (0 stops it). */
@@ -648,8 +755,9 @@ export class CellScene {
   }
 
   render(dt = 0): void {
-    const belt = this.arrivals.size > 0 ? 0.6 : this.beltSpeed;
-    this.beltTexture.offset.x -= (belt * dt) / 0.25;
+    // Boxes travel towards -x, so the belt surface does too.
+    const belt = this.arrivals.size > 0 ? this.rideSpeed : this.beltSpeed;
+    this.beltTexture.offset.x += (belt * dt) / 0.25;
     this.updateSafety(dt);
 
     // Ease the orbit target towards the gripper, keeping the whole cell in context.
@@ -701,4 +809,20 @@ function hash(s: string): number {
   let h = 0;
   for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return h;
+}
+
+/** Centre a model on the origin and scale each axis to a target size (after an optional turn). */
+function fit(model: THREE.Object3D, size: { w: number; h: number; d: number }, turn: number): THREE.Object3D {
+  model.rotation.y = turn;
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const dims = box.getSize(new THREE.Vector3());
+  const centre = box.getCenter(new THREE.Vector3());
+  const inner = new THREE.Group();
+  inner.add(model);
+  model.position.sub(centre);
+  const outer = new THREE.Group();
+  outer.add(inner);
+  inner.scale.set(size.w / dims.x, size.h / dims.y, size.d / dims.z);
+  return outer;
 }
