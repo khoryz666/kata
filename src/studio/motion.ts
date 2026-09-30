@@ -1,5 +1,5 @@
-import type { Lang, Plan } from "../shared/plan.ts";
-import { CellState, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, type Aabb } from "./cell.ts";
+import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
+import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, type Aabb } from "./cell.ts";
 import { forward, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 
 // Turns a validated plan into timed robot motion, checking reach, clearance,
@@ -14,6 +14,16 @@ const FRAGILE_SPEED = 0.25; // m/s cap while carrying something fragile
 const GRIP_TIME = 0.4;
 const CLEARANCE = 0.08;
 const EPS = 0.004;
+const G = 9.81;
+/** Playground towers may go this many layers high (reach permitting). */
+export const TOWER_LAYERS = 8;
+
+// Where free throws go: direction (radians, from +x towards +z), distance, extra height of the arc and spin.
+const THROWS: Record<ThrowStyle, { dir: number; dist: number; apex: number; spin: number; swing: number }> = {
+  baseball: { dir: 2.6, dist: 3.6, apex: 0.7, spin: 16, swing: 0.28 },
+  lob: { dir: 2.1, dist: 2.5, apex: 1.4, spin: 6, swing: 0.45 },
+  launch: { dir: 2.8, dist: 2.8, apex: 3.2, spin: 9, swing: 0.35 },
+};
 
 export type Segment =
   | { kind: "movej"; from: Joints; to: Joints; duration: number; step: number }
@@ -21,7 +31,22 @@ export type Segment =
   | { kind: "grip"; object: string; duration: number; step: number }
   | { kind: "release"; object: string; location: string; slot: number; layer: number; duration: number; step: number }
   | { kind: "wait"; duration: number; step: number }
-  | { kind: "machine"; object: string; duration: number; step: number };
+  | { kind: "machine"; object: string; duration: number; step: number }
+  | {
+      kind: "throw";
+      object: string;
+      from: [number, number, number];
+      to: [number, number, number];
+      rest: [number, number, number];
+      apex: number;
+      flight: number;
+      spin: number;
+      yaw: number;
+      landing: { location: string; slot: number; layer: number } | null;
+      duration: number;
+      step: number;
+    }
+  | { kind: "toss"; object: string; at: Pose; height: number; flight: number; duration: number; step: number };
 
 export type Command =
   | { kind: "comment"; text: string }
@@ -177,12 +202,12 @@ export function buildProgram(plan: Plan, start: CellState): Program {
         issues.push({ step, kind: "fit", detail: `${obj.kind} does not belong on ${loc.label}` });
         return;
       }
-      const target = state.chooseSlot(s.location, s.slot);
+      const target = state.chooseSlot(s.location, s.slot, plan.playground ? TOWER_LAYERS : undefined);
       if (!target) {
         issues.push({ step, kind: "full", detail: `${loc.label} has no room left` });
         return;
       }
-      if (state.top(s.location, target.slot)?.fragile) {
+      if (!plan.playground && state.top(s.location, target.slot)?.fragile) {
         issues.push({ step, kind: "fragile", detail: `slot ${target.slot + 1} has a fragile box on top` });
         return;
       }
@@ -199,6 +224,78 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     } else if (s.op === "wait") {
       commands.push({ kind: "comment", text: `${pad(index)} WAIT` }, { kind: "sleep", seconds: s.seconds });
       segments.push({ kind: "wait", duration: s.seconds, step });
+    } else if (s.op === "throw") {
+      commands.push({ kind: "comment", text: `${pad(index)} THROW (simulation only)` });
+      const obj = held();
+      if (!obj) return;
+      const k = KINDS[obj.kind];
+      const style = THROWS[s.style];
+      let land: [number, number, number];
+      let landing: { location: string; slot: number; layer: number } | null = null;
+      if (s.location) {
+        const loc = LOCATION_BY_ID.get(s.location)!;
+        if (!loc.accepts.includes(obj.kind)) {
+          issues.push({ step, kind: "fit", detail: `${obj.kind} does not belong on ${loc.label}` });
+          return;
+        }
+        const t = state.chooseSlot(s.location, undefined, TOWER_LAYERS);
+        if (!t) {
+          issues.push({ step, kind: "full", detail: `${loc.label} has no room left` });
+          return;
+        }
+        landing = { location: s.location, ...t };
+        land = CellState.centreAt(s.location, t.slot, t.layer, obj.kind);
+      } else {
+        // Fan successive throws out so they don't all land in one spot.
+        const n = [...state.objects.values()].filter((o) => o.location === "floor").length;
+        const a = style.dir + (n % 5) * 0.22 - 0.44;
+        const d = style.dist + (n % 3) * 0.25;
+        land = [Math.cos(a) * d, FLOOR_Y + k.h / 2, Math.sin(a) * d];
+      }
+      const dir = Math.atan2(land[2], land[0]);
+      rise();
+      // Wind up behind the shoulder, then a fast swing towards the target.
+      moveJ({ x: Math.cos(dir + Math.PI) * 0.55, y: 0.55, z: Math.sin(dir + Math.PI) * 0.55, yaw: 0 });
+      const release: Pose = { x: Math.cos(dir) * 0.7, y: 0.72, z: Math.sin(dir) * 0.7, yaw: 0 };
+      const swingTo = solveIK(release);
+      if (!swingTo) {
+        issues.push({ step, kind: "reach", detail: "out of reach" });
+        return;
+      }
+      segments.push({ kind: "movej", from: joints, to: swingTo, duration: style.swing, step });
+      pose = release;
+      joints = swingTo;
+      const from: [number, number, number] = [release.x, release.y - k.h / 2, release.z];
+      const apex = Math.max(from[1], land[1]) + (landing ? Math.min(style.apex, 0.9) : style.apex);
+      const flight = Math.sqrt((2 * (apex - from[1])) / G) + Math.sqrt((2 * (apex - land[1])) / G);
+      const slide = landing ? 0 : 0.18;
+      const rest: [number, number, number] = [land[0] + Math.cos(dir) * slide, land[1], land[2] + Math.sin(dir) * slide];
+      const yaw = (index * 1.7) % Math.PI;
+      segments.push({
+        kind: "throw",
+        object: obj.id,
+        from,
+        to: land,
+        rest,
+        apex,
+        flight,
+        spin: style.spin,
+        yaw,
+        landing,
+        duration: flight + (landing ? 0.05 : 0.4),
+        step,
+      });
+      if (landing) state.move(obj.id, landing.location, landing.slot, landing.layer);
+      else state.drop(obj.id, [...rest, yaw]);
+      holding = null;
+    } else if (s.op === "toss") {
+      commands.push({ kind: "comment", text: `${pad(index)} TOSS (simulation only)` });
+      const obj = held();
+      if (!obj) return;
+      rise();
+      if (Math.hypot(pose.x - HOME.x, pose.y - HOME.y, pose.z - HOME.z) > 0.01) moveJ(HOME);
+      const flight = 2 * Math.sqrt((2 * s.height) / G);
+      segments.push({ kind: "toss", object: obj.id, at: pose, height: s.height, flight, duration: flight + 0.3, step });
     } else if (s.op === "machine") {
       commands.push({ kind: "comment", text: `${pad(index)} MACHINE` });
       const part = state.top("cnc", 0);
