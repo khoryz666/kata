@@ -22,6 +22,8 @@ export interface SceneObject {
   condition?: "ok" | "damaged";
   /** Billets only: raw stock or machined in the CNC. */
   state?: "raw" | "finished";
+  /** Objects lying on the floor after a throw: can the arm still reach it? */
+  within_reach?: boolean;
 }
 
 export interface SceneLocation {
@@ -48,7 +50,13 @@ export type Step =
   | { op: "pick"; object: string }
   | { op: "place"; location: string; slot?: number }
   | { op: "wait"; seconds: number }
-  | { op: "machine"; seconds: number };
+  | { op: "machine"; seconds: number }
+  // Playground only: simulated, never exported to a real arm.
+  | { op: "throw"; location?: string; style: ThrowStyle }
+  | { op: "toss"; height: number };
+
+export type ThrowStyle = "baseball" | "lob" | "launch";
+export const THROW_STYLES: ThrowStyle[] = ["baseball", "lob", "launch"];
 
 export interface Plan {
   reply: string;
@@ -57,6 +65,8 @@ export interface Plan {
   steps: Step[];
   max_speed_mm_s: number;
   source: "ai" | "offline";
+  /** Simulation-only stunts: throws, juggling, towers above max_layers. Never exportable. */
+  playground?: boolean;
 }
 
 export interface PlanRequest {
@@ -83,7 +93,9 @@ export const PLAN_JSON_SCHEMA = {
       items: {
         type: "object",
         properties: {
-          op: { type: "string", enum: ["home", "pick", "place", "wait", "machine"] },
+          op: { type: "string", enum: ["home", "pick", "place", "wait", "machine", "throw", "toss"] },
+          style: { type: "string", enum: ["baseball", "lob", "launch"], description: "For throw." },
+          height: { type: "number", description: "Toss height in metres, for toss." },
           object: { type: "string", description: "Object id, for pick." },
           location: { type: "string", description: "Location id, for place." },
           slot: {
@@ -97,6 +109,7 @@ export const PLAN_JSON_SCHEMA = {
       },
     },
     max_speed_mm_s: { type: "integer", minimum: SPEED_LIMITS.min, maximum: SPEED_LIMITS.max },
+    playground: { type: "boolean", description: "True for simulation-only stunts (throw, toss, towers above max_layers)." },
   },
   required: ["reply", "language", "question", "steps", "max_speed_mm_s"],
 } as const;
@@ -138,6 +151,15 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
     } else if (step.op === "wait") {
       const seconds = Number(step.seconds);
       if (Number.isFinite(seconds) && seconds > 0) steps.push({ op: "wait", seconds: Math.min(seconds, 30) });
+    } else if (step.op === "throw" && holding !== null) {
+      const style = THROW_STYLES.includes(step.style as ThrowStyle) ? (step.style as ThrowStyle) : "baseball";
+      const t: Step = { op: "throw", style };
+      if (typeof step.location === "string" && locations.has(step.location)) t.location = step.location;
+      steps.push(t);
+      holding = null;
+    } else if (step.op === "toss" && holding !== null) {
+      const h = Number(step.height);
+      steps.push({ op: "toss", height: Number.isFinite(h) ? Math.min(2.5, Math.max(0.4, h)) : 1 });
     } else if (step.op === "machine" && holding === null) {
       const seconds = Number(step.seconds);
       steps.push({
@@ -162,5 +184,6 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
       ? Math.round(Math.min(SPEED_LIMITS.max, Math.max(SPEED_LIMITS.min, speed)))
       : SPEED_LIMITS.default,
     source,
+    ...(input.playground === true || steps.some((s) => s.op === "throw" || s.op === "toss") ? { playground: true } : {}),
   };
 }
