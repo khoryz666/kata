@@ -1,10 +1,10 @@
-import { BOX, CellState } from "./cell.ts";
+import { CellState, KINDS } from "./cell.ts";
 import { forward, lerpJoints, solveIK, type Joints } from "./kinematics.ts";
 import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
 import type { CellScene } from "./scene.ts";
 
 const OPEN = 0.24;
-const CLOSED = BOX.d;
+const HATCH_TIME = 0.5;
 
 const ease = (t: number) => t * t * (3 - 2 * t);
 
@@ -69,6 +69,8 @@ export class Player {
     let gripper = OPEN;
     let joints = HOME_JOINTS;
     let step: number | null = null;
+    let hatch = 1;
+    let spindle = 0;
 
     for (let i = 0; i < this.program.segments.length; i++) {
       const seg = this.program.segments[i];
@@ -79,23 +81,34 @@ export class Player {
       joints = this.jointsAt(seg, i, p);
 
       if (seg.kind === "grip") {
-        gripper = OPEN + (CLOSED - OPEN) * ease(p);
+        const closed = KINDS[state.get(seg.object)!.kind].d;
+        gripper = OPEN + (closed - OPEN) * ease(p);
         held = seg.object;
       } else if (seg.kind === "release") {
-        gripper = CLOSED + (OPEN - CLOSED) * ease(p);
+        const closed = KINDS[state.get(seg.object)!.kind].d;
+        gripper = closed + (OPEN - closed) * ease(p);
         if (p > 0.5) {
           state.move(seg.object, seg.location, seg.slot, seg.layer);
           held = null;
         }
+      } else if (seg.kind === "machine") {
+        // Hatch shuts, the spindle runs, the hatch opens on a finished part.
+        const t = p * seg.duration;
+        const close = Math.min(HATCH_TIME, seg.duration / 3);
+        hatch = t < close ? 1 - ease(t / close) : t > seg.duration - close ? ease((t - (seg.duration - close)) / close) : 0;
+        spindle = t > close && t < seg.duration - close ? 1 : 0;
+        if (p >= 1) state.finish(seg.object);
       }
     }
     if (this.time >= this.duration) step = null;
 
     this.scene.setRobot(joints, gripper);
-    this.scene.syncBoxes(state);
+    this.scene.setMachine(hatch, spindle, this.time);
+    this.scene.syncObjects(state);
     if (held) {
       const tip = forward(joints);
-      this.scene.placeBox(held, [tip.x, tip.y - BOX.h / 2, tip.z], tip.yaw);
+      const h = KINDS[state.get(held)!.kind].h;
+      this.scene.placeObject(held, [tip.x, tip.y - h / 2, tip.z], tip.yaw);
     }
     if (step !== this.lastStep) {
       this.lastStep = step;
