@@ -1,6 +1,7 @@
 import { CellState, KINDS } from "./cell.ts";
 import { forward, lerpJoints, solveIK, type Joints } from "./kinematics.ts";
 import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
+import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
 import type { CellScene } from "./scene.ts";
 
 const OPEN = 0.24;
@@ -73,7 +74,7 @@ export class Player {
     let hatch = 1;
     let spindle = 0;
     // An object in free flight: position plus tumble.
-    let airborne: { id: string; pos: [number, number, number]; yaw: number; pitch: number } | null = null;
+    let airborne: { id: string; pos: [number, number, number]; yaw: number; pitch: number; q?: Quat } | null = null;
 
     for (let i = 0; i < this.program.segments.length; i++) {
       const seg = this.program.segments[i];
@@ -99,12 +100,16 @@ export class Player {
         const closed = KINDS[state.get(seg.object)!.kind].d;
         gripper = closed + (OPEN - closed) * ease(Math.min(1, t / 0.12));
         held = null;
-        if (p < 1) {
+        if (seg.frames) {
+          const f = sampleFrames(seg.frames, t);
+          if (p < 1) airborne = { id: seg.object, pos: f.p, yaw: 0, pitch: 0, q: f.q };
+          else state.drop(seg.object, [...f.p, ...f.q]);
+        } else if (p < 1) {
           airborne = { id: seg.object, ...flightAt(seg, t) };
         } else if (seg.landing) {
           state.move(seg.object, seg.landing.location, seg.landing.slot, seg.landing.layer);
         } else {
-          state.drop(seg.object, [...seg.rest, seg.yaw]);
+          state.drop(seg.object, [...seg.rest, ...quatFromYaw(seg.yaw)]);
         }
       } else if (seg.kind === "toss") {
         // Flick up, open, let it fly, close on the catch.
@@ -137,7 +142,8 @@ export class Player {
     this.scene.setMachine(hatch, spindle, this.time);
     this.scene.syncObjects(state);
     if (airborne) {
-      this.scene.placeObject(airborne.id, airborne.pos, airborne.yaw, airborne.pitch);
+      if (airborne.q) this.scene.placeObjectQ(airborne.id, airborne.pos, airborne.q);
+      else this.scene.placeObject(airborne.id, airborne.pos, airborne.yaw, airborne.pitch);
     } else if (held) {
       const tip = forward(joints);
       const h = KINDS[state.get(held)!.kind].h;

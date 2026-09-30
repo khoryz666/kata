@@ -344,7 +344,7 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
 
   // Playground stunts
   if (JUGGLE.test(text) || THROW.test(text) || LAUNCH.test(text) || TOWER.test(text)) {
-    const within = (o: SceneObject) => o.at !== "floor" || o.within_reach === true;
+    const within = (o: SceneObject) => o.within_reach !== false;
     let boxes = objects
       .filter((o) => o.kind === "box" && within(o))
       .filter((o) => colours.length === 0 || (o.color && colours.includes(o.color)))
