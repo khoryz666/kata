@@ -630,6 +630,47 @@ button:disabled {
   }
 }
 
+/* Phones: one-line top bar and thumb-sized controls */
+@media (max-width: 860px) {
+  .wordmark,
+  .lang button,
+  .pill {
+    white-space: nowrap;
+  }
+
+  .lang,
+  .pill {
+    height: 40px;
+  }
+
+  .play {
+    width: 40px;
+    height: 40px;
+  }
+
+  .rate {
+    height: 36px;
+    min-width: 44px;
+  }
+
+  #scrub {
+    height: 32px;
+  }
+
+  .examples button {
+    max-width: 78vw;
+    padding: 10px 14px;
+    white-space: normal;
+    text-align: left;
+  }
+}
+
+@media (max-width: 560px) {
+  .wordmark {
+    display: none;
+  }
+}
+
 @media (max-width: 420px) {
   .lang button {
     padding: 0 9px;
