@@ -135,6 +135,8 @@ export interface ObjectState {
   fragile?: boolean;
   damaged?: boolean;
   finished?: boolean;
+  /** Where it came to rest when location is "floor" (after a throw): x, y, z and yaw. */
+  pose?: [number, number, number, number];
 }
 
 const INITIAL: ObjectState[] = [
@@ -195,9 +197,10 @@ export class CellState {
    * Where an object would land. Without a slot, fill the lowest stack first and
    * never put anything on a fragile box.
    */
-  chooseSlot(location: string, slot?: number): { slot: number; layer: number } | null {
-    const loc = LOCATION_BY_ID.get(location);
-    if (!loc) return null;
+  chooseSlot(location: string, slot?: number, maxLayers?: number): { slot: number; layer: number } | null {
+    const found = LOCATION_BY_ID.get(location);
+    if (!found) return null;
+    const loc = maxLayers ? { ...found, max_layers: Math.max(found.max_layers, maxLayers) } : found;
     const height = (s: number) => this.stack(location, s).length;
     if (slot !== undefined) {
       return slot < loc.slots && height(slot) < loc.max_layers ? { slot, layer: height(slot) } : null;
@@ -215,6 +218,12 @@ export class CellState {
     if (o) Object.assign(o, { location, slot, layer });
   }
 
+  /** Leave an object lying on the floor. */
+  drop(id: string, pose: [number, number, number, number]): void {
+    const o = this.objects.get(id);
+    if (o) Object.assign(o, { location: "floor", slot: -1, layer: 0, pose });
+  }
+
   finish(id: string): void {
     const o = this.objects.get(id);
     if (o?.kind === "billet") o.finished = true;
@@ -230,6 +239,7 @@ export class CellState {
 
   centre(id: string): [number, number, number] {
     const o = this.objects.get(id)!;
+    if (o.location === "floor" && o.pose) return [o.pose[0], o.pose[1], o.pose[2]];
     return CellState.centreAt(o.location, o.slot, o.layer, o.kind);
   }
 
@@ -277,6 +287,7 @@ export class CellState {
           ...(o.fragile ? { fragile: true } : {}),
           ...(o.kind === "box" ? { condition: o.damaged ? ("damaged" as const) : ("ok" as const) } : {}),
           ...(o.kind === "billet" ? { state: o.finished ? ("finished" as const) : ("raw" as const) } : {}),
+          ...(o.location === "floor" && o.pose ? { within_reach: Math.hypot(o.pose[0], o.pose[2]) < 1.15 } : {}),
         };
       }),
     };
