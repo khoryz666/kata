@@ -7,8 +7,9 @@ import { CellState, LOCATION_BY_ID, type ObjectState } from "./cell.ts";
 import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
 import { plan, plannerMode, type PlannerMode } from "./planner.ts";
+import { initPhysics } from "./physics.ts";
 import { Player } from "./player.ts";
-import { Production, type Cycle } from "./production.ts";
+import { BELT_SPEED, Production, type Cycle } from "./production.ts";
 import { CellScene } from "./scene.ts";
 import { listen, speechSupported } from "./speech.ts";
 import { UNDO, planUndo, undoLang } from "./undo.ts";
@@ -515,8 +516,13 @@ function startProduction(l: Lang): void {
 function nextCycle(): void {
   if (!production) return;
   if (stopRequested) return finishProduction();
-  const added = production.feed(state);
-  if (added.length) scene.arrive(added);
+  const rides = production.feed(state);
+  if (rides.length) {
+    scene.arrive(
+      rides.map((r) => ({ ...r, toX: state.centre(r.id)[0] })),
+      BELT_SPEED,
+    );
+  }
   const cycle: Cycle | null = production.next(state);
   if (!cycle || cycle.program.issues.length > 0) return finishProduction();
   if (cycle.event) {
@@ -618,6 +624,8 @@ if (viewport) {
 
 // Boot
 initConsent();
+// Real rigid-body physics for throws; plans fall back to ideal arcs until it has loaded.
+void initPhysics();
 setLang("en");
 addBot(UI.en.greeting);
 setPlayable(false);
