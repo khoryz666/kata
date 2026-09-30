@@ -1,5 +1,5 @@
 // The contract between the Studio, the planner API and the offline planner.
-// The model only decides *what* to move and *where*; the executor owns geometry.
+// The planner only decides *what* moves *where*; the Studio owns all geometry.
 
 export type Lang = "en" | "ms" | "zh";
 export type Color = "red" | "blue" | "yellow" | "green";
@@ -10,13 +10,19 @@ export interface SceneObject {
   color: Color;
   size_mm: [number, number, number];
   at: string;
+  /** Stack position at that location; layer 0 sits on the surface. */
+  slot?: number;
+  layer?: number;
 }
 
 export interface SceneLocation {
   id: string;
   kind: "conveyor" | "pallet" | "bin";
   label: string;
-  max_layers?: number;
+  slots: number;
+  max_layers: number;
+  /** Boxes currently stacked in each slot. */
+  fill?: number[];
 }
 
 export interface SceneDescription {
@@ -29,7 +35,7 @@ export interface SceneDescription {
 export type Step =
   | { op: "home" }
   | { op: "pick"; object: string }
-  | { op: "place"; location: string }
+  | { op: "place"; location: string; slot?: number }
   | { op: "wait"; seconds: number };
 
 export interface Plan {
@@ -57,7 +63,7 @@ export const PLAN_JSON_SCHEMA = {
     language: { type: "string", enum: ["en", "ms", "zh"] },
     question: {
       type: ["string", "null"],
-      description: "A clarifying question when the instruction is ambiguous or impossible, otherwise null.",
+      description: "A clarifying question when the instruction is ambiguous, unsafe or impossible; otherwise null.",
     },
     steps: {
       type: "array",
@@ -67,6 +73,11 @@ export const PLAN_JSON_SCHEMA = {
           op: { type: "string", enum: ["home", "pick", "place", "wait"] },
           object: { type: "string", description: "Object id, for pick." },
           location: { type: "string", description: "Location id, for place." },
+          slot: {
+            type: "integer",
+            minimum: 0,
+            description: "Optional slot index for place. Boxes placed in the same slot stack on top of each other.",
+          },
           seconds: { type: "number", description: "Duration, for wait." },
         },
         required: ["op"],
@@ -80,7 +91,7 @@ export const PLAN_JSON_SCHEMA = {
 /**
  * Checks a raw plan against the scene and makes it safe to execute: unknown ids,
  * picks while already holding something and places with an empty gripper are
- * dropped, and every held object is placed before the plan ends.
+ * dropped, and a box is never left hanging in the gripper at the end.
  */
 export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan["source"]): Plan {
   const input = (raw ?? {}) as Record<string, unknown>;
@@ -104,7 +115,11 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
       }
     } else if (step.op === "place" && typeof step.location === "string" && locations.has(step.location)) {
       if (holding !== null) {
-        steps.push({ op: "place", location: step.location });
+        const loc = locations.get(step.location)!;
+        const slot = Number(step.slot);
+        const place: Step = { op: "place", location: step.location };
+        if (Number.isInteger(slot) && slot >= 0 && slot < loc.slots) place.slot = slot;
+        steps.push(place);
         moved.add(holding);
         holding = null;
       }
@@ -113,17 +128,15 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
       if (Number.isFinite(seconds) && seconds > 0) steps.push({ op: "wait", seconds: Math.min(seconds, 30) });
     }
   }
-  // Never leave a box hanging in the gripper: drop the dangling pick.
   if (holding !== null) {
-    const idx = steps.map((s) => s.op).lastIndexOf("pick");
-    steps.splice(idx, 1);
+    steps.splice(steps.map((s) => s.op).lastIndexOf("pick"), 1);
   }
-  if (steps.length > 0 && steps[steps.length - 1].op !== "home") steps.push({ op: "home" });
+  if (steps.some((s) => s.op !== "home") && steps[steps.length - 1].op !== "home") steps.push({ op: "home" });
 
   return {
-    reply: typeof input.reply === "string" ? input.reply.slice(0, 600) : "",
+    reply: typeof input.reply === "string" ? input.reply.trim().slice(0, 600) : "",
     language,
-    question: typeof input.question === "string" && input.question.trim() ? input.question.slice(0, 400) : null,
+    question: typeof input.question === "string" && input.question.trim() ? input.question.trim().slice(0, 400) : null,
     steps: steps.slice(0, 80),
     max_speed_mm_s: Number.isFinite(speed)
       ? Math.round(Math.min(SPEED_LIMITS.max, Math.max(SPEED_LIMITS.min, speed)))
