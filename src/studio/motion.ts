@@ -1,6 +1,6 @@
 import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
 import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, isGrabbable, type Aabb } from "./cell.ts";
-import { forward, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import { ARM, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
 // Turns a validated plan into timed robot motion, checking reach, clearance,
@@ -103,7 +103,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
 
   const clearOf = (tip: Pose, obstacles: Aabb[], label: string) => {
     const shapes: Aabb[] = [pointBox(tip)];
-    if (holding) shapes.push(aabbAt([tip.x, tip.y - heldH() / 2, tip.z], held()!.kind));
+    if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind));
     for (const s of shapes) {
       if (obstacles.some((o) => overlaps(s, o))) {
         const key = `${step}:${label}`;
@@ -195,7 +195,8 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       const top = y + KINDS[obj.kind].h / 2;
       rise();
       moveJ({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 });
-      moveL({ x, y: top, z, yaw: 0 }, true, [s.object]);
+      // Down until the fingers straddle the top of the box.
+      moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true, [s.object]);
       segments.push({ kind: "grip", object: s.object, duration: GRIP_TIME, step });
       commands.push({ kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME }, { kind: "payload", kg });
       holding = s.object;
@@ -222,12 +223,13 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       const top = y + KINDS[obj.kind].h / 2;
       rise();
       moveJ({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 });
-      moveL({ x, y: top, z, yaw: 0 }, true);
+      moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true);
       segments.push({ kind: "release", object: obj.id, location: s.location, ...target, duration: GRIP_TIME, step });
       commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, { kind: "payload", kg: 0 });
       state.move(obj.id, s.location, target.slot, target.layer);
       holding = null;
-      moveL({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 }, true);
+      // The fingers start around the box they just let go of.
+      moveL({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 }, true, [obj.id]);
     } else if (s.op === "wait") {
       commands.push({ kind: "comment", text: `${pad(index)} WAIT` }, { kind: "sleep", seconds: s.seconds });
       segments.push({ kind: "wait", duration: s.seconds, step });
@@ -272,7 +274,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       segments.push({ kind: "movej", from: joints, to: swingTo, duration: style.swing, step });
       pose = release;
       joints = swingTo;
-      const from: [number, number, number] = [release.x, release.y - k.h / 2, release.z];
+      const from: [number, number, number] = [release.x, heldCentreY(release.y, k.h), release.z];
       const apex = Math.max(from[1], land[1]) + (landing ? Math.min(style.apex, 0.9) : style.apex);
       const flight = Math.sqrt((2 * (apex - from[1])) / G) + Math.sqrt((2 * (apex - land[1])) / G);
       const slide = landing ? 0 : 0.18;
