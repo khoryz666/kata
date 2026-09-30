@@ -8,6 +8,7 @@ import type { Color } from "../shared/plan.ts";
 import {
   BIN,
   CNC,
+  CONVEYOR,
   CellState,
   FLOOR_Y,
   KINDS,
@@ -59,8 +60,14 @@ export class CellScene {
   private readonly beltTexture = beltTexture();
   private beltSpeed = 0;
   private rideSpeed = 0.45;
-  /** Boxes riding the belt: when they set off, from where, and for how long. */
-  private readonly arrivals = new Map<string, { t0: number; fromX: number; seconds: number }>();
+  /** How far the belt surface has travelled, m, and how fast it is going now, m/s. */
+  private beltPos = 0;
+  private beltVel = 0;
+  /**
+   * Boxes riding the belt, locked to its surface: the belt position when they were
+   * queued, where they ride from and to, and how much belt passes before they set off.
+   */
+  private readonly arrivals = new Map<string, { s0: number; fromX: number; toX: number; lead: number }>();
 
   // Poly Haven models (CC0): cardboard box and crate templates
   private readonly templates: { box?: THREE.Object3D; crate?: THREE.Object3D } = {};
@@ -220,9 +227,26 @@ export class CellScene {
     // Conveyor: body, belt and side rails, with the vision camera on a gantry
     const conveyorTop = 0.15;
     const bodyH = conveyorTop - FLOOR_Y - 0.03;
-    add(slab(1.9, bodyH, 0.42, graphite), 0, FLOOR_Y + bodyH / 2, -0.72);
-    add(slab(1.9, 0.03, 0.4, belt), 0, conveyorTop - 0.015, -0.72);
-    for (const side of [-1, 1]) add(slab(1.94, 0.05, 0.03, rail), 0, conveyorTop + 0.005, -0.72 + side * 0.225);
+    const { x0, x1, z: cz, hood } = CONVEYOR;
+    const length = x1 - x0;
+    const mid = (x0 + x1) / 2;
+    add(slab(length, bodyH, 0.42, graphite), mid, FLOOR_Y + bodyH / 2, cz);
+    add(slab(length, 0.03, 0.4, belt), mid, conveyorTop - 0.015, cz);
+    for (const side of [-1, 1]) add(slab(length + 0.04, 0.05, 0.03, rail), mid, conveyorTop + 0.005, cz + side * 0.225);
+    // End rollers, and legs under the long run
+    for (const x of [x0, x1]) {
+      const roller = add(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.42, 24), rail), x, conveyorTop - 0.03, cz);
+      roller.rotation.x = Math.PI / 2;
+    }
+    // Infeed hood with a strip curtain: new boxes come out of here.
+    const hoodH = 0.37;
+    for (const side of [-1, 1]) add(slab(hood, hoodH, 0.03, graphite), x1 - hood / 2, conveyorTop + hoodH / 2, cz + side * 0.245);
+    add(slab(hood, 0.03, 0.52, graphite), x1 - hood / 2, conveyorTop + hoodH + 0.015, cz);
+    add(slab(0.03, hoodH, 0.52, graphite), x1 + 0.015, conveyorTop + hoodH / 2, cz);
+    const curtain = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.4, metalness: 0.1, transparent: true, opacity: 0.85 });
+    for (let i = 0; i < 6; i++) add(slab(0.008, hoodH - 0.02, 0.075, curtain), x1 - hood, conveyorTop + hoodH / 2, cz - 0.19 + i * 0.076);
+    const signal = new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.5 });
+    add(slab(0.012, 0.04, 0.52, signal), x1 - hood - 0.006, conveyorTop + hoodH, cz);
     for (const side of [-1, 1]) add(slab(0.03, 0.62, 0.03, rail), 1.02 * side, conveyorTop + 0.31, -0.93);
     add(slab(2.07, 0.04, 0.04, rail), 0, conveyorTop + 0.62, -0.93);
     const camera = add(slab(0.12, 0.07, 0.09, graphite), 0, conveyorTop + 0.57, -0.93);
@@ -500,15 +524,10 @@ export class CellScene {
       mesh.position.set(...state.centre(o.id));
       if (o.location === "floor" && o.pose) mesh.quaternion.set(o.pose[3], o.pose[4], o.pose[5], o.pose[6]);
       else mesh.rotation.set(0, 0, 0);
-      const ride = this.arrivals.get(o.id);
-      if (ride && o.location === "conveyor") {
-        // Ride along the belt at belt speed, easing into the stop at the end.
-        const p = Math.min(1, Math.max(0, (performance.now() - ride.t0) / 1000 / ride.seconds));
-        const e = p < 0.85 ? p / 0.85 * 0.92 : 0.92 + (1 - (1 - (p - 0.85) / 0.15) ** 2) * 0.08;
-        mesh.position.x = ride.fromX + (mesh.position.x - ride.fromX) * e;
-        if (p >= 1) this.arrivals.delete(o.id);
-      } else if (ride) {
+      if (o.location === "conveyor" && this.arrivals.has(o.id)) this.applyRide(o.id, mesh);
+      else {
         this.arrivals.delete(o.id);
+        mesh.visible = true;
       }
       if (o.kind === "billet") {
         const band = this.finishedParts.get(o.id)!;
@@ -518,9 +537,21 @@ export class CellScene {
     }
   }
 
+  /** Puts a riding box where the belt has carried it; it waits inside the hood until its turn. */
+  private applyRide(id: string, mesh: THREE.Object3D): void {
+    const r = this.arrivals.get(id)!;
+    const travel = this.beltPos - r.s0 - r.lead;
+    mesh.visible = travel >= 0;
+    mesh.position.x = Math.max(r.toX, r.fromX - Math.max(0, travel));
+    if (r.fromX - travel <= r.toX) this.arrivals.delete(id);
+  }
+
   placeObjectQ(id: string, position: [number, number, number], q: [number, number, number, number]): void {
     const mesh = this.meshes.get(id);
     if (!mesh) return;
+    // The arm has taken it off the belt.
+    this.arrivals.delete(id);
+    mesh.visible = true;
     mesh.position.set(...position);
     mesh.quaternion.set(...q);
   }
@@ -528,6 +559,8 @@ export class CellScene {
   placeObject(id: string, position: [number, number, number], yaw = 0, pitch = 0): void {
     const mesh = this.meshes.get(id);
     if (!mesh) return;
+    this.arrivals.delete(id);
+    mesh.visible = true;
     mesh.position.set(...position);
     mesh.rotation.set(pitch, yaw, pitch * 0.3);
   }
@@ -553,10 +586,9 @@ export class CellScene {
     this.world.add(this.path);
   }
 
-  /** Boxes ride the belt from where they were to their new slot. */
-  arrive(rides: { id: string; fromX: number; toX: number }[], speed: number): void {
-    const now = performance.now();
-    for (const r of rides) this.arrivals.set(r.id, { t0: now, fromX: r.fromX, seconds: Math.max(0.3, Math.abs(r.fromX - r.toX) / speed) });
+  /** Boxes ride the belt from where they were to their new slot, new ones leaving the hood in turn. */
+  arrive(rides: { id: string; fromX: number; toX: number; lead?: number }[], speed: number): void {
+    for (const r of rides) this.arrivals.set(r.id, { s0: this.beltPos, fromX: r.fromX, toX: r.toX, lead: r.lead ?? 0 });
     this.rideSpeed = speed;
   }
 
@@ -732,8 +764,21 @@ export class CellScene {
 
   render(dt = 0): void {
     // Boxes travel towards -x, so the belt surface does too.
-    const belt = this.arrivals.size > 0 ? this.rideSpeed : this.beltSpeed;
-    this.beltTexture.offset.x += (belt * dt) / 0.25;
+    // The belt ramps up to speed and brakes so the farthest box stops right on its slot;
+    // every riding box moves exactly with the belt surface.
+    let remaining = 0;
+    for (const r of this.arrivals.values()) remaining = Math.max(remaining, r.fromX - r.toX + r.lead - (this.beltPos - r.s0));
+    const target = this.arrivals.size > 0 ? Math.min(this.rideSpeed, Math.sqrt(2 * BELT_ACCEL * remaining) + 0.02) : this.beltSpeed;
+    const dv = BELT_ACCEL * dt;
+    this.beltVel += Math.max(-dv, Math.min(dv, target - this.beltVel));
+    const travel = this.beltVel * dt;
+    this.beltPos += travel;
+    this.beltTexture.offset.x += travel / BELT_TILE;
+    // A box queued this frame may not have a mesh yet; syncObjects makes it and applies the ride.
+    for (const id of [...this.arrivals.keys()]) {
+      const mesh = this.meshes.get(id);
+      if (mesh) this.applyRide(id, mesh);
+    }
     this.updateSafety(dt);
 
     // Ease the orbit target towards the gripper, keeping the whole cell in context.
@@ -764,6 +809,11 @@ export class CellScene {
   }
 }
 
+/** One tile of belt texture along the conveyor, m. */
+const BELT_TILE = 0.25;
+/** Belt acceleration and braking, m/s². */
+const BELT_ACCEL = 0.9;
+
 /** Dark rubber belt with cleats, tiled along the conveyor so it can scroll. */
 function beltTexture(): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -776,7 +826,7 @@ function beltTexture(): THREE.CanvasTexture {
   for (let x = 0; x < 256; x += 32) g.fillRect(x, 0, 6, 64);
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(7.6, 1);
+  t.repeat.set((CONVEYOR.x1 - CONVEYOR.x0) / BELT_TILE, 1);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
