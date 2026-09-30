@@ -1,5 +1,5 @@
 import { validatePlan, type Color, type Plan } from "../shared/plan.ts";
-import { CellState, LOCATION_BY_ID } from "./cell.ts";
+import { CONVEYOR, CellState, LOCATION_BY_ID } from "./cell.ts";
 import { buildProgram, type Program } from "./motion.ts";
 
 // Continuous production: boxes keep arriving on the conveyor, the vision check
@@ -23,8 +23,10 @@ export interface Cycle {
 }
 
 const COLOURS: Color[] = ["red", "blue", "yellow", "green"];
-/** Boxes enter the belt here, just past the end of the conveyor. */
-const INFEED_X = 1.3;
+/** Boxes come out of the infeed hood here. */
+const INFEED_X = CONVEYOR.x1 - CONVEYOR.hood / 2;
+/** Gap between boxes as they leave the hood, m. */
+const SPACING = 0.3;
 /** Belt speed, m/s. */
 export const BELT_SPEED = 0.45;
 const ROUTE: Record<Color, string> = { red: "pallet_a", yellow: "pallet_a", blue: "pallet_b", green: "pallet_b" };
@@ -42,15 +44,16 @@ export class Production {
   /**
    * The belt runs: every box on the conveyor rides forward to close the gaps
    * towards the pick station (slot 0), then new boxes enter at the infeed end.
-   * Returns each box that moved and the x it rode in from.
+   * Returns each box that moved, the x it rode in from, and how much belt
+   * passes before it sets off (new boxes leave the hood one after another).
    */
-  feed(state: CellState): { id: string; fromX: number }[] {
-    const moved: { id: string; fromX: number }[] = [];
+  feed(state: CellState): { id: string; fromX: number; lead: number }[] {
+    const moved: { id: string; fromX: number; lead: number }[] = [];
     const conveyor = LOCATION_BY_ID.get("conveyor")!;
     const queue = [...state.objects.values()].filter((o) => o.location === "conveyor").sort((a, b) => a.slot - b.slot);
     queue.forEach((o, i) => {
       if (o.slot === i) return;
-      moved.push({ id: o.id, fromX: conveyor.slotXZ[o.slot][0] });
+      moved.push({ id: o.id, fromX: conveyor.slotXZ[o.slot][0], lead: 0 });
       o.slot = i;
     });
     for (let slot = queue.length; slot < conveyor.slots; slot++) {
@@ -65,7 +68,7 @@ export class Production {
         layer: 0,
         ...(roll < 0.08 ? { damaged: true } : roll < 0.18 ? { fragile: true } : {}),
       });
-      moved.push({ id, fromX: INFEED_X + (slot - queue.length) * 0.3 });
+      moved.push({ id, fromX: INFEED_X, lead: (slot - queue.length) * SPACING });
     }
     return moved;
   }
