@@ -13,9 +13,6 @@
     <meta property="og:description" content="Live demo: plain-language instructions in, simulated robot program out." />
     <meta property="og:image" content="/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
   </head>
   <body class="studio">
     <header class="bar">
@@ -30,7 +27,7 @@
       </a>
       <span class="bar-divider" aria-hidden="true"></span>
       <span class="bar-title">Studio</span>
-      <span class="bar-cell mono">CELL 1 · PALLETISING</span>
+      <span class="bar-cell">Cell 1 · Palletising</span>
       <div class="bar-actions">
         <div class="lang" role="group" aria-label="Language">
           <button type="button" data-lang="en" aria-pressed="true">EN</button>
@@ -38,30 +35,30 @@
           <button type="button" data-lang="zh" aria-pressed="false">中文</button>
         </div>
         <button type="button" class="ghost" id="reset">Reset cell</button>
-        <a class="pill" href="/#pilot">Join the pilot</a>
+        <a class="pill" href="/book">Book a meeting</a>
       </div>
     </header>
 
     <main class="layout">
       <section class="viewport" aria-label="Simulated robot cell">
         <div id="canvas" class="canvas"></div>
-        <div class="chips mono">
-          <span class="chip chip-twin" id="mode">● CONNECTING…</span>
-          <span class="chip">DIGITAL TWIN · 6-AXIS COBOT</span>
+        <div class="chips">
+          <span class="chip chip-twin" id="mode">Connecting…</span>
+          <span class="chip">Digital twin · 6-axis cobot</span>
         </div>
-        <dl class="stats mono" aria-label="Simulation checks">
-          <div><dt>REACH</dt><dd id="stat-reach">–</dd></div>
-          <div><dt>COLLISIONS</dt><dd id="stat-collisions">–</dd></div>
-          <div><dt>MAX TCP SPEED</dt><dd id="stat-speed">–</dd></div>
-          <div><dt>CYCLE (EST.)</dt><dd id="stat-cycle">–</dd></div>
+        <dl class="stats" aria-label="Simulation checks">
+          <div><dt>Reach</dt><dd id="stat-reach">–</dd></div>
+          <div><dt>Collisions</dt><dd id="stat-collisions">–</dd></div>
+          <div><dt>Max TCP speed</dt><dd id="stat-speed">–</dd></div>
+          <div><dt>Cycle (est.)</dt><dd id="stat-cycle">–</dd></div>
         </dl>
         <div class="timeline">
           <button type="button" class="play" id="play" aria-label="Play simulation" disabled>
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path id="play-icon" d="M3 2 L12 7 L3 12 Z" fill="#0E1116" /></svg>
           </button>
           <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Simulation time" disabled />
-          <span class="mono time" id="time">00:00.0 / 00:00.0</span>
-          <button type="button" class="rate mono" id="rate" aria-label="Playback speed">1×</button>
+          <span class="time" id="time">00:00.0 / 00:00.0</span>
+          <button type="button" class="rate" id="rate" aria-label="Playback speed">1×</button>
         </div>
       </section>
 
@@ -73,7 +70,7 @@
             <button type="button" role="tab" aria-selected="true" data-tab="plan">Plan</button>
             <button type="button" role="tab" aria-selected="false" data-tab="script">URScript</button>
             <button type="button" role="tab" aria-selected="false" data-tab="json">JSON</button>
-            <button type="button" class="copy mono" id="copy">COPY</button>
+            <button type="button" class="copy" id="copy">Copy</button>
           </div>
           <ol class="steps mono" id="steps" role="tabpanel"></ol>
           <pre class="code mono" id="script" role="tabpanel" hidden></pre>

@@ -24,9 +24,11 @@ body.studio {
 }
 
 .wordmark {
-  font-size: 15px;
-  font-weight: 800;
-  font-stretch: var(--display-stretch);
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .bar-divider {
@@ -44,8 +46,7 @@ body.studio {
   padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid var(--line-2);
-  font-size: 11px;
-  letter-spacing: 0.1em;
+  font-size: 13px;
   color: var(--mist);
 }
 
@@ -69,8 +70,7 @@ body.studio {
   padding: 0 12px;
   background: transparent;
   color: var(--mist);
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 14px;
   cursor: pointer;
 }
 
@@ -102,7 +102,7 @@ body.studio {
   display: inline-flex;
   align-items: center;
   padding: 0 16px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius);
   background: var(--signal);
   color: var(--ink);
   font-size: 14px;
@@ -147,10 +147,8 @@ body.studio {
   border-radius: 6px;
   background: rgba(14, 17, 22, 0.78);
   border: 1px solid var(--line-2);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--mist-2);
   white-space: nowrap;
 }
@@ -162,8 +160,7 @@ body.studio {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 11px;
-  letter-spacing: 0.12em;
+  font-size: 13px;
   pointer-events: none;
 }
 
@@ -196,7 +193,7 @@ body.studio {
   border-radius: 10px;
   background: rgba(14, 17, 22, 0.86);
   border: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 14px;
   color: var(--mist-2);
 }
 
@@ -320,9 +317,8 @@ body.studio {
   display: flex;
   gap: 10px;
   align-items: center;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.14em;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--signal);
 }
 
@@ -331,7 +327,8 @@ body.studio {
   border-radius: 4px;
   background: var(--graphite);
   color: var(--steel-light);
-  letter-spacing: 0.08em;
+  font-weight: 500;
+  font-size: 12px;
 }
 
 .msg-warn {
@@ -390,8 +387,7 @@ body.studio {
   padding: 5px 9px;
   background: transparent;
   color: var(--mist);
-  font-size: 11px;
-  letter-spacing: 0.1em;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -492,11 +488,11 @@ button:disabled {
   flex-shrink: 0;
   max-width: 280px;
   padding: 8px 12px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius);
   border: 1px solid var(--line-2);
   background: transparent;
   color: var(--mist);
-  font-size: 13px;
+  font-size: 14px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
