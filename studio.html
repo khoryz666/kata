@@ -45,8 +45,20 @@
         <div class="chips">
           <span class="chip chip-twin" id="mode">Connecting…</span>
           <span class="chip">Digital twin · 6-axis cobot</span>
+          <span class="chip chip-safety" id="safety" hidden></span>
         </div>
-        <dl class="stats" aria-label="Simulation checks">
+        <dl class="stats kpis" id="kpis" aria-label="Production" hidden>
+          <div><dt>Boxes / hour</dt><dd id="kpi-rate">–</dd></div>
+          <div><dt>Palletised</dt><dd id="kpi-done">0</dd></div>
+          <div><dt>Rejected</dt><dd id="kpi-rejected">0</dd></div>
+          <div><dt>Pallets out</dt><dd id="kpi-pallets">0</dd></div>
+        </dl>
+        <div class="tools" role="group" aria-label="View">
+          <button type="button" class="tool" id="tool-follow" aria-pressed="true">Follow cam</button>
+          <button type="button" class="tool" id="tool-vision" aria-pressed="false">Vision</button>
+          <button type="button" class="tool" id="tool-person" aria-pressed="false">Add a person</button>
+        </div>
+        <dl class="stats" id="stats" aria-label="Simulation checks">
           <div><dt>Reach</dt><dd id="stat-reach">–</dd></div>
           <div><dt>Collisions</dt><dd id="stat-collisions">–</dd></div>
           <div><dt>Max TCP speed</dt><dd id="stat-speed">–</dd></div>
