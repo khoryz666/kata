@@ -1,6 +1,7 @@
 import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
-import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, type Aabb } from "./cell.ts";
+import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, isGrabbable, type Aabb } from "./cell.ts";
 import { forward, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
 // Turns a validated plan into timed robot motion, checking reach, clearance,
 // payload and fit along the way. The same program drives the animation and
@@ -43,6 +44,8 @@ export type Segment =
       spin: number;
       yaw: number;
       landing: { location: string; slot: number; layer: number } | null;
+      /** Recorded rigid-body flight, when physics is available. */
+      frames?: Frame[];
       duration: number;
       step: number;
     }
@@ -180,6 +183,10 @@ export function buildProgram(plan: Plan, start: CellState): Program {
         issues.push({ step, kind: "payload", detail: `${s.object} weighs ${kg} kg` });
         return;
       }
+      if (obj.location === "floor" && obj.pose && !isGrabbable(obj.pose)) {
+        issues.push({ step, kind: "blocked", detail: `${s.object} is lying on its side or out of reach` });
+        return;
+      }
       if (!state.isTopmost(s.object)) {
         issues.push({ step, kind: "blocked", detail: `${s.object} has something on top` });
         return;
@@ -271,6 +278,25 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       const slide = landing ? 0 : 0.18;
       const rest: [number, number, number] = [land[0] + Math.cos(dir) * slide, land[1], land[2] + Math.sin(dir) * slide];
       const yaw = (index * 1.7) % Math.PI;
+      // Real physics: launch with the ballistic velocity for this arc and let it tumble, bounce and collide.
+      const up = Math.sqrt((2 * (apex - from[1])) / G);
+      const vy = G * up;
+      const across = [-Math.sin(dir), 0, Math.cos(dir)];
+      const frames = simulateThrow({
+        state,
+        id: obj.id,
+        from,
+        yaw,
+        velocity: [(land[0] - from[0]) / flight, vy, (land[2] - from[2]) / flight],
+        spin: [across[0] * style.spin * 0.6, (index % 2 ? 1 : -1) * 1.5, across[2] * style.spin * 0.6],
+      });
+      if (frames) {
+        const end = frames[frames.length - 1];
+        segments.push({ kind: "throw", object: obj.id, from, to: land, rest: end.p, apex, flight, spin: style.spin, yaw, landing: null, frames, duration: end.t, step });
+        state.drop(obj.id, [...end.p, ...end.q]);
+        holding = null;
+        return;
+      }
       segments.push({
         kind: "throw",
         object: obj.id,
@@ -286,7 +312,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
         step,
       });
       if (landing) state.move(obj.id, landing.location, landing.slot, landing.layer);
-      else state.drop(obj.id, [...rest, yaw]);
+      else state.drop(obj.id, [...rest, ...quatFromYaw(yaw)]);
       holding = null;
     } else if (s.op === "toss") {
       commands.push({ kind: "comment", text: `${pad(index)} TOSS (simulation only)` });
