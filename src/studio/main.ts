@@ -3,13 +3,14 @@ import "../styles/site.css";
 import "../styles/studio.css";
 import { initConsent } from "../site/consent.ts";
 import type { Lang, Plan } from "../shared/plan.ts";
-import { CellState, LOCATION_BY_ID } from "./cell.ts";
+import { CellState, LOCATION_BY_ID, type ObjectState } from "./cell.ts";
 import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
 import { plan, plannerMode, type PlannerMode } from "./planner.ts";
 import { Player } from "./player.ts";
 import { CellScene } from "./scene.ts";
 import { listen, speechSupported } from "./speech.ts";
+import { UNDO, planUndo, undoLang } from "./undo.ts";
 import { toURScript } from "./urscript.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -45,7 +46,7 @@ const els = {
 
 const scene = new CellScene($("canvas"));
 let state = CellState.initial();
-scene.syncBoxes(state);
+scene.syncObjects(state);
 scene.setRobot(HOME_JOINTS, 0.24);
 
 let lang: Lang = "en";
@@ -54,6 +55,9 @@ let busy = false;
 let player: Player | null = null;
 let current: { plan: Plan; program: Program; instruction: string; start: CellState; script: string } | null = null;
 let stopListening: (() => void) | null = null;
+// The cell as it was before the last plan that ran, for "undo".
+let lastBefore: CellState | null = null;
+const touch = matchMedia("(pointer: coarse)").matches;
 const history: { role: "user" | "assistant"; text: string }[] = [];
 
 // Render loop
@@ -135,17 +139,26 @@ async function send(instruction: string): Promise<void> {
   els.input.value = "";
   autosize();
   addUser(instruction);
-  const thinking = addBot(UI[lang].thinking, { thinking: true });
+  // On phones, drop the keyboard so the simulation is in view.
+  if (touch) els.input.blur();
 
   const start = state.clone();
-  const result = await plan({ instruction, scene: start.describe(), history: history.slice(-6) }, mode);
-  thinking.remove();
+  let result: Plan;
+  if (UNDO.test(instruction)) {
+    const l = undoLang(instruction, lang);
+    result = lastBefore ? planUndo(lastBefore, start, l) : planUndo(start, start, l);
+  } else {
+    const thinking = addBot(UI[lang].thinking, { thinking: true });
+    result = await plan({ instruction, scene: start.describe(), history: history.slice(-6) }, mode);
+    thinking.remove();
+  }
   history.push({ role: "user", text: instruction });
   if (result.language !== lang) setLang(result.language);
 
   const tag = result.source === "offline" ? "offline planner" : undefined;
   if (result.question || result.steps.length === 0) {
-    const text = result.question ?? result.reply;
+    // Say why as well as what to do next, when the planner gives both.
+    const text = [result.reply, result.question].filter((t) => t && t.trim()).join(" ");
     addBot(text, { tag });
     history.push({ role: "assistant", text });
     busy = false;
@@ -168,8 +181,10 @@ async function send(instruction: string): Promise<void> {
     setPlayable(false);
   } else {
     // The simulated result becomes the cell state the next instruction plans against.
+    lastBefore = start;
     state = program.final;
     startPlayer();
+    if (result.source === "ai" && program.notes.includes("fragile_slow")) addBot(UI[lang].fragileSlow);
   }
 
   busy = false;
@@ -201,6 +216,10 @@ function renderProgram(): void {
     program.segments.flatMap((s) => (s.kind === "release" ? [[s.step, s] as const] : [])),
   );
 
+  // Track where each object is as the plan unfolds, so every pick names its current spot.
+  const at = new Map([...start.objects.values()].map((o) => [o.id, o.location]));
+  let held: string | null = null;
+
   els.steps.replaceChildren(
     ...p.steps.map((s, i) => {
       const li = document.createElement("li");
@@ -214,14 +233,23 @@ function renderProgram(): void {
       } else if (s.op === "wait") {
         op = "WAIT";
         detail = `${s.seconds} s`;
+      } else if (s.op === "machine") {
+        op = "CYCLE";
+        detail = `CNC · ${s.seconds} s, hatch shut`;
       } else if (s.op === "pick") {
-        const box = start.boxes.get(s.object)!;
+        const o = start.get(s.object)!;
         op = "PICK";
-        detail = `${box.color} box · ${LOCATION_BY_ID.get(box.location)?.label.toLowerCase()}`;
+        held = s.object;
+        detail = `${objectName(o)} · ${LOCATION_BY_ID.get(at.get(s.object)!)?.label.toLowerCase()}`;
       } else {
         const r = releases.get(i);
+        const loc = LOCATION_BY_ID.get(s.location)!;
         op = "PLACE";
-        detail = `${LOCATION_BY_ID.get(s.location)?.label.toLowerCase()}${r ? ` · slot ${r.slot + 1} · layer ${r.layer + 1}` : ""}`;
+        if (held) at.set(held, s.location);
+        held = null;
+        detail = loc.label.toLowerCase();
+        if (r && loc.slots > 1) detail += ` · slot ${r.slot + 1}`;
+        if (r && loc.max_layers > 1) detail += ` · layer ${r.layer + 1}`;
       }
       li.innerHTML = `<span class="n">${String(i + 1).padStart(2, "0")}</span><span class="op">${op}</span><span></span>`;
       li.lastElementChild!.textContent = detail;
@@ -243,6 +271,12 @@ function renderProgram(): void {
   setStat(els.stats.cycle, `${program.cycleTime.toFixed(1)} s`);
 }
 
+function objectName(o: ObjectState): string {
+  if (o.kind === "crate") return "crate";
+  if (o.kind === "billet") return `billet ${o.id.split("_")[1]}`;
+  return `${o.fragile ? "fragile " : o.damaged ? "damaged " : ""}${o.color} box`;
+}
+
 function setStat(el: HTMLElement, text: string, ok?: boolean): void {
   el.textContent = text;
   el.className = ok === undefined ? "" : ok ? "ok" : "bad";
@@ -252,8 +286,17 @@ function highlightStep(step: number | null): void {
   els.steps.querySelectorAll("li").forEach((li) => {
     const active = step !== null && li.dataset.step === String(step);
     li.classList.toggle("active", active);
-    if (active) li.scrollIntoView({ block: "nearest" });
+    if (active) revealInList(li);
   });
+}
+
+// Keep the active step visible inside the list without ever scrolling the page.
+function revealInList(li: HTMLElement): void {
+  const list = els.steps;
+  const box = list.getBoundingClientRect();
+  const row = li.getBoundingClientRect();
+  if (row.top < box.top) list.scrollTop -= box.top - row.top;
+  else if (row.bottom > box.bottom) list.scrollTop += row.bottom - box.bottom;
 }
 
 // Timeline
@@ -348,7 +391,9 @@ els.reset.addEventListener("click", () => {
   player = null;
   current = null;
   state = CellState.initial();
-  scene.syncBoxes(state);
+  lastBefore = null;
+  scene.syncObjects(state);
+  scene.setMachine(1, 0, 0);
   scene.setRobot(HOME_JOINTS, 0.24);
   scene.showPath(null);
   els.program.hidden = true;
@@ -402,6 +447,17 @@ if (speechSupported()) {
       },
     );
   });
+}
+
+// Keep the composer above the on-screen keyboard where the browser doesn't resize the page for it.
+const viewport = window.visualViewport;
+if (viewport) {
+  const fitKeyboard = () => {
+    const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+    document.documentElement.style.setProperty("--keyboard", `${Math.round(covered)}px`);
+  };
+  viewport.addEventListener("resize", fitKeyboard);
+  viewport.addEventListener("scroll", fitKeyboard);
 }
 
 // Boot
