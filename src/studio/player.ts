@@ -1,5 +1,5 @@
 import { CellState, KINDS } from "./cell.ts";
-import { forward, lerpJoints, solveIK, type Joints } from "./kinematics.ts";
+import { forward, heldCentreY, lerpJoints, solveIK, type Joints } from "./kinematics.ts";
 import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
 import type { CellScene } from "./scene.ts";
@@ -124,7 +124,7 @@ export class Player {
           const f = t - launch;
           const vy = Math.sqrt(2 * G * seg.height);
           const h = KINDS[state.get(seg.object)!.kind].h;
-          const y = seg.at.y - h / 2 + vy * f - (G * f * f) / 2;
+          const y = heldCentreY(seg.at.y, h) + vy * f - (G * f * f) / 2;
           airborne = { id: seg.object, pos: [seg.at.x, y, seg.at.z], yaw: f * 5, pitch: (f / seg.flight) * Math.PI * 2 };
         }
       } else if (seg.kind === "machine") {
@@ -147,7 +147,7 @@ export class Player {
     } else if (held) {
       const tip = forward(joints);
       const h = KINDS[state.get(held)!.kind].h;
-      this.scene.placeObject(held, [tip.x, tip.y - h / 2, tip.z], tip.yaw);
+      this.scene.placeObject(held, [tip.x, heldCentreY(tip.y, h), tip.z], tip.yaw);
     }
     if (step !== this.lastStep) {
       this.lastStep = step;
