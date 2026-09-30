@@ -42,11 +42,17 @@ export function planUndo(before: CellState, now: CellState, lang: Lang): Plan {
     ms: `Membatalkan pelan terakhir: memulangkan ${n} objek ke tempat asal.${machined ? " Komponen yang sudah diproses kekal siap." : ""}`,
     zh: `撤销上一个计划：把${n}件物品放回原位。${machined ? "已加工的零件当然还是加工好的。" : ""}`,
   };
-  const none: Record<Lang, string> = {
-    en: "There's nothing to undo yet.",
-    ms: "Belum ada apa-apa untuk dibatalkan.",
-    zh: "目前没有可以撤销的操作。",
-  };
+  const none: Record<Lang, string> = machined
+    ? {
+        en: "Nothing moved in that plan: the parts went back to their nests, and machined parts can't be un-machined.",
+        ms: "Tiada yang dipindahkan: komponen kembali ke tempatnya, dan komponen yang sudah diproses tidak boleh dikembalikan mentah.",
+        zh: "上一个计划没有移动物品：零件已放回原位，已加工的零件无法还原成毛坯。",
+      }
+    : {
+        en: "There's nothing to undo yet.",
+        ms: "Belum ada apa-apa untuk dibatalkan.",
+        zh: "目前没有可以撤销的操作。",
+      };
 
   return {
     reply: n > 0 ? reply[lang] : "",
