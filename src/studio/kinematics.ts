@@ -9,7 +9,11 @@
 
 export const ARM = {
   tool: 0.16, // flange (tool0) to fingertip, the TCP
+  grip: 0.04, // how far the fingers close down over the top of an object
 } as const;
+
+/** Centre height of a held object of height h: the fingers wrap its top ARM.grip. */
+export const heldCentreY = (tipY: number, h: number): number => tipY + ARM.grip - h / 2;
 
 /** UR10e rated reach from the base axis to the flange. */
 export const REACH = 1.3;
