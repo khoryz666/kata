@@ -5,9 +5,9 @@ import { ARM, type Joints } from "./kinematics.ts";
 // kinematic chain in kinematics.ts, so setting joint angles here moves the
 // tool tip exactly where the planner expects it.
 
-const SHELL = new THREE.MeshStandardMaterial({ color: 0xe6e3dc, roughness: 0.42, metalness: 0.15 });
+const SHELL = new THREE.MeshPhysicalMaterial({ color: 0xeceae4, roughness: 0.34, metalness: 0.05, clearcoat: 0.7, clearcoatRoughness: 0.25 });
 const JOINT = new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.55, metalness: 0.35 });
-const SIGNAL = new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.4, metalness: 0.1 });
+const SIGNAL = new THREE.MeshPhysicalMaterial({ color: 0xff5a1f, roughness: 0.32, metalness: 0.05, clearcoat: 0.8, clearcoatRoughness: 0.2 });
 const STEEL = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.35, metalness: 0.6 });
 const FINGER = new THREE.MeshStandardMaterial({ color: 0x9aa3af, roughness: 0.3, metalness: 0.7 });
 
@@ -15,6 +15,15 @@ function cylinder(radius: number, length: number, material: THREE.Material, axis
   const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 40), material);
   if (axis === "x") mesh.rotation.z = Math.PI / 2;
   if (axis === "z") mesh.rotation.x = Math.PI / 2;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** A rounded link: a capsule along the given axis. */
+function capsule(radius: number, length: number, material: THREE.Material, axis: "x" | "y"): THREE.Mesh {
+  const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, Math.max(0.001, length - 2 * radius), 12, 40), material);
+  if (axis === "x") mesh.rotation.z = Math.PI / 2;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
@@ -35,6 +44,8 @@ export class RobotModel {
   private readonly j5 = new THREE.Group();
   private readonly j6 = new THREE.Group();
   private readonly fingers: THREE.Mesh[] = [];
+  /** Sits at the fingertip centre, for cameras that follow the tool. */
+  readonly tip = new THREE.Object3D();
 
   constructor() {
     const base = cylinder(0.11, 0.07, JOINT, "y");
@@ -48,14 +59,14 @@ export class RobotModel {
     this.j1.add(column, shoulderCap, this.j2);
 
     this.j2.position.y = ARM.shoulder;
-    const upper = cylinder(0.062, ARM.upper, SHELL, "x");
+    const upper = capsule(0.062, ARM.upper, SHELL, "x");
     upper.position.x = ARM.upper / 2;
     const elbow = cylinder(0.078, 0.19, SIGNAL, "z");
     elbow.position.x = ARM.upper;
     this.j2.add(upper, elbow, this.j3);
 
     this.j3.position.x = ARM.upper;
-    const fore = cylinder(0.052, ARM.fore, SHELL, "x");
+    const fore = capsule(0.052, ARM.fore, SHELL, "x");
     fore.position.x = ARM.fore / 2;
     const wristCap = cylinder(0.058, 0.15, JOINT, "z");
     wristCap.position.x = ARM.fore;
@@ -78,6 +89,8 @@ export class RobotModel {
     const palm = box(0.05, 0.07, 0.28, STEEL);
     palm.position.x = 0.04;
     this.j6.add(flange, palm);
+    this.tip.position.x = ARM.tool;
+    this.j6.add(this.tip);
     for (const side of [-1, 1]) {
       const finger = box(ARM.tool - 0.065, 0.05, 0.018, FINGER);
       finger.position.set(0.065 + (ARM.tool - 0.065) / 2, 0, side * 0.12);
