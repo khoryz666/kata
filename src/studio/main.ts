@@ -8,6 +8,7 @@ import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
 import { plan, plannerMode, type PlannerMode } from "./planner.ts";
 import { Player } from "./player.ts";
+import { Production, type Cycle } from "./production.ts";
 import { CellScene } from "./scene.ts";
 import { listen, speechSupported } from "./speech.ts";
 import { UNDO, planUndo, undoLang } from "./undo.ts";
@@ -36,6 +37,13 @@ const els = {
   time: $("time"),
   rate: $<HTMLButtonElement>("rate"),
   reset: $<HTMLButtonElement>("reset"),
+  statsPanel: $("stats"),
+  kpis: $("kpis"),
+  kpi: { rate: $("kpi-rate"), done: $("kpi-done"), rejected: $("kpi-rejected"), pallets: $("kpi-pallets") },
+  safety: $("safety"),
+  follow: $<HTMLButtonElement>("tool-follow"),
+  vision: $<HTMLButtonElement>("tool-vision"),
+  person: $<HTMLButtonElement>("tool-person"),
   stats: {
     reach: $("stat-reach"),
     collisions: $("stat-collisions"),
@@ -59,15 +67,21 @@ let stopListening: (() => void) | null = null;
 let lastBefore: CellState | null = null;
 const touch = matchMedia("(pointer: coarse)").matches;
 const history: { role: "user" | "assistant"; text: string }[] = [];
+let production: Production | null = null;
+let stopRequested = false;
+const PRODUCE = /\b(run|start|begin)\s+(the\s+)?production\b|\bproduction mode\b|\b(jalankan|mulakan|mula)\s+pengeluaran\b|开始生产|运行生产/i;
+const STOP = /^\s*(stop|halt|stop production|berhenti|hentikan)\b|^\s*(停止|停)/i;
 
 // Render loop
 let last = performance.now();
 requestAnimationFrame(function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  player?.tick(dt);
+  // Speed-and-separation monitoring scales the arm's speed when a person comes close.
+  player?.tick(dt * scene.safety.factor);
   updateTimeline();
-  scene.render();
+  scene.render(dt);
+  updateSafety();
   requestAnimationFrame(frame);
 });
 
@@ -142,6 +156,22 @@ async function send(instruction: string): Promise<void> {
   // On phones, drop the keyboard so the simulation is in view.
   if (touch) els.input.blur();
 
+  if (production) {
+    if (STOP.test(instruction)) {
+      stopRequested = true;
+      addBot(UI[lang].stopping);
+    } else addBot(UI[lang].busy);
+    busy = false;
+    els.send.disabled = false;
+    return;
+  }
+  if (PRODUCE.test(instruction)) {
+    startProduction(undoLang(instruction, lang));
+    busy = false;
+    els.send.disabled = false;
+    return;
+  }
+
   const start = state.clone();
   let result: Plan;
   if (UNDO.test(instruction)) {
@@ -197,9 +227,12 @@ function startPlayer(): void {
   player = new Player(scene, program, start);
   player.onStep = highlightStep;
   player.onEnd = () => {
-    els.approve.disabled = false;
-    addBot(UI[lang].ready);
+    scene.stopFollow();
+    // Playground stunts stay in simulation: they never become a program for a real arm.
+    els.approve.disabled = Boolean(current?.plan.playground);
+    addBot(current?.plan.playground ? UI[lang].playground : UI[lang].ready);
   };
+  scene.startFollow();
   scene.showPath(program.path);
   setPlayable(true);
   els.approve.disabled = true;
@@ -240,7 +273,16 @@ function renderProgram(): void {
         const o = start.get(s.object)!;
         op = "PICK";
         held = s.object;
-        detail = `${objectName(o)} · ${LOCATION_BY_ID.get(at.get(s.object)!)?.label.toLowerCase()}`;
+        detail = `${objectName(o)} · ${LOCATION_BY_ID.get(at.get(s.object)!)?.label.toLowerCase() ?? "floor"}`;
+      } else if (s.op === "throw") {
+        op = "THROW";
+        const into = s.location ? LOCATION_BY_ID.get(s.location)?.label.toLowerCase() : null;
+        detail = into ? `${s.style} into ${into}` : `${s.style} throw · simulation only`;
+        if (held) at.set(held, s.location ?? "floor");
+        held = null;
+      } else if (s.op === "toss") {
+        op = "TOSS";
+        detail = `${s.height.toFixed(1)} m up and catch`;
       } else {
         const r = releases.get(i);
         const loc = LOCATION_BY_ID.get(s.location)!;
@@ -376,7 +418,7 @@ els.copy.addEventListener("click", async () => {
 });
 
 els.approve.addEventListener("click", () => {
-  if (!current) return;
+  if (!current || current.plan.playground) return;
   const blob = new Blob([current.script], { type: "text/plain" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -388,6 +430,10 @@ els.approve.addEventListener("click", () => {
 });
 
 els.reset.addEventListener("click", () => {
+  production = null;
+  els.kpis.hidden = true;
+  els.statsPanel.hidden = false;
+  scene.setBelt(0);
   player = null;
   current = null;
   state = CellState.initial();
@@ -448,6 +494,116 @@ if (speechSupported()) {
     );
   });
 }
+
+// Production ---------------------------------------------------------------
+
+function startProduction(l: Lang): void {
+  if (l !== lang) setLang(l);
+  production = new Production();
+  stopRequested = false;
+  lastBefore = null;
+  els.statsPanel.hidden = true;
+  els.kpis.hidden = false;
+  els.approve.disabled = true;
+  updateKpis();
+  addBot(UI[lang].productionStart);
+  history.push({ role: "assistant", text: UI[lang].productionStart });
+  scene.startFollow();
+  nextCycle();
+}
+
+function nextCycle(): void {
+  if (!production) return;
+  if (stopRequested) return finishProduction();
+  const added = production.feed(state);
+  if (added.length) scene.arrive(added);
+  const cycle: Cycle | null = production.next(state);
+  if (!cycle || cycle.program.issues.length > 0) return finishProduction();
+  if (cycle.event) {
+    const names: Record<string, string> = { pallet_a: "Pallet A", pallet_b: "Pallet B" };
+    addBot(cycle.event === "reject_bin" ? UI[lang].binEmptied : UI[lang].swap.replace("{pallet}", names[cycle.event]));
+  }
+  const start = state.clone();
+  current = {
+    plan: cycle.plan,
+    program: cycle.program,
+    instruction: "production cycle",
+    start,
+    script: toURScript(cycle.program, { instruction: "production cycle", generatedAt: new Date() }),
+  };
+  renderProgram();
+  player = new Player(scene, cycle.program, start);
+  player.rate = 1.6;
+  player.onStep = highlightStep;
+  player.onEnd = () => {
+    state = cycle.program.final;
+    production?.record(cycle);
+    updateKpis();
+    nextCycle();
+  };
+  scene.showPath(cycle.program.path);
+  setPlayable(true);
+  player.play();
+}
+
+function finishProduction(): void {
+  const p = production;
+  production = null;
+  scene.stopFollow();
+  if (!p) return;
+  const text = UI[lang].productionStop
+    .replace("{done}", String(p.stats.palletised))
+    .replace("{rejected}", String(p.stats.rejected))
+    .replace("{pallets}", String(p.stats.pallets))
+    .replace("{rate}", String(p.perHour));
+  addBot(text);
+  history.push({ role: "assistant", text });
+}
+
+function updateKpis(): void {
+  if (!production) return;
+  els.kpi.rate.textContent = production.perHour ? String(production.perHour) : "–";
+  els.kpi.done.textContent = String(production.stats.palletised);
+  els.kpi.rejected.textContent = String(production.stats.rejected);
+  els.kpi.pallets.textContent = String(production.stats.pallets);
+}
+
+// Safety and view tools ----------------------------------------------------
+
+let shownSafety = "";
+function updateSafety(): void {
+  const s = scene.safety;
+  const text = !s.present
+    ? ""
+    : s.zone === "stop"
+      ? `Protective stop · person ${s.distance.toFixed(1)} m`
+      : s.zone === "slow"
+        ? `Reduced speed 35% · person ${s.distance.toFixed(1)} m`
+        : `Full speed · person ${s.distance.toFixed(1)} m away`;
+  if (text === shownSafety) return;
+  shownSafety = text;
+  els.safety.hidden = !text;
+  els.safety.textContent = text;
+  els.safety.dataset.zone = s.zone;
+}
+
+const toggle = (button: HTMLButtonElement, apply: (on: boolean) => void) => {
+  button.addEventListener("click", () => {
+    const on = button.getAttribute("aria-pressed") !== "true";
+    button.setAttribute("aria-pressed", String(on));
+    apply(on);
+  });
+};
+toggle(els.follow, (on) => {
+  scene.follow = on;
+  if (on && player?.playing) scene.startFollow();
+  else if (!on) scene.stopFollow();
+});
+toggle(els.vision, (on) => scene.setVision(on));
+toggle(els.person, (on) => {
+  scene.setPerson(on);
+  els.person.textContent = on ? "Remove person" : "Add a person";
+});
 
 // Keep the composer above the on-screen keyboard where the browser doesn't resize the page for it.
 const viewport = window.visualViewport;

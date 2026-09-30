@@ -4,6 +4,7 @@ import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
 import type { CellScene } from "./scene.ts";
 
 const OPEN = 0.24;
+const G = 9.81;
 const HATCH_TIME = 0.5;
 
 const ease = (t: number) => t * t * (3 - 2 * t);
@@ -71,6 +72,8 @@ export class Player {
     let step: number | null = null;
     let hatch = 1;
     let spindle = 0;
+    // An object in free flight: position plus tumble.
+    let airborne: { id: string; pos: [number, number, number]; yaw: number; pitch: number } | null = null;
 
     for (let i = 0; i < this.program.segments.length; i++) {
       const seg = this.program.segments[i];
@@ -91,6 +94,34 @@ export class Player {
           state.move(seg.object, seg.location, seg.slot, seg.layer);
           held = null;
         }
+      } else if (seg.kind === "throw") {
+        const t = p * seg.duration;
+        const closed = KINDS[state.get(seg.object)!.kind].d;
+        gripper = closed + (OPEN - closed) * ease(Math.min(1, t / 0.12));
+        held = null;
+        if (p < 1) {
+          airborne = { id: seg.object, ...flightAt(seg, t) };
+        } else if (seg.landing) {
+          state.move(seg.object, seg.landing.location, seg.landing.slot, seg.landing.layer);
+        } else {
+          state.drop(seg.object, [...seg.rest, seg.yaw]);
+        }
+      } else if (seg.kind === "toss") {
+        // Flick up, open, let it fly, close on the catch.
+        const t = p * seg.duration;
+        const launch = 0.12;
+        const inAir = t > launch && t < launch + seg.flight;
+        const dip = t < launch ? Math.sin((t / launch) * Math.PI) * 0.05 : t > launch + seg.flight ? Math.sin(((t - launch - seg.flight) / 0.18) * Math.PI) * 0.05 : 0;
+        joints = solveIK({ ...seg.at, y: seg.at.y - Math.max(0, dip) }) ?? joints;
+        const closed = KINDS[state.get(seg.object)!.kind].d;
+        gripper = inAir ? OPEN - 0.06 : closed;
+        if (inAir) {
+          const f = t - launch;
+          const vy = Math.sqrt(2 * G * seg.height);
+          const h = KINDS[state.get(seg.object)!.kind].h;
+          const y = seg.at.y - h / 2 + vy * f - (G * f * f) / 2;
+          airborne = { id: seg.object, pos: [seg.at.x, y, seg.at.z], yaw: f * 5, pitch: (f / seg.flight) * Math.PI * 2 };
+        }
       } else if (seg.kind === "machine") {
         // Hatch shuts, the spindle runs, the hatch opens on a finished part.
         const t = p * seg.duration;
@@ -105,7 +136,9 @@ export class Player {
     this.scene.setRobot(joints, gripper);
     this.scene.setMachine(hatch, spindle, this.time);
     this.scene.syncObjects(state);
-    if (held) {
+    if (airborne) {
+      this.scene.placeObject(airborne.id, airborne.pos, airborne.yaw, airborne.pitch);
+    } else if (held) {
       const tip = forward(joints);
       const h = KINDS[state.get(held)!.kind].h;
       this.scene.placeObject(held, [tip.x, tip.y - h / 2, tip.z], tip.yaw);
@@ -131,4 +164,25 @@ export class Player {
     }
     return before;
   }
+}
+
+/** Ballistic flight to the landing point, then a small bounce and slide on the floor. */
+function flightAt(seg: Extract<Segment, { kind: "throw" }>, t: number): { pos: [number, number, number]; yaw: number; pitch: number } {
+  const [x0, y0, z0] = seg.from;
+  if (t <= seg.flight) {
+    const f = t / seg.flight;
+    const vy = Math.sqrt(2 * G * (seg.apex - y0));
+    return {
+      pos: [x0 + (seg.to[0] - x0) * f, y0 + vy * t - (G * t * t) / 2, z0 + (seg.to[2] - z0) * f],
+      yaw: seg.yaw * f,
+      pitch: seg.spin * t,
+    };
+  }
+  const b = Math.min(1, (t - seg.flight) / Math.max(0.01, seg.duration - seg.flight));
+  const hop = 4 * 0.07 * b * (1 - b);
+  return {
+    pos: [seg.to[0] + (seg.rest[0] - seg.to[0]) * b, seg.to[1] + hop, seg.to[2] + (seg.rest[2] - seg.to[2]) * b],
+    yaw: seg.yaw,
+    pitch: (1 - b) * 0.6,
+  };
 }

@@ -5,7 +5,7 @@ import { MACHINE_SECONDS, type Color, type Lang, type ObjectKind, type SceneDesc
 // questions about the cell, and the payload and fragile rules, in English, BM
 // and Chinese. A small simulation keeps every pick on top of its stack.
 
-type Result = { reply: string; language: Lang; question: string | null; steps: Step[]; max_speed_mm_s: number };
+type Result = { reply: string; language: Lang; question: string | null; steps: Step[]; max_speed_mm_s: number; playground?: boolean };
 type Text = Record<Lang, string>;
 
 const COLORS: [Color, RegExp][] = [
@@ -56,6 +56,14 @@ const SORT = /\b(sort|organi[sz]e|by colou?r|asingkan|isih|ikut warna)\b|分类|
 const DAMAGED = /\b(damaged?|broken|defect(ive|s)?|faulty|rosak|cacat|pecah|qc)\b|损坏|破损|次品|坏/i;
 const FRAGILE = /\b(fragile|mudah pecah)\b|易碎/i;
 const CLEAR = /\b(clear|empty|unload|kosongkan)\b|清空|卸/i;
+
+// Playground: simulation-only stunts
+const THROW = /\b(throw|chuck|fling|pitch|hurl|yeet|lempar|baling|campak)\b|扔|投|抛出|丢/i;
+const BASKET = /\b(shoot|basket|dunk|masukkan)\b|投篮/i;
+const LAUNCH = /\b(launch|rocket|catapult|lancar|lontar)\b|in(to)? the (air|sky)|ke udara|发射|弹射|抛向空中|飞上天|抛到空中/i;
+const JUGGLE = /\b(juggle|juggling|keepy|lambung)\b|杂耍|抛接|颠球/i;
+const TOWER = /\b(tower|skyscraper|tallest|menara)\b|高塔|叠成塔|塔/i;
+const TOWER_MAX = 6;
 
 const BM_WORDS =
   /\b(kotak|susun|ambil|letak|atas|semua|pindah|pindahkan|masuk|tingkat|perlahan|palet|dari|dan|berapa|apa|ada|rosak|asingkan|ikut|warna|mesin|proses|bilet|peti|boleh|angkat|buang|tolong|kosongkan|meja|mana)\b/i;
@@ -334,6 +342,75 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     }
   }
 
+  // Playground stunts
+  if (JUGGLE.test(text) || THROW.test(text) || LAUNCH.test(text) || TOWER.test(text)) {
+    const within = (o: SceneObject) => o.at !== "floor" || o.within_reach === true;
+    let boxes = objects
+      .filter((o) => o.kind === "box" && within(o))
+      .filter((o) => colours.length === 0 || (o.color && colours.includes(o.color)))
+      .sort((a, b) => (b.layer ?? 0) - (a.layer ?? 0) || (a.slot ?? 0) - (b.slot ?? 0));
+    if (boxes.length === 0) {
+      return ask(lang, {
+        en: "There's nothing within reach to play with. Press Reset cell to bring the boxes back.",
+        ms: "Tiada kotak dalam jangkauan. Tekan Reset cell untuk bawa balik kotak.",
+        zh: "够得着的地方没有箱子了。点“Reset cell”把箱子放回来。",
+      });
+    }
+    const steps: Step[] = [];
+
+    if (JUGGLE.test(text)) {
+      const b = boxes[0];
+      const home = sim.where(b.id);
+      steps.push({ op: "pick", object: b.id });
+      for (const height of [1.0, 1.3, 0.9, 1.5, 1.1]) steps.push({ op: "toss", height });
+      steps.push({ op: "place", location: home.loc, slot: home.slot });
+      return {
+        ...done(lang, {
+          en: "Juggling time: five tosses up to 1.5 m, caught every time, then back where it was. Playground only.",
+          ms: "Masa juggling: lima lambungan hingga 1.5 m, disambut setiap kali, kemudian diletak semula. Simulasi sahaja.",
+          zh: "杂耍时间：五次抛接，最高1.5米，每次都接住，然后放回原位。仅限仿真。",
+        }, steps, 800),
+        playground: true,
+      };
+    }
+
+    if (TOWER.test(text) && !THROW.test(text)) {
+      const base = targets.find((t) => t === "pallet_a" || t === "pallet_b") ?? "pallet_a";
+      boxes = boxes.filter((o) => o.at !== base).slice(0, TOWER_MAX);
+      boxes.sort((a, b) => Number(!!a.fragile) - Number(!!b.fragile));
+      const { steps: moves } = schedule(sim, boxes.map((o) => ({ id: o.id, loc: base, slot: 0 })));
+      const n = boxes.length;
+      return {
+        ...done(lang, {
+          en: `Building a tower ${n} boxes high on ${PLACE_NAMES.en[base]}, above the normal 4-layer limit. Fragile goes on top. Playground only.`,
+          ms: `Membina menara ${n} kotak tinggi di ${PLACE_NAMES.ms[base]}, melebihi had biasa 4 tingkat. Simulasi sahaja.`,
+          zh: `在${PLACE_NAMES.zh[base]}上叠一座${n}层高的塔，超过平时4层的上限。易碎箱放最上面。仅限仿真。`,
+        }, moves, 500),
+        playground: true,
+      };
+    }
+
+    // Throws and launches: one box by default, everything for "all" or "them".
+    const many = ALL.test(text) || /\b(them|semuanya)\b|它们|全部/i.test(text) || LAUNCH.test(text) && !SINGLE.test(text) && !/\bthis\b|这个|ini\b/i.test(text);
+    const count = text.match(COUNT);
+    boxes = boxes.slice(0, count ? toNumber(count[1]) : many ? 6 : 1);
+    const into = targets.find((t) => t === "reject_bin" || t === "pallet_a" || t === "pallet_b");
+    const style = LAUNCH.test(text) ? "launch" : into || BASKET.test(text) ? "lob" : "baseball";
+    for (const b of boxes) {
+      steps.push({ op: "pick", object: b.id });
+      steps.push(into ? { op: "throw", style, location: into } : { op: "throw", style });
+    }
+    const n = boxes.length;
+    const what = n === 1 ? { en: "one box", ms: "sebuah kotak", zh: "一个箱子" } : { en: `${n} boxes`, ms: `${n} kotak`, zh: `${n}个箱子` };
+    const reply: Text =
+      style === "launch"
+        ? { en: `Launching ${what.en} into the air, about 3 m up. Stand clear. Playground only.`, ms: `Melancarkan ${what.ms} ke udara, kira-kira 3 m. Simulasi sahaja.`, zh: `把${what.zh}抛向空中，约3米高。仅限仿真。` }
+        : into
+          ? { en: `Going for the shot: ${what.en} lobbed into ${PLACE_NAMES.en[into]}. Playground only.`, ms: `Cuba menjaring: ${what.ms} dilambung ke ${PLACE_NAMES.ms[into]}. Simulasi sahaja.`, zh: `投篮：把${what.zh}抛进${PLACE_NAMES.zh[into]}。仅限仿真。` }
+          : { en: `Wind-up and pitch: ${what.en} thrown like a fastball, about 3.5 m. Playground only.`, ms: `Hayun dan baling: ${what.ms} dibaling macam besbol, kira-kira 3.5 m. Simulasi sahaja.`, zh: `蓄力投球：像棒球一样把${what.zh}扔出约3.5米。仅限仿真。` };
+    return { ...done(lang, reply, steps, 1000), playground: true };
+  }
+
   // Machine tending
   if (TEND.test(text) || (target === "cnc" && kinds.includes("billet") && ALL.test(text))) {
     const raw = objects.filter((o) => o.kind === "billet" && o.state === "raw" && o.at === "parts_table");
@@ -534,3 +611,4 @@ function inOn(location: string): string {
 function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
