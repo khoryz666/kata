@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import type { Color } from "../shared/plan.ts";
 import {
@@ -52,14 +53,59 @@ export class CellScene {
   private beacon: THREE.MeshStandardMaterial | null = null;
   private cutLight: THREE.PointLight | null = null;
 
+  // Moving belt
+  private readonly beltTexture = beltTexture();
+  private beltSpeed = 0;
+  private readonly arrivals = new Map<string, number>();
+
+  // Camera behaviour: a slow orbit until someone touches it, then optional follow.
+  follow = true;
+  private following = false;
+  private readonly focus = new THREE.Vector3(0, 0.4, 0);
+  private readonly tipWorld = new THREE.Vector3();
+
+  // A person the viewer can drag into the cell, and the safety zones around the arm
+  private readonly person = new THREE.Group();
+  private readonly zones: { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial }[] = [];
+  private dragging = false;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  safety: { present: boolean; distance: number; factor: number; zone: "clear" | "slow" | "stop" } = {
+    present: false,
+    distance: Infinity,
+    factor: 1,
+    zone: "clear",
+  };
+
+  // Vision camera, rendered picture-in-picture with detections on top
+  vision = false;
+  private readonly visionCamera = new THREE.PerspectiveCamera(58, 1.6, 0.05, 10);
+  private readonly visionEl: HTMLElement;
+  private readonly visionBoxes: HTMLElement;
+  private lastState: CellState | null = null;
+
   constructor(private readonly host: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.append(this.renderer.domElement);
+
+    // Soft studio reflections on every metal and painted surface
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.45;
+
+    this.visionEl = document.createElement("div");
+    this.visionEl.className = "vision";
+    this.visionEl.hidden = true;
+    this.visionEl.innerHTML =
+      '<div class="vision__bar"><span class="vision__rec"></span>CAM 1 · Infeed vision</div><div class="vision__boxes"></div>';
+    this.visionBoxes = this.visionEl.querySelector(".vision__boxes")!;
+    host.append(this.visionEl);
 
     this.labels.domElement.className = "cell-labels";
     host.append(this.labels.domElement);
@@ -76,20 +122,31 @@ export class CellScene {
     this.controls.minDistance = 1.8;
     this.controls.maxDistance = 7;
     this.controls.maxPolarAngle = Math.PI * 0.47;
+    this.controls.autoRotate = true;
+    this.controls.autoRotateSpeed = 0.35;
     this.controls.update();
+    // Hands on the camera: stop the idle orbit and the follow cam.
+    this.controls.addEventListener("start", () => {
+      this.controls.autoRotate = false;
+      this.following = false;
+    });
 
     this.addLights();
     this.addFloor();
     this.addFixtures();
     this.addMachine();
+    this.addPerson();
     this.world.add(this.robot.root);
+
+    this.visionCamera.position.set(0, PEDESTAL_HEIGHT + 1.35, -0.62);
+    this.visionCamera.lookAt(0, PEDESTAL_HEIGHT + 0.15, -0.72);
 
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize();
   }
 
   private addLights(): void {
-    this.scene.add(new THREE.HemisphereLight(0xdfe6ee, 0x0e1116, 1.1));
+    this.scene.add(new THREE.HemisphereLight(0xdfe6ee, 0x0e1116, 0.6));
     const key = new THREE.DirectionalLight(0xffffff, 2.4);
     key.position.set(3, 6, 2.5);
     key.castShadow = true;
@@ -140,7 +197,7 @@ export class CellScene {
   private addFixtures(): void {
     const graphite = new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.6, metalness: 0.3 });
     const rail = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.4, metalness: 0.6 });
-    const belt = new THREE.MeshStandardMaterial({ color: 0x0b0d11, roughness: 0.9 });
+    const belt = new THREE.MeshStandardMaterial({ map: this.beltTexture, roughness: 0.85 });
     const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
     const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
     const binMat = new THREE.MeshStandardMaterial({ color: 0x4a5462, roughness: 0.5, metalness: 0.4 });
@@ -158,7 +215,7 @@ export class CellScene {
     for (const side of [-1, 1]) add(slab(1.94, 0.05, 0.03, rail), 0, conveyorTop + 0.005, -0.72 + side * 0.225);
     for (const side of [-1, 1]) add(slab(0.03, 0.62, 0.03, rail), 1.02 * side, conveyorTop + 0.31, -0.93);
     add(slab(2.07, 0.04, 0.04, rail), 0, conveyorTop + 0.62, -0.93);
-    const camera = add(slab(0.12, 0.07, 0.09, graphite), 0.9, conveyorTop + 0.57, -0.93);
+    const camera = add(slab(0.12, 0.07, 0.09, graphite), 0, conveyorTop + 0.57, -0.93);
     const lens = new THREE.Mesh(
       new THREE.CylinderGeometry(0.022, 0.022, 0.02, 24),
       new THREE.MeshStandardMaterial({ color: 0x2ec4b6, emissive: 0x2ec4b6, emissiveIntensity: 0.6 }),
@@ -349,8 +406,18 @@ export class CellScene {
     return mesh;
   }
 
-  /** Makes the object meshes match a cell state. */
+  /** Makes the object meshes match a cell state, adding and removing as needed. */
   syncObjects(state: CellState): void {
+    this.lastState = state;
+    for (const [id, mesh] of this.meshes) {
+      if (state.objects.has(id)) continue;
+      this.world.remove(mesh);
+      mesh.traverse((m) => {
+        if (m instanceof CSS2DObject) m.element.remove();
+      });
+      this.meshes.delete(id);
+      this.finishedParts.delete(id);
+    }
     for (const o of state.objects.values()) {
       let mesh = this.meshes.get(o.id);
       if (!mesh) {
@@ -359,7 +426,15 @@ export class CellScene {
         this.world.add(mesh);
       }
       mesh.position.set(...state.centre(o.id));
-      mesh.rotation.set(0, 0, 0);
+      mesh.rotation.set(0, o.location === "floor" && o.pose ? o.pose[3] : 0, 0);
+      const t0 = this.arrivals.get(o.id);
+      if (t0 !== undefined) {
+        // Ride in along the belt from the infeed end.
+        const p = Math.min(1, Math.max(0, (performance.now() - t0) / 1100));
+        const e = 1 - (1 - p) ** 3;
+        mesh.position.x += (1 - e) * (1.35 - mesh.position.x);
+        if (p >= 1) this.arrivals.delete(o.id);
+      }
       if (o.kind === "billet") {
         const band = this.finishedParts.get(o.id)!;
         band.visible = Boolean(o.finished);
@@ -368,11 +443,11 @@ export class CellScene {
     }
   }
 
-  placeObject(id: string, position: [number, number, number], yaw = 0): void {
+  placeObject(id: string, position: [number, number, number], yaw = 0, pitch = 0): void {
     const mesh = this.meshes.get(id);
     if (!mesh) return;
     mesh.position.set(...position);
-    mesh.rotation.set(0, yaw, 0);
+    mesh.rotation.set(pitch, yaw, pitch * 0.3);
   }
 
   setRobot(joints: Joints, gripper: number): void {
@@ -396,10 +471,201 @@ export class CellScene {
     this.world.add(this.path);
   }
 
-  render(): void {
+  /** New objects slide in along the conveyor instead of popping into place. */
+  arrive(ids: string[]): void {
+    const now = performance.now();
+    ids.forEach((id, i) => this.arrivals.set(id, now + i * 120));
+  }
+
+  /** Belt surface speed in m/s (0 stops it). */
+  setBelt(speed: number): void {
+    this.beltSpeed = speed;
+  }
+
+  /** Follow the gripper while a program plays, unless the viewer has taken the camera. */
+  startFollow(): void {
+    this.controls.autoRotate = false;
+    this.following = this.follow;
+  }
+
+  stopFollow(): void {
+    this.following = false;
+  }
+
+  // Person and safety zones ------------------------------------------------
+
+  private addPerson(): void {
+    const vest = new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 0.6 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.7 });
+    const skin = new THREE.MeshStandardMaterial({ color: 0xb07a55, roughness: 0.7 });
+    const part = (geo: THREE.BufferGeometry, m: THREE.Material, y: number) => {
+      const mesh = new THREE.Mesh(geo, m);
+      mesh.position.y = y;
+      mesh.castShadow = true;
+      this.person.add(mesh);
+      return mesh;
+    };
+    part(new THREE.CapsuleGeometry(0.09, 0.62, 8, 20), dark, 0.4); // legs
+    part(new THREE.CapsuleGeometry(0.17, 0.42, 8, 24), vest, 1.1); // torso in a hi-vis vest
+    part(new THREE.SphereGeometry(0.11, 24, 16), skin, 1.55); // head
+    const helmet = part(new THREE.SphereGeometry(0.12, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), vest, 1.58);
+    helmet.scale.y = 0.8;
+    const el = document.createElement("div");
+    el.className = "cell-tag cell-tag--info";
+    el.textContent = "Drag me";
+    const tag = new CSS2DObject(el);
+    tag.position.y = 1.9;
+    this.person.add(tag);
+    this.person.position.set(1.9, 0, -1.9);
+    this.person.visible = false;
+    this.scene.add(this.person);
+
+    // Floor zones: reduced speed inside 2.0 m, protective stop inside 1.3 m
+    for (const [inner, outer, colour] of [
+      [1.3, 2.0, 0xe8b53a],
+      [0.3, 1.3, 0xd6452b],
+    ] as const) {
+      const material = new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.08, depthWrite: false });
+      const mesh = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 96), material);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.006;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.zones.push({ mesh, material });
+    }
+
+    const canvas = this.renderer.domElement;
+    const pointer = (e: PointerEvent) => {
+      const r = canvas.getBoundingClientRect();
+      return new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    };
+    canvas.addEventListener("pointerdown", (e) => {
+      if (!this.person.visible) return;
+      this.raycaster.setFromCamera(pointer(e), this.camera);
+      if (this.raycaster.intersectObject(this.person, true).length === 0) return;
+      this.dragging = true;
+      this.controls.enabled = false;
+      canvas.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!this.person.visible) return;
+      this.raycaster.setFromCamera(pointer(e), this.camera);
+      if (!this.dragging) {
+        canvas.style.cursor = this.raycaster.intersectObject(this.person, true).length ? "grab" : "";
+        return;
+      }
+      const hit = new THREE.Vector3();
+      if (!this.raycaster.ray.intersectPlane(this.floor, hit)) return;
+      const d = Math.hypot(hit.x, hit.z);
+      const r = Math.min(3.4, Math.max(0.45, d));
+      this.person.position.set((hit.x / (d || 1)) * r, 0, (hit.z / (d || 1)) * r);
+      canvas.style.cursor = "grabbing";
+    });
+    const drop = (e: PointerEvent) => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.controls.enabled = true;
+      canvas.style.cursor = "";
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    };
+    canvas.addEventListener("pointerup", drop);
+    canvas.addEventListener("pointercancel", drop);
+  }
+
+  setPerson(on: boolean): void {
+    this.person.visible = on;
+    for (const z of this.zones) z.mesh.visible = on;
+    if (on) this.person.position.set(1.9, 0, -1.9);
+  }
+
+  /** Speed-and-separation monitoring: full speed, reduced, or protective stop. */
+  private updateSafety(dt: number): void {
+    const present = this.person.visible;
+    const distance = present ? Math.hypot(this.person.position.x, this.person.position.z) : Infinity;
+    const zone = distance < 1.3 ? "stop" : distance < 2.0 ? "slow" : "clear";
+    const target = zone === "stop" ? 0 : zone === "slow" ? 0.35 : 1;
+    const factor = this.safety.factor + (target - this.safety.factor) * Math.min(1, dt * 6);
+    this.safety = { present, distance, factor: Math.abs(factor - target) < 0.01 ? target : factor, zone };
+    const [slow, stop] = this.zones;
+    slow.material.opacity = zone === "slow" ? 0.3 : 0.08;
+    stop.material.opacity = zone === "stop" ? 0.34 + Math.sin(performance.now() / 150) * 0.08 : 0.08;
+  }
+
+  // Vision ------------------------------------------------------------------
+
+  setVision(on: boolean): void {
+    this.vision = on;
+    this.visionEl.hidden = !on;
+  }
+
+  private visionRect(): { x: number; y: number; w: number; h: number } {
+    const narrow = this.host.clientWidth < 560;
+    const w = narrow ? 168 : 272;
+    return { x: 16, y: narrow ? 56 : 64, w, h: Math.round(w / 1.6) };
+  }
+
+  private renderVision(): void {
+    const { clientHeight: H } = this.host;
+    const r = this.visionRect();
+    Object.assign(this.visionEl.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
+    this.renderer.setScissorTest(true);
+    this.renderer.setScissor(r.x, H - r.y - r.h, r.w, r.h);
+    this.renderer.setViewport(r.x, H - r.y - r.h, r.w, r.h);
+    this.renderer.render(this.scene, this.visionCamera);
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, this.host.clientWidth, H);
+
+    // Detections: project each object's box into the camera frame.
+    const boxes: HTMLElement[] = [];
+    const corner = new THREE.Vector3();
+    for (const o of this.lastState?.objects.values() ?? []) {
+      const mesh = this.meshes.get(o.id);
+      if (!mesh || o.kind === "billet") continue;
+      const k = KINDS[o.kind];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+        corner.set((sx * k.w) / 2, (sy * k.h) / 2, (sz * k.d) / 2);
+        mesh.localToWorld(corner).project(this.visionCamera);
+        minX = Math.min(minX, corner.x); maxX = Math.max(maxX, corner.x);
+        minY = Math.min(minY, corner.y); maxY = Math.max(maxY, corner.y);
+      }
+      if (maxX < -1 || minX > 1 || maxY < -1 || minY > 1 || corner.z > 1) continue;
+      const left = ((Math.max(-1, minX) + 1) / 2) * r.w;
+      const right = ((Math.min(1, maxX) + 1) / 2) * r.w;
+      const top = ((1 - Math.min(1, maxY)) / 2) * r.h;
+      const bottom = ((1 - Math.max(-1, minY)) / 2) * r.h;
+      const conf = 0.9 + (hash(o.id) % 90) / 1000;
+      const tone = o.damaged ? "bad" : o.fragile ? "warn" : o.kind === "crate" ? "info" : "ok";
+      const name = o.kind === "crate" ? "crate 14 kg" : `${o.color} box${o.damaged ? " · damaged" : o.fragile ? " · fragile" : ""}`;
+      const b = document.createElement("div");
+      b.className = `vision__box vision__box--${tone}`;
+      Object.assign(b.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
+      b.dataset.label = `${name} ${conf.toFixed(2)}`;
+      boxes.push(b);
+    }
+    this.visionBoxes.replaceChildren(...boxes);
+  }
+
+  render(dt = 0): void {
+    const belt = this.arrivals.size > 0 ? 0.6 : this.beltSpeed;
+    this.beltTexture.offset.x -= (belt * dt) / 0.25;
+    this.updateSafety(dt);
+
+    // Ease the orbit target towards the gripper, keeping the whole cell in context.
+    this.robot.tip.getWorldPosition(this.tipWorld);
+    const goal = this.following ? this.tipWorld.clone().multiplyScalar(0.55).add(new THREE.Vector3(0, 0.25, 0)) : null;
+    if (goal) {
+      this.focus.lerp(goal, Math.min(1, dt * 2.5));
+      this.controls.target.copy(this.focus);
+    } else {
+      this.focus.copy(this.controls.target);
+    }
+
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
+    if (this.vision) this.renderVision();
   }
 
   private resize(): void {
@@ -412,4 +678,27 @@ export class CellScene {
     this.camera.zoom = Math.min(1, (w / h) / 1.3);
     this.camera.updateProjectionMatrix();
   }
+}
+
+/** Dark rubber belt with cleats, tiled along the conveyor so it can scroll. */
+function beltTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 64;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#0b0d11";
+  g.fillRect(0, 0, 256, 64);
+  g.fillStyle = "#1a1f27";
+  for (let x = 0; x < 256; x += 32) g.fillRect(x, 0, 6, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(7.6, 1);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function hash(s: string): number {
+  let h = 0;
+  for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return h;
 }
