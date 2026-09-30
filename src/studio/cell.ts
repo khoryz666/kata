@@ -21,7 +21,11 @@ export interface LocationDef extends SceneLocation {
   slotXZ: [number, number][];
 }
 
-const conveyorSlots: [number, number][] = [-0.7, -0.42, -0.14, 0.14, 0.42, 0.7].map((x) => [x, -0.72]);
+/** The belt runs from the pick end (x0) to an infeed hood (x1); boxes travel towards -x.
+ * The hood is well outside the arm's reach, so it is scenery, not a fixture to plan around. */
+export const CONVEYOR = { x0: -0.95, x1: 2.45, z: -0.72, width: 0.46, hood: 0.4 };
+
+const conveyorSlots: [number, number][] = [-0.7, -0.42, -0.14, 0.14, 0.42, 0.7].map((x) => [x, CONVEYOR.z]);
 
 export const LOCATIONS: LocationDef[] = [
   {
@@ -312,7 +316,7 @@ const [cncW, cncD] = CNC.size;
 const WALL = 0.03;
 
 export const FIXTURES: Aabb[] = [
-  slab(0, -0.72, 1.9, 0.46, FLOOR_Y, 0.15), // conveyor
+  slab((CONVEYOR.x0 + CONVEYOR.x1) / 2, CONVEYOR.z, CONVEYOR.x1 - CONVEYOR.x0, CONVEYOR.width, FLOOR_Y, 0.15), // conveyor
   slab(0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1], FLOOR_Y, -0.45), // pallet A
   slab(-0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1], FLOOR_Y, -0.45), // pallet B
   slab(binX, binZ, BIN.size[0], BIN.size[1], FLOOR_Y, -0.53), // bin floor
