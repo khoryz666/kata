@@ -23,6 +23,10 @@ export interface Cycle {
 }
 
 const COLOURS: Color[] = ["red", "blue", "yellow", "green"];
+/** Boxes enter the belt here, just past the end of the conveyor. */
+const INFEED_X = 1.3;
+/** Belt speed, m/s. */
+export const BELT_SPEED = 0.45;
 const ROUTE: Record<Color, string> = { red: "pallet_a", yellow: "pallet_a", blue: "pallet_b", green: "pallet_b" };
 
 export class Production {
@@ -35,12 +39,21 @@ export class Production {
     return this.seed / 2147483647;
   }
 
-  /** New boxes into every empty conveyor slot. Returns their ids. */
-  feed(state: CellState): string[] {
-    const added: string[] = [];
+  /**
+   * The belt runs: every box on the conveyor rides forward to close the gaps
+   * towards the pick station (slot 0), then new boxes enter at the infeed end.
+   * Returns each box that moved and the x it rode in from.
+   */
+  feed(state: CellState): { id: string; fromX: number }[] {
+    const moved: { id: string; fromX: number }[] = [];
     const conveyor = LOCATION_BY_ID.get("conveyor")!;
-    for (let slot = conveyor.slots - 1; slot >= 0; slot--) {
-      if (state.stack("conveyor", slot).length > 0) continue;
+    const queue = [...state.objects.values()].filter((o) => o.location === "conveyor").sort((a, b) => a.slot - b.slot);
+    queue.forEach((o, i) => {
+      if (o.slot === i) return;
+      moved.push({ id: o.id, fromX: conveyor.slotXZ[o.slot][0] });
+      o.slot = i;
+    });
+    for (let slot = queue.length; slot < conveyor.slots; slot++) {
       const id = `box_p${++this.seq}`;
       const roll = this.random();
       state.objects.set(id, {
@@ -52,9 +65,9 @@ export class Production {
         layer: 0,
         ...(roll < 0.08 ? { damaged: true } : roll < 0.18 ? { fragile: true } : {}),
       });
-      added.push(id);
+      moved.push({ id, fromX: INFEED_X + (slot - queue.length) * 0.3 });
     }
-    return added;
+    return moved;
   }
 
   /** The next pick-and-place, swapping a full pallet or emptying the bin first if needed. */
