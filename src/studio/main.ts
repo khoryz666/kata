@@ -1,1 +1,417 @@
 import "../styles/base.css";
+import "../styles/studio.css";
+import type { Lang, Plan } from "../shared/plan.ts";
+import { CellState, LOCATION_BY_ID } from "./cell.ts";
+import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
+import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
+import { plan, plannerMode, type PlannerMode } from "./planner.ts";
+import { Player } from "./player.ts";
+import { CellScene } from "./scene.ts";
+import { listen, speechSupported } from "./speech.ts";
+import { toURScript } from "./urscript.ts";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const els = {
+  log: $("log"),
+  program: $("program"),
+  steps: $("steps"),
+  script: $("script"),
+  json: $("json"),
+  run: $<HTMLButtonElement>("run"),
+  approve: $<HTMLButtonElement>("approve"),
+  copy: $<HTMLButtonElement>("copy"),
+  examples: $("examples"),
+  composer: $<HTMLFormElement>("composer"),
+  input: $<HTMLTextAreaElement>("instruction"),
+  send: $<HTMLButtonElement>("send"),
+  mic: $<HTMLButtonElement>("mic"),
+  mode: $("mode"),
+  play: $<HTMLButtonElement>("play"),
+  playIcon: document.getElementById("play-icon")!,
+  scrub: $<HTMLInputElement>("scrub"),
+  time: $("time"),
+  rate: $<HTMLButtonElement>("rate"),
+  reset: $<HTMLButtonElement>("reset"),
+  stats: {
+    reach: $("stat-reach"),
+    collisions: $("stat-collisions"),
+    speed: $("stat-speed"),
+    cycle: $("stat-cycle"),
+  },
+};
+
+const scene = new CellScene($("canvas"));
+let state = CellState.initial();
+scene.syncBoxes(state);
+scene.setRobot(HOME_JOINTS, 0.24);
+
+let lang: Lang = "en";
+let mode: PlannerMode = "offline";
+let busy = false;
+let player: Player | null = null;
+let current: { plan: Plan; program: Program; instruction: string; start: CellState; script: string } | null = null;
+let stopListening: (() => void) | null = null;
+const history: { role: "user" | "assistant"; text: string }[] = [];
+
+// Render loop
+let last = performance.now();
+requestAnimationFrame(function frame(now: number) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  player?.tick(dt);
+  updateTimeline();
+  scene.render();
+  requestAnimationFrame(frame);
+});
+
+// Conversation
+function addUser(text: string): void {
+  const el = document.createElement("div");
+  el.className = "msg-user";
+  el.textContent = text;
+  els.log.append(el);
+  scrollLog();
+}
+
+function addBot(text: string, opts: { tag?: string; warn?: boolean; thinking?: boolean } = {}): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "msg-bot";
+  const who = document.createElement("div");
+  who.className = "who";
+  who.textContent = "SEVENTH AXIS";
+  if (opts.tag) {
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = opts.tag;
+    who.append(tag);
+  }
+  const body = document.createElement("div");
+  body.textContent = text;
+  if (opts.warn) body.className = "msg-warn";
+  if (opts.thinking) body.classList.add("thinking");
+  el.append(who, body);
+  els.log.append(el);
+  scrollLog();
+  return el;
+}
+
+function scrollLog(): void {
+  els.log.scrollTop = els.log.scrollHeight;
+}
+
+// Language
+function setLang(next: Lang): void {
+  lang = next;
+  document.documentElement.lang = next === "ms" ? "ms" : next === "zh" ? "zh" : "en";
+  document.querySelectorAll<HTMLButtonElement>(".lang button").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.lang === next));
+  });
+  els.input.placeholder = UI[next].placeholder;
+  els.examples.replaceChildren(
+    ...EXAMPLES[next].map((text) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.title = text;
+      b.addEventListener("click", () => send(text));
+      return b;
+    }),
+  );
+}
+
+document.querySelectorAll<HTMLButtonElement>(".lang button").forEach((b) => {
+  b.addEventListener("click", () => setLang(b.dataset.lang as Lang));
+});
+
+// Planning and simulation
+async function send(instruction: string): Promise<void> {
+  instruction = instruction.trim();
+  if (!instruction || busy) return;
+  busy = true;
+  els.send.disabled = true;
+  els.input.value = "";
+  autosize();
+  addUser(instruction);
+  const thinking = addBot(UI[lang].thinking, { thinking: true });
+
+  const start = state.clone();
+  const result = await plan({ instruction, scene: start.describe(), history: history.slice(-6) }, mode);
+  thinking.remove();
+  history.push({ role: "user", text: instruction });
+  if (result.language !== lang) setLang(result.language);
+
+  const tag = result.source === "offline" ? "OFFLINE PLANNER" : undefined;
+  if (result.question || result.steps.length === 0) {
+    const text = result.question ?? result.reply;
+    addBot(text, { tag });
+    history.push({ role: "assistant", text });
+    busy = false;
+    els.send.disabled = false;
+    return;
+  }
+
+  addBot(result.reply, { tag });
+  history.push({ role: "assistant", text: result.reply });
+
+  const program = buildProgram(result, start);
+  const script = toURScript(program, { instruction, generatedAt: new Date() });
+  current = { plan: result, program, instruction, start, script };
+  renderProgram();
+
+  if (program.issues.length > 0) {
+    addBot(`${UI[lang].blocked} ${program.issues.map((i) => describeIssue(i, lang)).join(" ")}`, { warn: true });
+    player = null;
+    scene.showPath(null);
+    setPlayable(false);
+  } else {
+    // The simulated result becomes the cell state the next instruction plans against.
+    state = program.final;
+    startPlayer();
+  }
+
+  busy = false;
+  els.send.disabled = false;
+}
+
+function startPlayer(): void {
+  if (!current) return;
+  const { program, start } = current;
+  player = new Player(scene, program, start);
+  player.onStep = highlightStep;
+  player.onEnd = () => {
+    els.approve.disabled = false;
+    addBot(UI[lang].ready);
+  };
+  scene.showPath(program.path);
+  setPlayable(true);
+  els.approve.disabled = true;
+  player.play();
+}
+
+function renderProgram(): void {
+  if (!current) return;
+  const { plan: p, program, start, script } = current;
+  els.program.hidden = false;
+
+  const issueSteps = new Set(program.issues.map((i) => i.step));
+  const releases = new Map(
+    program.segments.flatMap((s) => (s.kind === "release" ? [[s.step, s] as const] : [])),
+  );
+
+  els.steps.replaceChildren(
+    ...p.steps.map((s, i) => {
+      const li = document.createElement("li");
+      li.dataset.step = String(i);
+      if (issueSteps.has(i)) li.classList.add("issue");
+      let op = "";
+      let detail = "";
+      if (s.op === "home") {
+        op = "HOME";
+        detail = "home position";
+      } else if (s.op === "wait") {
+        op = "WAIT";
+        detail = `${s.seconds} s`;
+      } else if (s.op === "pick") {
+        const box = start.boxes.get(s.object)!;
+        op = "PICK";
+        detail = `${box.color} box · ${LOCATION_BY_ID.get(box.location)?.label.toLowerCase()}`;
+      } else {
+        const r = releases.get(i);
+        op = "PLACE";
+        detail = `${LOCATION_BY_ID.get(s.location)?.label.toLowerCase()}${r ? ` · slot ${r.slot + 1} · layer ${r.layer + 1}` : ""}`;
+      }
+      li.innerHTML = `<span class="n">${String(i + 1).padStart(2, "0")}</span><span class="op">${op}</span><span></span>`;
+      li.lastElementChild!.textContent = detail;
+      return li;
+    }),
+  );
+
+  els.script.textContent = script;
+  els.json.textContent = JSON.stringify(
+    { reply: p.reply, language: p.language, steps: p.steps, max_speed_mm_s: p.max_speed_mm_s, planner: p.source },
+    null,
+    2,
+  );
+
+  const reachOk = !program.issues.some((i) => i.kind === "reach");
+  setStat(els.stats.reach, reachOk ? "OK" : "FAIL", reachOk);
+  setStat(els.stats.collisions, String(program.collisions), program.collisions === 0);
+  setStat(els.stats.speed, `${program.speed} mm/s`);
+  setStat(els.stats.cycle, `${program.cycleTime.toFixed(1)} s`);
+}
+
+function setStat(el: HTMLElement, text: string, ok?: boolean): void {
+  el.textContent = text;
+  el.className = ok === undefined ? "" : ok ? "ok" : "bad";
+}
+
+function highlightStep(step: number | null): void {
+  els.steps.querySelectorAll("li").forEach((li) => {
+    const active = step !== null && li.dataset.step === String(step);
+    li.classList.toggle("active", active);
+    if (active) li.scrollIntoView({ block: "nearest" });
+  });
+}
+
+// Timeline
+function setPlayable(on: boolean): void {
+  els.play.disabled = !on;
+  els.scrub.disabled = !on;
+  els.run.disabled = !on;
+}
+
+function fmtTime(t: number): string {
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  return `${String(m).padStart(2, "0")}:${s.toFixed(1).padStart(4, "0")}`;
+}
+
+function updateTimeline(): void {
+  if (!player) {
+    els.time.textContent = "00:00.0 / 00:00.0";
+    els.scrub.value = "0";
+    return;
+  }
+  els.time.textContent = `${fmtTime(player.time)} / ${fmtTime(player.duration)}`;
+  if (document.activeElement !== els.scrub) els.scrub.value = String(Math.round((player.time / player.duration) * 1000));
+  els.playIcon.setAttribute("d", player.playing ? "M3 2 H6 V12 H3 Z M8 2 H11 V12 H8 Z" : "M3 2 L12 7 L3 12 Z");
+  els.play.setAttribute("aria-label", player.playing ? "Pause simulation" : "Play simulation");
+}
+
+els.play.addEventListener("click", () => {
+  if (!player) return;
+  if (player.playing) player.pause();
+  else player.play();
+});
+
+els.scrub.addEventListener("input", () => {
+  if (!player) return;
+  player.pause();
+  player.seek((Number(els.scrub.value) / 1000) * player.duration);
+});
+
+const RATES = [1, 2, 4, 0.5];
+els.rate.addEventListener("click", () => {
+  const next = RATES[(RATES.indexOf(player?.rate ?? 1) + 1) % RATES.length];
+  if (player) player.rate = next;
+  els.rate.textContent = `${next}×`;
+});
+
+els.run.addEventListener("click", () => {
+  if (!player) return;
+  player.seek(0);
+  player.play();
+});
+
+// Program panel
+document.querySelectorAll<HTMLButtonElement>(".tabs [role=tab]").forEach((tab) => {
+  tab.addEventListener("click", () => showTab(tab.dataset.tab!));
+});
+
+function showTab(name: string): void {
+  document.querySelectorAll<HTMLButtonElement>(".tabs [role=tab]").forEach((t) => {
+    t.setAttribute("aria-selected", String(t.dataset.tab === name));
+  });
+  els.steps.hidden = name !== "plan";
+  els.script.hidden = name !== "script";
+  els.json.hidden = name !== "json";
+}
+
+els.copy.addEventListener("click", async () => {
+  const visible = [els.steps, els.script, els.json].find((el) => !el.hidden);
+  if (!visible) return;
+  try {
+    await navigator.clipboard.writeText(visible.innerText);
+    els.copy.textContent = "COPIED";
+    setTimeout(() => (els.copy.textContent = "COPY"), 1400);
+  } catch {
+    els.copy.textContent = "COPY FAILED";
+  }
+});
+
+els.approve.addEventListener("click", () => {
+  if (!current) return;
+  const blob = new Blob([current.script], { type: "text/plain" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `seventh-axis-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.script`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showTab("script");
+  addBot(UI[lang].exported);
+});
+
+els.reset.addEventListener("click", () => {
+  player = null;
+  current = null;
+  state = CellState.initial();
+  scene.syncBoxes(state);
+  scene.setRobot(HOME_JOINTS, 0.24);
+  scene.showPath(null);
+  els.program.hidden = true;
+  setPlayable(false);
+  for (const el of Object.values(els.stats)) setStat(el, "–");
+  history.length = 0;
+  addBot(UI[lang].reset);
+});
+
+// Composer
+function autosize(): void {
+  els.input.style.height = "auto";
+  els.input.style.height = `${Math.min(140, els.input.scrollHeight + 2)}px`;
+}
+
+els.input.addEventListener("input", autosize);
+els.input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    send(els.input.value);
+  }
+});
+els.composer.addEventListener("submit", (e) => {
+  e.preventDefault();
+  send(els.input.value);
+});
+
+if (speechSupported()) {
+  els.mic.hidden = false;
+  els.mic.addEventListener("click", () => {
+    if (stopListening) {
+      stopListening();
+      return;
+    }
+    els.mic.classList.add("listening");
+    els.input.placeholder = UI[lang].listening;
+    let heard = "";
+    stopListening = listen(
+      SPEECH_LANG[lang],
+      (text) => {
+        heard = text;
+        els.input.value = text;
+        autosize();
+      },
+      (error) => {
+        stopListening = null;
+        els.mic.classList.remove("listening");
+        els.input.placeholder = UI[lang].placeholder;
+        if (error && error !== "aborted" && error !== "no-speech") addBot(UI[lang].micError, { warn: true });
+        else if (heard) send(heard);
+      },
+    );
+  });
+}
+
+// Boot
+setLang("en");
+addBot(UI.en.greeting);
+setPlayable(false);
+
+plannerMode().then((m) => {
+  mode = m;
+  els.mode.textContent = m === "ai" ? "● AI PLANNER ONLINE" : "● OFFLINE PLANNER";
+  els.mode.className = `chip ${m === "ai" ? "chip-twin" : "chip-offline"}`;
+  const q = new URLSearchParams(location.search).get("q");
+  if (q) send(q.slice(0, 500));
+});
+
