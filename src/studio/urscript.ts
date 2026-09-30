@@ -2,13 +2,16 @@ import { ARM } from "./kinematics.ts";
 import type { Pose } from "./kinematics.ts";
 import { HOME, type Program } from "./motion.ts";
 
-// URScript uses a z-up base frame in metres; the Studio is y-up.
-// UR (x, y, z) = Studio (x, -z, y). A tool pointing straight down with yaw psi
-// about +z is a half turn about the axis (-sin(psi/2), cos(psi/2), 0).
+// URScript poses are in the controller's base frame: UR's base_link turned half
+// a revolution about z. The Studio is y-up with base_link's x forward, so a
+// Studio point (x, y, z) is (-x, z, y) there. The tool points straight down:
+// a half turn about a horizontal axis at angle phi/2, where phi is the angle of
+// the gripper's finger axis in the base frame.
 function urPose(p: Pose): string {
-  const rx = -Math.PI * Math.sin(p.yaw / 2);
-  const ry = Math.PI * Math.cos(p.yaw / 2);
-  return `p[${[p.x, -p.z, p.y, rx, ry, 0].map(fmt).join(", ")}]`;
+  const phi = p.yaw + Math.PI / 2;
+  const rx = Math.PI * Math.cos(phi / 2);
+  const ry = Math.PI * Math.sin(phi / 2);
+  return `p[${[-p.x, p.z, p.y, rx, ry, 0].map(fmt).join(", ")}]`;
 }
 
 function fmt(n: number): string {
