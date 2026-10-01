@@ -65,7 +65,10 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
     if (s) void db.realtime.setAuth(s.access_token);
   });
 
-  const host = hostOverride ?? config.robot.host;
+  // The address set in the app wins over the one saved at pairing.
+  const { data: row } = await db.from("robots").select("host, name").eq("id", robotId).maybeSingle();
+  if (!row) throw new Error("This robot was removed from the workspace. Pair the bridge with another robot.");
+  const host = hostOverride ?? row.host ?? config.robot.host;
   const robot = new Robot(host);
   await robot.connect();
   log(`Robot ${config.robot.name} at ${host}, controller ${robot.version}`);
@@ -177,7 +180,12 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
   online = true;
   await channel.track({ role: "bridge", at: new Date().toISOString() });
   await db.rpc("bridge_seen", { robot: robotId });
-  const heartbeat = setInterval(() => void db.rpc("bridge_seen", { robot: robotId }), 30_000);
+  // Supabase queries only run when awaited or then'd, so a bare call would never be sent.
+  const beat = async () => {
+    const { error } = await db.rpc("bridge_seen", { robot: robotId });
+    if (error) log(`Heartbeat failed: ${error.message}`);
+  };
+  const heartbeat = setInterval(() => void beat(), 30_000);
   log(`Online in workspace as ${config.robot.name}; waiting for approved runs`);
 
   return async () => {
