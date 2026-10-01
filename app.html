@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>App · Seventh Axis</title>
+    <meta name="description" content="Plan, simulate, approve and run robot programs for your cells." />
+    <meta name="theme-color" content="#0E1116" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  </head>
+  <body class="app">
+    <header class="app-bar">
+      <a class="brand" href="/" aria-label="Seventh Axis website">
+        <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M13 17 H47 L29 53" fill="none" stroke="#F3F1EC" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="13" cy="17" r="6.5" fill="#0E1116" stroke="#F3F1EC" stroke-width="3.5" />
+          <circle cx="47" cy="17" r="7.5" fill="#FF5A1F" />
+          <circle cx="29" cy="53" r="4.5" fill="#F3F1EC" />
+        </svg>
+        <span class="wordmark">SEVENTH AXIS</span>
+      </a>
+      <nav class="app-tabs" aria-label="App" data-tabs hidden>
+        <a href="#/program" data-tab="program">Program</a>
+        <a href="#/robots" data-tab="robots">Robots</a>
+        <a href="#/cells" data-tab="cells">Cells</a>
+        <a href="#/runs" data-tab="runs">Runs</a>
+        <a href="#/team" data-tab="team">Team</a>
+      </nav>
+      <div class="app-user" data-user hidden>
+        <label class="visually-hidden" for="org-select">Workspace</label>
+        <select id="org-select" data-org></select>
+        <span class="app-email" data-email></span>
+        <button type="button" class="linklike" data-signout>Sign out</button>
+      </div>
+    </header>
+
+    <main id="main" class="app-main" data-view>
+      <p class="app-loading">Loading…</p>
+    </main>
+
+    <div class="toast" role="status" aria-live="polite" data-toast hidden></div>
+
+    <script type="module" src="/src/app/main.ts"></script>
+  </body>
+</html>

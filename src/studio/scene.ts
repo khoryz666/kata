@@ -10,13 +10,19 @@ import {
   CNC,
   CONVEYOR,
   CellState,
+  DEFAULT_CELL,
   FLOOR_Y,
   KINDS,
   LOCATIONS,
   PALLET_SIZE,
   PARTS_TABLE,
   PEDESTAL_HEIGHT,
+  loadCell,
+  stationSlots,
+  stationWallTop,
+  type CellDefinition,
   type ObjectState,
+  type StationDef,
 } from "./cell.ts";
 import { REACH, type Joints } from "./kinematics.ts";
 import { RobotModel } from "./robot.ts";
@@ -48,6 +54,9 @@ export class CellScene {
   private readonly controls: OrbitControls;
   // Everything cell-related lives in the robot base frame, on top of the pedestal.
   private readonly world = new THREE.Group();
+  /** Everything built for the current cell's stations; replaced by setCell(). */
+  private readonly fixtures = new THREE.Group();
+  private machineAt = { x: CNC.center[0], w: CNC.size[0] };
   private readonly meshes = new Map<string, THREE.Object3D>();
   private readonly finishedParts = new Map<string, THREE.Object3D>();
   private path: THREE.Line | null = null;
@@ -149,8 +158,8 @@ export class CellScene {
 
     this.addLights();
     this.addFloor();
-    this.addFixtures();
-    this.addMachine();
+    this.world.add(this.fixtures);
+    this.buildCell(DEFAULT_CELL);
     this.addPerson();
     this.world.add(this.robot.root);
     void this.loadAssets();
@@ -207,8 +216,97 @@ export class CellScene {
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    this.world.add(mesh);
+    this.fixtures.add(mesh);
     return mesh;
+  }
+
+  /** Switches to another cell: its stations, labels and starting objects. */
+  setCell(def: CellDefinition, state: CellState): void {
+    loadCell(def);
+    this.buildCell(def);
+    this.syncObjects(state);
+  }
+
+  private buildCell(def: CellDefinition): void {
+    for (const child of [...this.fixtures.children]) {
+      this.fixtures.remove(child);
+      child.traverse((m) => {
+        if (m instanceof CSS2DObject) m.element.remove();
+        if (m instanceof THREE.Mesh) m.geometry.dispose();
+      });
+    }
+    this.hatch = this.spindle = null;
+    this.beacon = null;
+    this.cutLight = null;
+    // Base pedestal, in every cell.
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.6, metalness: 0.3 });
+    this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, PEDESTAL_HEIGHT, 48), graphite), 0, -PEDESTAL_HEIGHT / 2, 0);
+    if (def.demo) {
+      this.addFixtures();
+      this.addMachine({ cx: CNC.center[0], cz: CNC.center[1], w: CNC.size[0], d: CNC.size[1], bed: -0.1, wallTop: CNC.wallTop });
+      return;
+    }
+    for (const st of def.stations) this.addStation(st);
+  }
+
+  /** Plain, readable versions of each station kind for custom cells. */
+  private addStation(st: StationDef): void {
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.6, metalness: 0.3 });
+    const rail = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.4, metalness: 0.6 });
+    const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
+    const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
+    const binMat = new THREE.MeshStandardMaterial({ color: 0x4a5462, roughness: 0.5, metalness: 0.4 });
+    const slab = (w: number, h: number, d: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    const [cx, cz] = st.center;
+    const [w, d] = st.size;
+    const top = st.surface;
+    const rise = Math.max(0.02, top - FLOOR_Y);
+
+    if (st.kind === "conveyor") {
+      const belt = new THREE.MeshStandardMaterial({ map: this.beltTexture, roughness: 0.85 });
+      add(this, slab(w, rise - 0.03, d - 0.04, graphite), cx, FLOOR_Y + (rise - 0.03) / 2, cz);
+      add(this, slab(w, 0.03, d - 0.06, belt), cx, top - 0.015, cz);
+      for (const side of [-1, 1]) add(this, slab(w + 0.04, 0.05, 0.03, rail), cx, top + 0.005, cz + side * (d / 2 - 0.005));
+    } else if (st.kind === "pallet") {
+      add(this, slab(w, 0.025, d, wood), cx, top - 0.0125, cz);
+      const legH = Math.max(0.02, rise - 0.05);
+      for (const dz of [-d / 2 + 0.04, 0, d / 2 - 0.04]) add(this, slab(w, legH, 0.07, woodDark), cx, FLOOR_Y + 0.025 + legH / 2, cz + dz);
+      add(this, slab(w, 0.025, d, wood), cx, FLOOR_Y + 0.0125, cz);
+    } else if (st.kind === "bin") {
+      const wallTop = stationWallTop(st);
+      const wallH = wallTop - FLOOR_Y;
+      add(this, slab(w, rise, d, binMat), cx, FLOOR_Y + rise / 2, cz);
+      for (const side of [-1, 1]) {
+        add(this, slab(w, wallH, 0.03, binMat), cx, FLOOR_Y + wallH / 2, cz + side * (d / 2 - 0.015));
+        add(this, slab(0.03, wallH, d, binMat), cx + side * (w / 2 - 0.015), FLOOR_Y + wallH / 2, cz);
+      }
+    } else if (st.kind === "table") {
+      add(this, slab(w, 0.04, d, rail), cx, top - 0.02, cz);
+      for (const [lx, lz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        add(this, slab(0.035, rise - 0.04, 0.035, graphite), cx + lx * (w / 2 - 0.03), (top - 0.04 + FLOOR_Y) / 2, cz + lz * (d / 2 - 0.03));
+      }
+    } else if (st.kind === "machine") {
+      this.addMachine({ cx, cz, w, d, bed: top, wallTop: stationWallTop(st) });
+    }
+
+    // Slot markers, so people can see where things will go.
+    const marker = new THREE.MeshBasicMaterial({ color: 0x2ec4b6, transparent: true, opacity: 0.35 });
+    for (const [x, z] of stationSlots(st)) {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.035, 0.045, 32), marker);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(x, top + 0.004, z);
+      this.fixtures.add(ring);
+    }
+    const el = document.createElement("div");
+    el.className = "cell-label";
+    el.textContent = st.label;
+    const label = new CSS2DObject(el);
+    label.position.set(cx, Math.max(top, st.kind === "bin" || st.kind === "machine" ? stationWallTop(st) : top) + 0.12, cz + d / 2 + 0.05);
+    this.fixtures.add(label);
+
+    function add(scene: CellScene, mesh: THREE.Mesh, x: number, y: number, z: number) {
+      return scene.add(mesh, x, y, z);
+    }
   }
 
   private addFixtures(): void {
@@ -220,9 +318,6 @@ export class CellScene {
     const binMat = new THREE.MeshStandardMaterial({ color: 0x4a5462, roughness: 0.5, metalness: 0.4 });
     const add = this.add.bind(this);
     const slab = (w: number, h: number, d: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
-
-    // Pedestal
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, PEDESTAL_HEIGHT, 48), graphite), 0, -PEDESTAL_HEIGHT / 2, 0);
 
     // Conveyor: body, belt and side rails, with the vision camera on a gantry
     const conveyorTop = 0.15;
@@ -288,7 +383,7 @@ export class CellScene {
       const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.006, 32), nest);
       ring.position.set(x, tableTop + 0.003, z);
       ring.receiveShadow = true;
-      this.world.add(ring);
+      this.fixtures.add(ring);
     }
 
     for (const loc of LOCATIONS) {
@@ -306,11 +401,11 @@ export class CellScene {
         cnc: [cx - 0.12, 0.38, cz],
       };
       label.position.set(...(at[loc.id] ?? [cx, 0.05, cz + 0.34]));
-      this.world.add(label);
+      this.fixtures.add(label);
     }
   }
 
-  private addMachine(): void {
+  private addMachine(at: { cx: number; cz: number; w: number; d: number; bed: number; wallTop: number }): void {
     const body = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.5, metalness: 0.4 });
     const trim = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.35, metalness: 0.6 });
     const glass = new THREE.MeshStandardMaterial({
@@ -321,9 +416,8 @@ export class CellScene {
       opacity: 0.22,
       depthWrite: false,
     });
-    const [cx, cz] = CNC.center;
-    const [w, d] = CNC.size;
-    const bed = -0.1;
+    const { cx, cz, w, d, bed, wallTop } = at;
+    this.machineAt = { x: cx, w };
     const add = this.add.bind(this);
     const slab = (sw: number, sh: number, sd: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), m);
 
@@ -334,7 +428,7 @@ export class CellScene {
     for (const side of [-1, 1]) add(slab(0.16, 0.05, 0.03, trim), cx, bed + 0.025, cz + side * 0.07);
 
     // Glass guarding with a steel frame
-    const wallH = CNC.wallTop - bed;
+    const wallH = wallTop - bed;
     const wy = bed + wallH / 2;
     for (const side of [-1, 1]) {
       const a = add(slab(w, wallH, 0.012, glass), cx, wy, cz + side * (d / 2 - 0.006));
@@ -355,22 +449,21 @@ export class CellScene {
     this.spindle = spindle;
 
     // Sliding roof hatch: open while the arm loads, shut while cutting
-    this.hatch = add(slab(w, 0.012, d, glass), cx, CNC.wallTop + 0.006, cz);
+    this.hatch = add(slab(w, 0.012, d, glass), cx, wallTop + 0.006, cz);
     this.hatch.castShadow = false;
 
     // Status beacon and the glow of the cut
     this.beacon = new THREE.MeshStandardMaterial({ color: 0x2ec4b6, emissive: 0x2ec4b6, emissiveIntensity: 0.8 });
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.08, 20), this.beacon), cx + w / 2 - 0.04, CNC.wallTop + 0.05, cz - d / 2 + 0.04);
+    add(new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.08, 20), this.beacon), cx + w / 2 - 0.04, wallTop + 0.05, cz - d / 2 + 0.04);
     this.cutLight = new THREE.PointLight(0xffb27a, 0, 0.9, 2);
     this.cutLight.position.set(cx, bed + 0.12, cz);
-    this.world.add(this.cutLight);
+    this.fixtures.add(this.cutLight);
     this.setMachine(1, 0, 0);
   }
 
   /** hatch: 1 open, 0 shut. spindle: 1 while cutting. */
   setMachine(hatch: number, spindle: number, time: number): void {
-    const [cx] = CNC.center;
-    const [w] = CNC.size;
+    const { x: cx, w } = this.machineAt;
     if (this.hatch) this.hatch.position.x = cx - hatch * (w - 0.04);
     if (this.spindle) {
       this.spindle.position.y = -0.13 - spindle * 0.1;
