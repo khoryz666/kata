@@ -1,0 +1,88 @@
+// End-to-end check: plan an instruction with the Studio's own planner, run the
+// exported URScript on the controller, and compare where the arm actually went
+// with what the Studio simulated.
+
+import { validatePlan } from "../../src/shared/plan.ts";
+import { CellState } from "../../src/studio/cell.ts";
+import { solveIK, wrap, type Joints, type Pose } from "../../src/studio/kinematics.ts";
+import { HOME_JOINTS, buildProgram } from "../../src/studio/motion.ts";
+import { planOffline } from "../../src/studio/offline-planner.ts";
+import { toURScript } from "../../src/studio/urscript.ts";
+import type { Robot, RobotState } from "./robot.ts";
+
+/** Joint error allowed at a commanded joint target, rad (about 0.1 degree). */
+const JOINT_TOL = 0.002;
+/** TCP position error allowed at a straight-line target, m. */
+const TCP_TOL = 0.001;
+/** A straight-line target must be reached in the same arm configuration as simulated, rad. */
+const BRANCH_TOL = 0.01;
+
+const jointErr = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(wrap(v - b[i]))));
+/** Studio (y-up) point to the controller's base frame, as in urscript.ts. */
+const toBase = (p: Pose) => [-p.x, p.z, p.y];
+
+export async function verify(robot: Robot, instruction: string): Promise<boolean> {
+  const state = CellState.initial();
+  const plan = validatePlan(planOffline(instruction, state.describe()), state.describe(), "offline");
+  const program = buildProgram(plan, state);
+  if (program.issues.length) throw new Error(`The Studio rejected this plan: ${JSON.stringify(program.issues)}`);
+  if (program.commands.some((c) => c.kind === "cycle")) throw new Error("Pick a task without a CNC cycle: URSim has no machine to answer it");
+  const script = toURScript(program, { instruction, generatedAt: new Date() });
+
+  // Targets, in order: the program starts by moving home.
+  const targets: ({ kind: "joint"; q: Joints } | { kind: "line"; xyz: number[]; q: Joints })[] = [{ kind: "joint", q: HOME_JOINTS }];
+  for (const c of program.commands) {
+    if (c.kind === "movej") targets.push({ kind: "joint", q: c.joints });
+    if (c.kind === "movel") targets.push({ kind: "line", xyz: toBase(c.pose), q: solveIK(c.pose)! });
+  }
+
+  console.log(`Plan: ${plan.steps.length} steps, ${targets.length} moves, simulated cycle ${program.cycleTime.toFixed(1)} s`);
+  const trace: RobotState[] = [];
+  const { seconds } = await robot.run(script, (s) => trace.push(s));
+  console.log(`Ran in ${seconds.toFixed(1)} s on the controller (${trace.length} samples)`);
+
+  // Walk the trace in order: each target must be reached after the previous one.
+  let from = 0;
+  let worstJ = 0;
+  let worstP = 0;
+  let worstB = 0;
+  const failures: string[] = [];
+  targets.forEach((t, i) => {
+    let best = Infinity;
+    let at = -1;
+    for (let k = from; k < trace.length; k++) {
+      const e = t.kind === "joint" ? jointErr(trace[k].q, t.q) : Math.hypot(...t.xyz.map((v, j) => v - trace[k].tcp[j]));
+      if (e < best) {
+        best = e;
+        at = k;
+      }
+      // Stop at the first close approach so later visits to the same spot don't steal the match.
+      if (best < (t.kind === "joint" ? JOINT_TOL : TCP_TOL) && e > best * 4 + 1e-4) break;
+    }
+    if (at < 0) {
+      failures.push(`move ${i + 1}: never reached`);
+      return;
+    }
+    from = at;
+    if (t.kind === "joint") {
+      worstJ = Math.max(worstJ, best);
+      if (best > JOINT_TOL) failures.push(`move ${i + 1} (joint): off by ${((best * 180) / Math.PI).toFixed(3)} deg`);
+    } else {
+      worstP = Math.max(worstP, best);
+      const branch = jointErr(trace[at].q, t.q);
+      worstB = Math.max(worstB, branch);
+      if (best > TCP_TOL) failures.push(`move ${i + 1} (line): off by ${(best * 1000).toFixed(2)} mm`);
+      if (branch > BRANCH_TOL) failures.push(`move ${i + 1} (line): arm configuration differs by ${((branch * 180) / Math.PI).toFixed(2)} deg`);
+    }
+  });
+
+  console.log(`Worst joint-target error   ${((worstJ * 180) / Math.PI).toFixed(4)} deg`);
+  console.log(`Worst line-target error    ${(worstP * 1000).toFixed(3)} mm`);
+  console.log(`Worst configuration drift  ${((worstB * 180) / Math.PI).toFixed(4)} deg`);
+  if (failures.length) {
+    console.log(`FAIL\n  ${failures.join("\n  ")}`);
+    return false;
+  }
+  console.log("PASS: the controller followed the simulated program.");
+  return true;
+}

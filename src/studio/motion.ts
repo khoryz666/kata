@@ -53,7 +53,8 @@ export type Segment =
 
 export type Command =
   | { kind: "comment"; text: string }
-  | { kind: "movej"; pose: Pose; slow: boolean }
+  /** joints: the exact solution the Studio checked, sent as-is so the controller can't pick another arm configuration. */
+  | { kind: "movej"; pose: Pose; joints: Joints; slow: boolean }
   | { kind: "movel"; pose: Pose; slow: boolean }
   | { kind: "gripper"; close: boolean }
   | { kind: "sleep"; seconds: number }
@@ -156,7 +157,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     if (gentle()) notes.add("fragile_slow");
     const jointSpeed = Math.min(2, Math.max(0.4, speed() * 2));
     segments.push({ kind: "movej", from: joints, to: target, duration: dq / jointSpeed + 0.2, step });
-    commands.push({ kind: "movej", pose: to, slow: gentle() });
+    commands.push({ kind: "movej", pose: to, joints: target, slow: gentle() });
     pose = to;
     joints = target;
   };
