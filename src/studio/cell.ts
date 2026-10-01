@@ -27,108 +27,69 @@ export const CONVEYOR = { x0: -0.95, x1: 2.45, z: -0.72, width: 0.46, hood: 0.4 
 
 const conveyorSlots: [number, number][] = [-0.7, -0.42, -0.14, 0.14, 0.42, 0.7].map((x) => [x, CONVEYOR.z]);
 
-export const LOCATIONS: LocationDef[] = [
-  {
-    id: "conveyor",
-    kind: "conveyor",
-    label: "Conveyor",
-    labelMs: "Konveyor",
-    labelZh: "传送带",
-    surface: 0.15,
-    slots: conveyorSlots.length,
-    max_layers: 1,
-    accepts: ["box", "crate"],
-    slotXZ: conveyorSlots,
-  },
-  {
-    id: "pallet_a",
-    kind: "pallet",
-    label: "Pallet A",
-    labelMs: "Palet A",
-    labelZh: "A号托盘",
-    surface: -0.45,
-    slots: 4,
-    max_layers: 4,
-    accepts: ["box", "crate"],
-    slotXZ: [
-      [0.58, 0.25],
-      [0.86, 0.25],
-      [0.58, 0.47],
-      [0.86, 0.47],
-    ],
-  },
-  {
-    id: "pallet_b",
-    kind: "pallet",
-    label: "Pallet B",
-    labelMs: "Palet B",
-    labelZh: "B号托盘",
-    surface: -0.45,
-    slots: 4,
-    max_layers: 4,
-    accepts: ["box", "crate"],
-    slotXZ: [
-      [-0.58, 0.25],
-      [-0.86, 0.25],
-      [-0.58, 0.47],
-      [-0.86, 0.47],
-    ],
-  },
-  {
-    id: "reject_bin",
-    kind: "bin",
-    label: "Reject bin",
-    labelMs: "Tong reject",
-    labelZh: "废料箱",
-    surface: -0.53,
-    slots: 2,
-    max_layers: 2,
-    accepts: ["box", "billet"],
-    slotXZ: [
-      [-0.15, 0.8],
-      [0.15, 0.8],
-    ],
-  },
-  {
-    id: "parts_table",
-    kind: "table",
-    label: "Parts table",
-    labelMs: "Meja komponen",
-    labelZh: "零件台",
-    surface: -0.15,
-    slots: 6,
-    max_layers: 1,
-    accepts: ["billet"],
-    slotXZ: [
-      [0.67, -0.3],
-      [0.8, -0.3],
-      [0.93, -0.3],
-      [0.67, -0.1],
-      [0.8, -0.1],
-      [0.93, -0.1],
-    ],
-  },
-  {
-    id: "cnc",
-    kind: "machine",
-    label: "CNC machine",
-    labelMs: "Mesin CNC",
-    labelZh: "数控机床",
-    surface: -0.1,
-    slots: 1,
-    max_layers: 1,
-    accepts: ["billet"],
-    slotXZ: [[-0.86, -0.2]],
-  },
-];
-
-export const LOCATION_BY_ID = new Map(LOCATIONS.map((l) => [l.id, l]));
-
 export const BIN = { center: [0, 0.8] as [number, number], size: [0.66, 0.34], wallTop: -0.12 };
 export const PALLET_SIZE = [0.62, 0.5] as const;
 export const PARTS_TABLE = { center: [0.8, -0.2] as [number, number], size: [0.44, 0.44] };
 export const CNC = { center: [-0.86, -0.2] as [number, number], size: [0.56, 0.52], wallTop: 0.2 };
 
+// A cell is a list of stations around the robot plus what starts on them. -------
+
+export type StationKind = SceneLocation["kind"];
+
+export interface StationDef {
+  /** Lower-case id the planner uses, e.g. "pallet_a". A machine station is always "cnc". */
+  id: string;
+  kind: StationKind;
+  label: string;
+  labelMs?: string;
+  labelZh?: string;
+  /** Footprint centre (x, z) and size (x, z) in metres, in the robot base frame (y up). */
+  center: [number, number];
+  size: [number, number];
+  /** Height of the surface objects rest on, relative to the robot base (floor is -pedestal). */
+  surface: number;
+  /** Slot centres (x, z). Without them, slots form a grid of `grid` [columns, rows] over the footprint. */
+  slots?: [number, number][];
+  grid?: [number, number];
+  maxLayers: number;
+  accepts: ObjectKind[];
+  /** Bins and machines: top of the walls or guarding. */
+  wallTop?: number;
+}
+
+export interface CellDefinition {
+  v: 1;
+  name: string;
+  /** One or two sentences the planner reads about the layout. */
+  description: string;
+  stations: StationDef[];
+  objects: ObjectState[];
+  /** The Studio's demo cell, drawn with its full scenery. */
+  demo?: boolean;
+}
+
+/** Slot centres for a station: its own list, or an even grid over its footprint. */
+export function stationSlots(st: StationDef): [number, number][] {
+  if (st.slots?.length) return st.slots;
+  const [cols, rows] = st.grid ?? [1, 1];
+  const out: [number, number][] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      out.push([
+        st.center[0] - st.size[0] / 2 + (c + 0.5) * (st.size[0] / cols),
+        st.center[1] - st.size[1] / 2 + (r + 0.5) * (st.size[1] / rows),
+      ]);
+    }
+  }
+  return out;
+}
+
+/** Default wall heights above the surface for bins and machine guarding. */
+export const WALL_ABOVE = { bin: 0.41, machine: 0.3 } as const;
+
+export function stationWallTop(st: StationDef): number {
+  return st.wallTop ?? st.surface + (st.kind === "bin" ? WALL_ABOVE.bin : WALL_ABOVE.machine);
+}
 export interface ObjectState {
   id: string;
   kind: ObjectKind;
@@ -157,6 +118,88 @@ const INITIAL: ObjectState[] = [
   { id: "billet_4", kind: "billet", location: "parts_table", slot: 3, layer: 0 },
 ];
 
+const DEMO_DESCRIPTION =
+  "Cell 1: a conveyor of boxes behind the robot, pallet A to its right, pallet B to its left, a reject bin in front, " +
+  "a CNC machine back-left and a parts table of aluminium billets back-right. A camera at the conveyor flags damaged boxes.";
+
+/** The Studio's demo cell: palletising and machine tending. */
+export const DEFAULT_CELL: CellDefinition = {
+  v: 1,
+  name: "Cell 1",
+  description: DEMO_DESCRIPTION,
+  demo: true,
+  stations: [
+    {
+      id: "conveyor", kind: "conveyor", label: "Conveyor", labelMs: "Konveyor", labelZh: "传送带",
+      center: [(CONVEYOR.x0 + CONVEYOR.x1) / 2, CONVEYOR.z], size: [CONVEYOR.x1 - CONVEYOR.x0, CONVEYOR.width],
+      surface: 0.15, slots: conveyorSlots, maxLayers: 1, accepts: ["box", "crate"],
+    },
+    {
+      id: "pallet_a", kind: "pallet", label: "Pallet A", labelMs: "Palet A", labelZh: "A号托盘",
+      center: [0.72, 0.36], size: [PALLET_SIZE[0], PALLET_SIZE[1]], surface: -0.45, maxLayers: 4, accepts: ["box", "crate"],
+      slots: [[0.58, 0.25], [0.86, 0.25], [0.58, 0.47], [0.86, 0.47]],
+    },
+    {
+      id: "pallet_b", kind: "pallet", label: "Pallet B", labelMs: "Palet B", labelZh: "B号托盘",
+      center: [-0.72, 0.36], size: [PALLET_SIZE[0], PALLET_SIZE[1]], surface: -0.45, maxLayers: 4, accepts: ["box", "crate"],
+      slots: [[-0.58, 0.25], [-0.86, 0.25], [-0.58, 0.47], [-0.86, 0.47]],
+    },
+    {
+      id: "reject_bin", kind: "bin", label: "Reject bin", labelMs: "Tong reject", labelZh: "废料箱",
+      center: BIN.center, size: [BIN.size[0], BIN.size[1]], surface: -0.53, wallTop: BIN.wallTop, maxLayers: 2, accepts: ["box", "billet"],
+      slots: [[-0.15, 0.8], [0.15, 0.8]],
+    },
+    {
+      id: "parts_table", kind: "table", label: "Parts table", labelMs: "Meja komponen", labelZh: "零件台",
+      center: PARTS_TABLE.center, size: [PARTS_TABLE.size[0], PARTS_TABLE.size[1]], surface: -0.15, maxLayers: 1, accepts: ["billet"],
+      slots: [[0.67, -0.3], [0.8, -0.3], [0.93, -0.3], [0.67, -0.1], [0.8, -0.1], [0.93, -0.1]],
+    },
+    {
+      id: "cnc", kind: "machine", label: "CNC machine", labelMs: "Mesin CNC", labelZh: "数控机床",
+      center: CNC.center, size: [CNC.size[0], CNC.size[1]], surface: -0.1, wallTop: CNC.wallTop, maxLayers: 1, accepts: ["billet"],
+      slots: [[-0.86, -0.2]],
+    },
+  ],
+  objects: INITIAL,
+};
+
+// The current cell. These containers are filled in place by loadCell(), so modules
+// that imported them always see the cell in use.
+export const LOCATIONS: LocationDef[] = [];
+export const LOCATION_BY_ID = new Map<string, LocationDef>();
+export const FIXTURES: Aabb[] = [];
+let current: CellDefinition = DEFAULT_CELL;
+
+export function currentCell(): CellDefinition {
+  return current;
+}
+
+/** Makes this cell the one every planner, simulator and scene function uses. */
+export function loadCell(def: CellDefinition): void {
+  current = def;
+  LOCATIONS.length = 0;
+  LOCATION_BY_ID.clear();
+  for (const st of def.stations) {
+    const slotXZ = stationSlots(st);
+    const loc: LocationDef = {
+      id: st.id,
+      kind: st.kind,
+      label: st.label,
+      labelMs: st.labelMs ?? st.label,
+      labelZh: st.labelZh ?? st.label,
+      surface: st.surface,
+      slots: slotXZ.length,
+      max_layers: st.maxLayers,
+      accepts: st.accepts,
+      slotXZ,
+    };
+    LOCATIONS.push(loc);
+    LOCATION_BY_ID.set(loc.id, loc);
+  }
+  FIXTURES.length = 0;
+  FIXTURES.push(...def.stations.flatMap(stationFixtures), slab(0, 0, 0.36, 0.36, FLOOR_Y, 0) /* pedestal */);
+}
+
 export interface Aabb {
   min: [number, number, number];
   max: [number, number, number];
@@ -169,8 +212,9 @@ export class CellState {
     this.objects = new Map(objects.map((o) => [o.id, { ...o }]));
   }
 
+  /** What starts in the current cell. */
   static initial(): CellState {
-    return new CellState(INITIAL);
+    return new CellState(current.objects);
   }
 
   clone(): CellState {
@@ -259,14 +303,12 @@ export class CellState {
   }
 
   highestTop(except: string[] = []): number {
-    return Math.max(BIN.wallTop, ...this.obstacles(except).map((a) => a.max[1]));
+    return Math.max(FLOOR_Y, ...this.obstacles(except).map((a) => a.max[1]));
   }
 
   describe(): SceneDescription {
     return {
-      cell:
-        "Cell 1: a conveyor of boxes behind the robot, pallet A to its right, pallet B to its left, a reject bin in front, " +
-        "a CNC machine back-left and a parts table of aluminium billets back-right. A camera at the conveyor flags damaged boxes.",
+      cell: current.description,
       robot: { name: "6-axis collaborative arm", reach_mm: Math.round(REACH * 1000), payload_kg: PAYLOAD_KG },
       locations: LOCATIONS.map(({ id, kind, label, slots, max_layers, accepts }) => ({
         id,
@@ -310,28 +352,27 @@ function slab(cx: number, cz: number, sx: number, sz: number, y0: number, y1: nu
   return { min: [cx - sx / 2, y0, cz - sz / 2], max: [cx + sx / 2, y1, cz + sz / 2] };
 }
 
-const [binX, binZ] = BIN.center;
-const [cncX, cncZ] = CNC.center;
-const [cncW, cncD] = CNC.size;
 const WALL = 0.03;
 
-export const FIXTURES: Aabb[] = [
-  slab((CONVEYOR.x0 + CONVEYOR.x1) / 2, CONVEYOR.z, CONVEYOR.x1 - CONVEYOR.x0, CONVEYOR.width, FLOOR_Y, 0.15), // conveyor
-  slab(0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1], FLOOR_Y, -0.45), // pallet A
-  slab(-0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1], FLOOR_Y, -0.45), // pallet B
-  slab(binX, binZ, BIN.size[0], BIN.size[1], FLOOR_Y, -0.53), // bin floor
-  slab(binX, binZ - BIN.size[1] / 2, BIN.size[0], WALL, FLOOR_Y, BIN.wallTop),
-  slab(binX, binZ + BIN.size[1] / 2, BIN.size[0], WALL, FLOOR_Y, BIN.wallTop),
-  slab(binX - BIN.size[0] / 2, binZ, WALL, BIN.size[1], FLOOR_Y, BIN.wallTop),
-  slab(binX + BIN.size[0] / 2, binZ, WALL, BIN.size[1], FLOOR_Y, BIN.wallTop),
-  slab(PARTS_TABLE.center[0], PARTS_TABLE.center[1], PARTS_TABLE.size[0], PARTS_TABLE.size[1], FLOOR_Y, -0.15), // parts table
-  slab(cncX, cncZ, cncW, cncD, FLOOR_Y, -0.1), // CNC bed
-  slab(cncX, cncZ - cncD / 2, cncW, WALL, -0.1, CNC.wallTop), // CNC guarding
-  slab(cncX, cncZ + cncD / 2, cncW, WALL, -0.1, CNC.wallTop),
-  slab(cncX - cncW / 2, cncZ, WALL, cncD, -0.1, CNC.wallTop),
-  slab(cncX + cncW / 2, cncZ, WALL, cncD, -0.1, CNC.wallTop),
-  slab(0, 0, 0.36, 0.36, FLOOR_Y, 0), // pedestal
-];
+/** Collision boxes for one station: its body up to the surface, plus walls for bins and machines. */
+export function stationFixtures(st: StationDef): Aabb[] {
+  const [cx, cz] = st.center;
+  const [w, d] = st.size;
+  const body = slab(cx, cz, w, d, FLOOR_Y, st.surface);
+  if (st.kind !== "bin" && st.kind !== "machine") return [body];
+  // Bin walls stand on the floor; machine guarding stands on the bed.
+  const y0 = st.kind === "bin" ? FLOOR_Y : st.surface;
+  const top = stationWallTop(st);
+  return [
+    body,
+    slab(cx, cz - d / 2, w, WALL, y0, top),
+    slab(cx, cz + d / 2, w, WALL, y0, top),
+    slab(cx - w / 2, cz, WALL, d, y0, top),
+    slab(cx + w / 2, cz, WALL, d, y0, top),
+  ];
+}
+
+loadCell(DEFAULT_CELL);
 
 /** A loose object can be picked if it's upright (within about 15°) and in reach. */
 export function isGrabbable(pose: number[]): boolean {
@@ -347,8 +388,95 @@ export function isGrabbable(pose: number[]): boolean {
 export function restingIn(pose: number[]): string {
   const [x, , z] = pose;
   const inside = (cx: number, cz: number, w: number, d: number) => Math.abs(x - cx) < w / 2 && Math.abs(z - cz) < d / 2;
-  if (inside(BIN.center[0], BIN.center[1], BIN.size[0], BIN.size[1])) return "reject_bin";
-  if (inside(0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1])) return "pallet_a";
-  if (inside(-0.72, 0.36, PALLET_SIZE[0], PALLET_SIZE[1])) return "pallet_b";
-  return "floor";
+  const hit = current.stations.find((st) => (st.kind === "bin" || st.kind === "pallet") && inside(st.center[0], st.center[1], st.size[0], st.size[1]));
+  return hit?.id ?? "floor";
+}
+
+// Validation: the editor shows these errors, and the server refuses to plan with a
+// cell that has any (cells are stored by browsers, so treat them as untrusted).
+
+const ID = /^[a-z][a-z0-9_]{0,31}$/;
+const KIND_NAMES = ["conveyor", "pallet", "bin", "table", "machine"] as const;
+const OBJECT_KINDS = Object.keys(KINDS) as ObjectKind[];
+const COLOURS = ["red", "blue", "yellow", "green"];
+const finite = (n: unknown, lo: number, hi: number): n is number => typeof n === "number" && Number.isFinite(n) && n >= lo && n <= hi;
+const pair = (v: unknown, lo: number, hi: number): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every((n) => finite(n, lo, hi));
+
+export function validateCell(raw: unknown): { cell: CellDefinition | null; errors: string[] } {
+  const errors: string[] = [];
+  const def = (raw ?? {}) as Partial<CellDefinition>;
+  if (typeof def.name !== "string" || !def.name.trim() || def.name.length > 80) errors.push("Give the cell a name (up to 80 characters).");
+  if (typeof def.description !== "string" || def.description.length > 400) errors.push("The description must be at most 400 characters.");
+  const stations = Array.isArray(def.stations) ? def.stations : [];
+  if (!stations.length || stations.length > 12) errors.push("A cell needs 1 to 12 stations.");
+  const slotsOf = new Map<string, { slots: number; layers: number; accepts: ObjectKind[] }>();
+  stations.forEach((st, i) => {
+    const name = `Station ${i + 1}${typeof st?.label === "string" && st.label ? ` (${st.label})` : ""}`;
+    if (!st || typeof st !== "object") return errors.push(`${name} is empty.`);
+    if (typeof st.id !== "string" || !ID.test(st.id)) errors.push(`${name}: the id must be lower-case letters, digits or _ and start with a letter.`);
+    else if (slotsOf.has(st.id)) errors.push(`${name}: the id "${st.id}" is used twice.`);
+    if (!KIND_NAMES.includes(st.kind)) errors.push(`${name}: unknown kind.`);
+    if (st.kind === "machine" && st.id !== "cnc") errors.push(`${name}: a machine's id must be "cnc".`);
+    if (typeof st.label !== "string" || !st.label.trim() || st.label.length > 40) errors.push(`${name}: give it a label (up to 40 characters).`);
+    if (!pair(st.center, -3, 3)) errors.push(`${name}: the position must be within 3 m of the robot.`);
+    if (!pair(st.size, 0.1, 4)) errors.push(`${name}: each side must be 0.1 to 4 m.`);
+    if (!finite(st.surface, FLOOR_Y, 1.2)) errors.push(`${name}: the surface height must be between the floor (${FLOOR_Y} m) and 1.2 m.`);
+    if (st.wallTop !== undefined && !finite(st.wallTop, st.surface, 1.5)) errors.push(`${name}: walls must be above the surface.`);
+    if (st.slots !== undefined && (!Array.isArray(st.slots) || !st.slots.length || st.slots.length > 24 || !st.slots.every((s) => pair(s, -3, 3)))) {
+      errors.push(`${name}: 1 to 24 slots, each within 3 m.`);
+    }
+    if (st.slots === undefined && (!Array.isArray(st.grid) || !st.grid.every((n) => Number.isInteger(n) && n >= 1 && n <= 6))) {
+      errors.push(`${name}: the slot grid must be 1 to 6 by 1 to 6.`);
+    }
+    if (!Number.isInteger(st.maxLayers) || st.maxLayers < 1 || st.maxLayers > 6) errors.push(`${name}: 1 to 6 layers.`);
+    if (!Array.isArray(st.accepts) || !st.accepts.length || !st.accepts.every((k) => OBJECT_KINDS.includes(k))) errors.push(`${name}: choose what it accepts.`);
+    if (typeof st.id === "string" && ID.test(st.id) && !slotsOf.has(st.id) && errors.length === 0) {
+      slotsOf.set(st.id, { slots: stationSlots(st).length, layers: st.maxLayers, accepts: st.accepts });
+    } else if (typeof st.id === "string") slotsOf.set(st.id, { slots: 0, layers: 0, accepts: [] });
+  });
+  if (stations.filter((s) => s?.kind === "machine").length > 1) errors.push("A cell can have one machine.");
+
+  const objects = Array.isArray(def.objects) ? def.objects : [];
+  if (objects.length > 60) errors.push("At most 60 starting objects.");
+  const ids = new Set<string>();
+  const filled = new Map<string, number>();
+  for (const o of objects) {
+    if (!o || typeof o.id !== "string" || !ID.test(o.id) || ids.has(o.id)) {
+      errors.push(`Object ${o?.id ?? "?"}: needs a unique lower-case id.`);
+      continue;
+    }
+    ids.add(o.id);
+    const at = slotsOf.get(o.location);
+    if (!OBJECT_KINDS.includes(o.kind)) errors.push(`Object ${o.id}: unknown kind.`);
+    else if (o.color !== undefined && !COLOURS.includes(o.color)) errors.push(`Object ${o.id}: unknown colour.`);
+    else if (!at) errors.push(`Object ${o.id}: station "${o.location}" doesn't exist.`);
+    else if (!at.accepts.includes(o.kind)) errors.push(`Object ${o.id}: ${o.location} doesn't accept a ${o.kind}.`);
+    else if (!Number.isInteger(o.slot) || o.slot < 0 || o.slot >= at.slots) errors.push(`Object ${o.id}: slot out of range.`);
+    else {
+      const key = `${o.location}/${o.slot}`;
+      const layer = filled.get(key) ?? 0;
+      if (o.layer !== layer) errors.push(`Object ${o.id}: layers in a slot must start at 0 and have no gaps.`);
+      else if (layer >= at.layers) errors.push(`Object ${o.id}: that slot is already full.`);
+      filled.set(key, layer + 1);
+    }
+  }
+  if (errors.length) return { cell: null, errors };
+  const cell: CellDefinition = {
+    v: 1,
+    name: def.name!.trim(),
+    description: def.description!.trim(),
+    stations: stations.map((st) => ({
+      id: st.id, kind: st.kind, label: st.label.trim(), center: st.center, size: st.size, surface: st.surface,
+      ...(st.slots ? { slots: st.slots } : { grid: st.grid }),
+      ...(st.wallTop !== undefined ? { wallTop: st.wallTop } : {}),
+      maxLayers: st.maxLayers, accepts: st.accepts,
+    })),
+    objects: objects.map((o) => ({
+      id: o.id, kind: o.kind, location: o.location, slot: o.slot, layer: o.layer,
+      ...(o.color ? { color: o.color } : {}),
+      ...(o.fragile ? { fragile: true } : {}),
+      ...(o.damaged ? { damaged: true } : {}),
+    })),
+  };
+  return { cell, errors: [] };
 }
