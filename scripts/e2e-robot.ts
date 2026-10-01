@@ -84,8 +84,15 @@ try {
     channel.subscribe((s, err) => (s === "SUBSCRIBED" ? resolve() : s === "CHANNEL_ERROR" ? reject(err) : undefined)),
   );
   await channel.track({ role: "viewer" });
-  await sleep(3000);
-  check("live state streams to the app", states.length >= 10, `${states.length} states in 3 s`);
+  // The bridge speeds up once it sees someone watching; give presence a moment to arrive.
+  let rate = 0;
+  const watchUntil = Date.now() + 15_000;
+  while (Date.now() < watchUntil && rate < 8) {
+    const n = states.length;
+    await sleep(2000);
+    rate = (states.length - n) / 2;
+  }
+  check("live state streams to the app while someone watches", rate >= 8, `${rate} states/s`);
 
   const outsiderEmail = `e2e-outsider-${randomBytes(4).toString("hex")}@bridge.seventh-axis.vercel.app`;
   const { data: o } = await admin.auth.admin.createUser({ email: outsiderEmail, password, email_confirm: true });
