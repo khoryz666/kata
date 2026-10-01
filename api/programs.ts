@@ -4,7 +4,7 @@
 
 import { sha256 } from "../src/shared/approval.js";
 import { validatePlan } from "../src/shared/plan.js";
-import { CellState } from "../src/studio/cell.js";
+import { CellState, DEFAULT_CELL, loadCell, validateCell, type CellDefinition } from "../src/studio/cell.js";
 import { buildProgram } from "../src/studio/motion.js";
 import { toURScript } from "../src/studio/urscript.js";
 import { json, readJson } from "./_lib/http.js";
@@ -15,31 +15,49 @@ export async function POST(req: Request): Promise<Response> {
   const user = await caller(req);
   if (!user) return json({ error: "sign_in" }, 401);
 
-  let body: { orgId?: unknown; instruction?: unknown; plan?: unknown };
+  let body: { orgId?: unknown; cellId?: unknown; instruction?: unknown; plan?: unknown };
   try {
     body = (await readJson(req, 64_000)) as typeof body;
   } catch {
     return json({ error: "invalid_input" }, 400);
   }
-  const { orgId, instruction, plan: raw } = body;
+  const { orgId, cellId, instruction, plan: raw } = body;
   if (typeof orgId !== "string" || !UUID.test(orgId)) return json({ error: "invalid_input" }, 400);
   if (typeof instruction !== "string" || !instruction.trim() || instruction.length > 600) return json({ error: "invalid_input" }, 400);
+  if (cellId !== undefined && cellId !== null && (typeof cellId !== "string" || !UUID.test(cellId))) return json({ error: "invalid_input" }, 400);
 
   const role = await roleIn(orgId, user.id);
   if (role !== "owner" && role !== "operator") return json({ error: "forbidden" }, 403);
 
-  // The default demo cell until custom cells arrive.
-  const start = CellState.initial();
-  const plan = validatePlan(raw, start.describe(), "ai");
+  // The cell the program is for (the demo cell when none is given), re-validated here.
+  let cell: CellDefinition = DEFAULT_CELL;
+  if (typeof cellId === "string") {
+    const { data: row } = await admin().from("cells").select("org_id, definition").eq("id", cellId).maybeSingle();
+    if (!row || row.org_id !== orgId) return json({ error: "not_found" }, 404);
+    const checked = validateCell(row.definition);
+    if (!checked.cell) return json({ error: "invalid_cell", detail: checked.errors }, 422);
+    cell = checked.cell;
+  }
+
+  // Planning and simulation read the current cell; this block is synchronous, so no
+  // other request can switch cells halfway through.
+  loadCell(cell);
+  let plan, program, script;
+  try {
+    const start = CellState.initial();
+    plan = validatePlan(raw, start.describe(), "ai");
+    program = buildProgram(plan, start);
+    script = toURScript(program, { instruction, generatedAt: new Date() });
+  } finally {
+    loadCell(DEFAULT_CELL);
+  }
   if (plan.playground) return json({ error: "playground", detail: "Throws and tosses are simulation only and never go to a robot." }, 422);
   if (!plan.steps.length) return json({ error: "empty_plan" }, 422);
-
-  const program = buildProgram(plan, start);
-  const script = toURScript(program, { instruction, generatedAt: new Date() });
   const { data, error } = await admin()
     .from("programs")
     .insert({
       org_id: orgId,
+      cell_id: typeof cellId === "string" ? cellId : null,
       instruction: instruction.trim(),
       plan,
       script,
