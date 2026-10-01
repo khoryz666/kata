@@ -377,18 +377,10 @@ body.studio {
   color: var(--signal);
 }
 
-.thinking::after {
-  content: "";
-  display: inline-block;
-  width: 1ch;
-  animation: dots 1.2s steps(4, end) infinite;
-  overflow: hidden;
-  vertical-align: bottom;
-}
-
-@keyframes dots {
-  0% { width: 0; }
-  100% { width: 3ch; }
+.thinking-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .program {
