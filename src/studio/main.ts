@@ -1,6 +1,7 @@
 import "../styles/base.css";
 import "../styles/site.css";
 import "../styles/studio.css";
+import { orbDots } from "../shared/orb.ts";
 import { initConsent } from "../site/consent.ts";
 import type { Lang, Plan } from "../shared/plan.ts";
 import { CellState, LOCATION_BY_ID, type ObjectState } from "./cell.ts";
@@ -113,7 +114,10 @@ function addBot(text: string, opts: { tag?: string; warn?: boolean; thinking?: b
   const body = document.createElement("div");
   body.textContent = text;
   if (opts.warn) body.className = "msg-warn";
-  if (opts.thinking) body.classList.add("thinking");
+  if (opts.thinking) {
+    body.className = "thinking-row";
+    body.prepend(orbDots());
+  }
   el.append(who, body);
   els.log.append(el);
   scrollLog();
