@@ -1,6 +1,6 @@
 import { ARM } from "./kinematics.ts";
-import type { Pose } from "./kinematics.ts";
-import { HOME, type Program } from "./motion.ts";
+import type { Joints, Pose } from "./kinematics.ts";
+import { HOME_JOINTS, type Program } from "./motion.ts";
 
 // URScript poses are in the controller's base frame: UR's base_link turned half
 // a revolution about z. The Studio is y-up with base_link's x forward, so a
@@ -12,6 +12,11 @@ function urPose(p: Pose): string {
   const rx = Math.PI * Math.cos(phi / 2);
   const ry = Math.PI * Math.sin(phi / 2);
   return `p[${[-p.x, p.z, p.y, rx, ry, 0].map(fmt).join(", ")}]`;
+}
+
+/** Joint angles in radians, base to wrist 3: the same convention as the controller. */
+function urJoints(q: Joints): string {
+  return `[${q.map(fmt).join(", ")}]`;
 }
 
 function fmt(n: number): string {
@@ -36,7 +41,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "def seventh_axis_program():",
     `  set_tcp(p[0, 0, ${fmt(ARM.tool)}, 0, 0, 0])`,
     "  set_payload(0.0)",
-    `  home = ${urPose(HOME)}`,
+    `  home = ${urJoints(HOME_JOINTS)}`,
     `  v_move = ${v}  # m/s`,
     "  v_slow = 0.150  # m/s, approach and retreat",
     "  a_lin = 0.8",
@@ -54,7 +59,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
         lines.push("", `  # ${c.text}`);
         break;
       case "movej":
-        lines.push(`  movej(${urPose(c.pose)}, a=a_joint, v=${c.slow ? "v_joint_slow" : "v_joint"})`);
+        lines.push(`  movej(${urJoints(c.joints)}, a=a_joint, v=${c.slow ? "v_joint_slow" : "v_joint"})`);
         break;
       case "movel":
         lines.push(`  movel(${urPose(c.pose)}, a=a_lin, v=${c.slow ? "v_slow" : "v_move"})`);
