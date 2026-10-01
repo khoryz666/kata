@@ -1,0 +1,58 @@
+// POST /api/approve: an operator approves one run of a saved program on one robot.
+// Creates the run and signs it; the paired bridge verifies the signature before
+// it moves the arm, and can use the approval only once.
+
+import { randomUUID } from "node:crypto";
+import { APPROVAL_TTL_MS, sha256, signApproval } from "../src/shared/approval.js";
+import { json, readJson } from "./_lib/http.js";
+import { UUID, admin, caller, roleIn, supabaseConfigured } from "./_lib/supabase.js";
+
+export async function POST(req: Request): Promise<Response> {
+  if (!supabaseConfigured() || !process.env.APPROVAL_SIGNING_KEY) return json({ error: "unconfigured" }, 503);
+  const user = await caller(req);
+  if (!user) return json({ error: "sign_in" }, 401);
+
+  let body: { programId?: unknown; robotId?: unknown };
+  try {
+    body = (await readJson(req, 2_000)) as typeof body;
+  } catch {
+    return json({ error: "invalid_input" }, 400);
+  }
+  const { programId, robotId } = body;
+  if (typeof programId !== "string" || !UUID.test(programId) || typeof robotId !== "string" || !UUID.test(robotId)) {
+    return json({ error: "invalid_input" }, 400);
+  }
+
+  const db = admin();
+  const { data: program } = await db.from("programs").select("id, org_id, script, script_sha256, issues").eq("id", programId).maybeSingle();
+  if (!program) return json({ error: "not_found" }, 404);
+  const role = await roleIn(program.org_id, user.id);
+  if (role !== "owner" && role !== "operator") return json({ error: "forbidden" }, 403);
+  if ((program.issues as unknown[]).length) return json({ error: "not_simulated_clean", detail: "The simulator found problems with this program." }, 422);
+  if (sha256(program.script) !== program.script_sha256) return json({ error: "integrity" }, 500);
+
+  const { data: robot } = await db.from("robots").select("id, org_id, bridge_user").eq("id", robotId).maybeSingle();
+  if (!robot || robot.org_id !== program.org_id) return json({ error: "not_found" }, 404);
+  if (!robot.bridge_user) return json({ error: "no_bridge", detail: "Pair a bridge with this robot first." }, 409);
+
+  const { count } = await db
+    .from("runs")
+    .select("id", { count: "exact", head: true })
+    .eq("robot_id", robotId)
+    .or(`status.eq.running,and(status.eq.approved,expires_at.gt.${new Date().toISOString()})`);
+  if (count) return json({ error: "busy", detail: "This robot already has a run approved or in progress." }, 409);
+
+  const runId = randomUUID();
+  const expiresAt = new Date(Date.now() + APPROVAL_TTL_MS).toISOString();
+  const signature = signApproval(
+    { runId, programId, robotId, scriptSha256: program.script_sha256, expiresAt },
+    process.env.APPROVAL_SIGNING_KEY,
+  );
+  const { data: run, error } = await db
+    .from("runs")
+    .insert({ id: runId, org_id: program.org_id, program_id: programId, robot_id: robotId, approved_by: user.id, signature, expires_at: expiresAt })
+    .select("id, status, approved_at, expires_at")
+    .single();
+  if (error) return json({ error: "save_failed" }, 500);
+  return json({ run }, 201);
+}
