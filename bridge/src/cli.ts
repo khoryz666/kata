@@ -1,18 +1,23 @@
 // Seventh Axis bridge, command line.
-//   node bridge/src/cli.ts status [host]
-//   node bridge/src/cli.ts ready [host]
-//   node bridge/src/cli.ts run <file.script> [host]
-//   node bridge/src/cli.ts stop [host]
-//   node bridge/src/cli.ts verify "<instruction>" [host]
-// The host defaults to $ROBOT_HOST, then 127.0.0.1 (URSim in Docker).
+//   npm run bridge -- status [host]
+//   npm run bridge -- ready [host]
+//   npm run bridge -- run <file.script> [host]
+//   npm run bridge -- stop [host]
+//   npm run bridge -- verify "<instruction>" [host]
+//   npm run bridge -- pair <CODE> [server]    link this bridge to a robot in your workspace
+//   npm run bridge -- serve [host]            go online and run approved programs
+// The host defaults to $ROBOT_HOST, then the robot's saved host (serve), then 127.0.0.1 (URSim).
 
 import { readFileSync } from "node:fs";
+import { CONFIG_PATH, loadConfig, pair, serve } from "./agent.ts";
 import { Robot, type RobotState } from "./robot.ts";
 import { verify } from "./verify.ts";
 
+const COMMANDS = ["status", "ready", "run", "stop", "verify", "pair", "serve"];
 const [cmd, ...args] = process.argv.slice(2);
-const hostArg = cmd === "run" || cmd === "verify" ? args[1] : args[0];
+const hostArg = cmd === "run" || cmd === "verify" ? args[1] : cmd === "pair" ? undefined : args[0];
 const host = hostArg ?? process.env.ROBOT_HOST ?? "127.0.0.1";
+const stamp = () => new Date().toLocaleTimeString("en-GB");
 
 const deg = (r: number) => ((r * 180) / Math.PI).toFixed(1);
 const describe = (s: RobotState) =>
@@ -21,10 +26,31 @@ const describe = (s: RobotState) =>
   `tcp     ${s.tcp.slice(0, 3).map((v) => (v * 1000).toFixed(1)).join("  ")} mm`;
 
 async function main(): Promise<void> {
-  if (!cmd || !["status", "ready", "run", "stop", "verify"].includes(cmd)) {
-    console.log(readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 8).join("\n").replace(/^\/\/ ?/gm, ""));
+  if (!cmd || !COMMANDS.includes(cmd)) {
+    const usage = readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(0, 9);
+    console.log(usage.map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
     process.exit(cmd ? 1 : 0);
   }
+
+  if (cmd === "pair") {
+    if (!args[0]) throw new Error("pair needs the 8-character code from the app");
+    const config = await pair(args[0], args[1] ?? process.env.SEVENTH_AXIS_URL ?? "https://seventh-axis.vercel.app");
+    console.log(`Paired with ${config.robot.name} (${config.robot.model}). Saved to ${CONFIG_PATH}.\nNext: npm run bridge -- serve`);
+    return;
+  }
+
+  if (cmd === "serve") {
+    const shutdown = await serve(loadConfig(), hostArg ?? process.env.ROBOT_HOST, (m) => console.log(`${stamp()} ${m}`));
+    const quit = async () => {
+      console.log(`${stamp()} Going offline`);
+      await shutdown();
+      process.exit(0);
+    };
+    process.on("SIGINT", quit);
+    process.on("SIGTERM", quit);
+    return;
+  }
+
   const robot = new Robot(host);
   robot.on("message", (m) => console.log(`[controller] ${m}`));
   await robot.connect();
