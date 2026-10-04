@@ -1,5 +1,5 @@
 import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
-import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, isGrabbable, type Aabb } from "./cell.ts";
+import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, compactConveyor, isGrabbable, type Aabb, type ConveyorIO } from "./cell.ts";
 import { ARM, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
@@ -13,6 +13,8 @@ export const HOME_JOINTS = solveIK(HOME)!;
 const APPROACH_SPEED = 0.15; // m/s for the last few centimetres
 const FRAGILE_SPEED = 0.25; // m/s cap while carrying something fragile
 const GRIP_TIME = 0.4;
+/** Conveyor belt speed, m/s, for timing feeds. */
+const BELT_SPEED = 0.45;
 const CLEARANCE = 0.08;
 const EPS = 0.004;
 const G = 9.81;
@@ -33,6 +35,8 @@ export type Segment =
   | { kind: "release"; object: string; location: string; slot: number; layer: number; duration: number; step: number }
   | { kind: "wait"; duration: number; step: number }
   | { kind: "machine"; object: string; duration: number; step: number }
+  /** The belt brings boxes forward to the pick position. */
+  | { kind: "feed"; station: string; moves: { id: string; fromSlot: number; toSlot: number }[]; duration: number; step: number }
   | {
       kind: "throw";
       object: string;
@@ -59,6 +63,7 @@ export type Command =
   | { kind: "gripper"; close: boolean }
   | { kind: "sleep"; seconds: number }
   | { kind: "payload"; kg: number }
+  | { kind: "feed"; station: string; io: ConveyorIO }
   | { kind: "cycle"; seconds: number };
 
 export interface Issue {
@@ -191,6 +196,19 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       if (!state.isTopmost(s.object)) {
         issues.push({ step, kind: "blocked", detail: `${s.object} has something on top` });
         return;
+      }
+      // A robot-run conveyor: only the front box can be picked, and the belt runs until it's at the pick position.
+      const belt = LOCATION_BY_ID.get(obj.location);
+      if (belt?.io) {
+        const front = [...state.objects.values()].filter((o) => o.location === belt.id).sort((a, b) => a.slot - b.slot)[0];
+        if (front?.id !== s.object) {
+          issues.push({ step, kind: "blocked", detail: `${s.object} isn't at the front of the belt` });
+          return;
+        }
+        const moves = compactConveyor(state, belt.id);
+        const travel = moves.length ? Math.abs(belt.slotXZ[moves[0].fromSlot][0] - belt.slotXZ[0][0]) : 0;
+        commands.push({ kind: "feed", station: belt.id, io: belt.io });
+        segments.push({ kind: "feed", station: belt.id, moves, duration: travel / BELT_SPEED + 0.3, step });
       }
       const [x, y, z] = state.centre(s.object);
       const top = y + KINDS[obj.kind].h / 2;
