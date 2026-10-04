@@ -841,3 +841,28 @@ code {
     font-size: 18px;
   }
 }
+
+/* The cell now: feed and reset */
+.cellbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cellbar__row {
+  display: flex;
+  gap: 8px;
+}
+
+.cellbar__row select {
+  min-width: 0;
+}
+
+.cellbar__row .btn {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.cellbar__state .linklike {
+  color: var(--twin);
+}
