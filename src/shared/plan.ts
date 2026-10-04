@@ -36,6 +36,8 @@ export interface SceneLocation {
   accepts: ObjectKind[];
   /** Objects currently stacked in each slot. */
   fill?: number[];
+  /** A conveyor with a belt the robot runs and a box sensor: only the box in slot 0 can be picked; the belt brings the next. */
+  fed?: boolean;
 }
 
 export interface SceneDescription {
