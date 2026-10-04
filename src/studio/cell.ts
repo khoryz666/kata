@@ -19,6 +19,17 @@ export interface LocationDef extends SceneLocation {
   labelZh: string;
   surface: number;
   slotXZ: [number, number][];
+  io?: ConveyorIO;
+}
+
+/**
+ * A conveyor the robot controls: a digital output runs the belt, and a sensor sees a
+ * box at the pick position (slot 0). "bridge" means the bridge stands in for the sensor
+ * (URSim has none): the program raises output register 64 and waits for input register 64.
+ */
+export interface ConveyorIO {
+  belt: number;
+  sensor: number | "bridge";
 }
 
 /** The belt runs from the pick end (x0) to an infeed hood (x1); boxes travel towards -x.
@@ -55,6 +66,8 @@ export interface StationDef {
   accepts: ObjectKind[];
   /** Bins and machines: top of the walls or guarding. */
   wallTop?: number;
+  /** Conveyors only: how the robot runs the belt and sees the next box. */
+  io?: ConveyorIO;
 }
 
 export interface CellDefinition {
@@ -192,6 +205,7 @@ export function loadCell(def: CellDefinition): void {
       max_layers: st.maxLayers,
       accepts: st.accepts,
       slotXZ,
+      ...(st.io ? { io: st.io } : {}),
     };
     LOCATIONS.push(loc);
     LOCATION_BY_ID.set(loc.id, loc);
@@ -318,6 +332,7 @@ export class CellState {
         max_layers,
         accepts,
         fill: Array.from({ length: slots }, (_, s) => this.stack(id, s).length),
+        ...(LOCATION_BY_ID.get(id)?.io ? { fed: true } : {}),
       })),
       objects: [...this.objects.values()].map((o) => {
         const k = KINDS[o.kind];
@@ -430,6 +445,14 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
     }
     if (!Number.isInteger(st.maxLayers) || st.maxLayers < 1 || st.maxLayers > 6) errors.push(`${name}: 1 to 6 layers.`);
     if (!Array.isArray(st.accepts) || !st.accepts.length || !st.accepts.every((k) => OBJECT_KINDS.includes(k))) errors.push(`${name}: choose what it accepts.`);
+    if (st.io !== undefined) {
+      // Output 0 is the gripper and 1 starts the CNC; input 1 is the CNC's "done".
+      if (st.kind !== "conveyor") errors.push(`${name}: only conveyors have a belt output and sensor.`);
+      else if (!Number.isInteger(st.io.belt) || st.io.belt < 2 || st.io.belt > 7) errors.push(`${name}: the belt output must be digital output 2 to 7.`);
+      else if (st.io.sensor !== "bridge" && (!Number.isInteger(st.io.sensor) || st.io.sensor < 0 || st.io.sensor > 7 || st.io.sensor === 1)) {
+        errors.push(`${name}: the sensor must be digital input 0 or 2 to 7, or simulated by the bridge.`);
+      }
+    }
     if (typeof st.id === "string" && ID.test(st.id) && !slotsOf.has(st.id) && errors.length === 0) {
       slotsOf.set(st.id, { slots: stationSlots(st).length, layers: st.maxLayers, accepts: st.accepts });
     } else if (typeof st.id === "string") slotsOf.set(st.id, { slots: 0, layers: 0, accepts: [] });
@@ -470,6 +493,7 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
       ...(st.slots ? { slots: st.slots } : { grid: st.grid }),
       ...(st.wallTop !== undefined ? { wallTop: st.wallTop } : {}),
       maxLayers: st.maxLayers, accepts: st.accepts,
+      ...(st.io ? { io: { belt: st.io.belt, sensor: st.io.sensor } } : {}),
     })),
     objects: objects.map((o) => ({
       id: o.id, kind: o.kind, location: o.location, slot: o.slot, layer: o.layer,
@@ -479,4 +503,54 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
     })),
   };
   return { cell, errors: [] };
+}
+
+// Conveyors: slot 0 is the pick position; the belt carries boxes towards it (-x).
+
+/** The belt advances until the boxes on it close up towards slot 0. Returns who moved where. */
+export function compactConveyor(state: CellState, stationId: string): { id: string; fromSlot: number; toSlot: number }[] {
+  const queue = [...state.objects.values()].filter((o) => o.location === stationId).sort((a, b) => a.slot - b.slot);
+  const moves: { id: string; fromSlot: number; toSlot: number }[] = [];
+  queue.forEach((o, i) => {
+    if (o.slot !== i) moves.push({ id: o.id, fromSlot: o.slot, toSlot: i });
+    o.slot = i;
+    o.layer = 0;
+  });
+  return moves;
+}
+
+/**
+ * Someone puts boxes on the infeed end and the belt brings everything forward.
+ * Returns each box that moved, the x it rode in from, and how much belt passes
+ * before it sets off, ready for CellScene.arrive().
+ */
+export function feedConveyor(
+  state: CellState,
+  stationId: string,
+  count: number,
+  colour: Color | "mixed",
+): { id: string; fromX: number; lead: number }[] {
+  const loc = LOCATION_BY_ID.get(stationId);
+  const st = current.stations.find((s) => s.id === stationId);
+  if (!loc || !st || loc.kind !== "conveyor") return [];
+  const rides = compactConveyor(state, stationId).map((m) => ({ id: m.id, fromX: loc.slotXZ[m.fromSlot][0], lead: 0 }));
+  const queued = [...state.objects.values()].filter((o) => o.location === stationId).length;
+  const infeedX = st.center[0] + st.size[0] / 2 - 0.2;
+  const colours: Color[] = ["red", "blue", "yellow", "green"];
+  let n = 0;
+  for (let slot = queued; slot < loc.slots && n < count; slot++, n++) {
+    let i = 1;
+    while (state.objects.has(`${stationId}_f${i}`)) i++;
+    const id = `${stationId}_f${i}`;
+    state.objects.set(id, {
+      id,
+      kind: "box",
+      color: colour === "mixed" ? colours[(i + slot) % colours.length] : colour,
+      location: stationId,
+      slot,
+      layer: 0,
+    });
+    rides.push({ id, fromX: infeedX, lead: n * 0.3 });
+  }
+  return rides;
 }
