@@ -30,7 +30,7 @@ body.app {
   height: 60px;
   padding: 0 20px;
   border-bottom: 1px solid var(--line);
-  background: rgba(14, 17, 22, 0.94);
+  background: rgba(10, 10, 10, 0.94);
   backdrop-filter: blur(10px);
 }
 
@@ -197,7 +197,7 @@ code {
 .auth__sent {
   padding: 12px 14px;
   border-radius: 10px;
-  background: rgba(46, 196, 182, 0.12);
+  background: rgba(255, 205, 17, 0.12);
   color: var(--paper);
 }
 
@@ -319,7 +319,7 @@ code {
 
 .dot--on {
   background: var(--twin);
-  box-shadow: 0 0 10px rgba(46, 196, 182, 0.7);
+  box-shadow: 0 0 10px rgba(255, 205, 17, 0.7);
 }
 
 .pair {
@@ -401,7 +401,7 @@ code {
   position: relative;
   min-height: 320px;
   overflow: hidden;
-  background: #12161c;
+  background: #0e0e0e;
 }
 
 .workspace__overlay {
@@ -417,14 +417,14 @@ code {
   padding: 7px 12px;
   border-radius: 999px;
   border: 1px solid var(--line-2);
-  background: rgba(14, 17, 22, 0.8);
+  background: rgba(10, 10, 10, 0.8);
   color: var(--mist-2);
   font-size: 13px;
   font-weight: 500;
 }
 
 .chip[data-tone="on"] {
-  border-color: rgba(46, 196, 182, 0.6);
+  border-color: rgba(255, 205, 17, 0.6);
   color: var(--twin);
 }
 
@@ -540,8 +540,8 @@ code {
 .ok {
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(46, 196, 182, 0.12);
-  color: #8fe6dd;
+  background: rgba(255, 205, 17, 0.12);
+  color: #f2f2f2;
   font-size: 15px;
 }
 
@@ -727,14 +727,14 @@ code {
 }
 
 .status--finished {
-  background: rgba(46, 196, 182, 0.16);
-  color: #8fe6dd;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f2f2f2;
 }
 
 .status--running,
 .status--approved {
-  background: rgba(255, 90, 31, 0.16);
-  color: #ffa47f;
+  background: rgba(255, 205, 17, 0.16);
+  color: #ffd94a;
 }
 
 .status--faulted,
