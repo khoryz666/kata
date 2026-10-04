@@ -3,7 +3,8 @@
 // once it's running, and Stop is always one click away.
 
 import type { Plan } from "../../shared/plan.ts";
-import { CellState, DEFAULT_CELL, type CellDefinition } from "../../studio/cell.ts";
+import { CellState, DEFAULT_CELL, feedConveyor, type CellDefinition } from "../../studio/cell.ts";
+import type { Color } from "../../shared/plan.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "../../studio/motion.ts";
 import { plan as makePlan, plannerMode, type PlannerMode } from "../../studio/planner.ts";
 import { Player } from "../../studio/player.ts";
@@ -45,8 +46,11 @@ export async function programView(root: HTMLElement): Promise<void> {
   if (robotId && !app.robots.some((r) => r.id === robotId)) robotId = app.robots[0]?.id ?? null;
   const cellDef = (): CellDefinition => app.cells.find((c) => c.id === cellId)?.definition ?? DEFAULT_CELL;
 
-  let start: CellState = CellState.initial();
-  let current: { plan: Plan; program: Program; instruction: string } | null = null;
+  /** What's in the cell now: starts as its layout, changes as runs finish and boxes are fed. */
+  let cellNow: CellState = CellState.initial();
+  /** The state the current program was planned from. */
+  let start: CellState = cellNow.clone();
+  let current: { plan: Plan; program: Program; instruction: string; start: CellState } | null = null;
   let saved: SavedProgram | null = null;
   let player: Player | null = null;
   let view: "sim" | "live" = "sim";
@@ -65,12 +69,14 @@ export async function programView(root: HTMLElement): Promise<void> {
   const input = h("textarea", { rows: 3, maxlength: 600, placeholder: 'e.g. "Stack the red boxes on pallet A, three high" or "Susun kotak merah atas palet A"' });
   const planBtn = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Plan it");
   const result = h("div", { class: "result" });
+  const cellBar = h("div", { class: "cellbar" });
   const recent = h("div", { class: "recent" });
 
   const side = h(
     "aside",
     { class: "workspace__side" },
     h("div", { class: "pickers" }, h("label", {}, h("span", {}, "Cell"), cellSelect), h("label", {}, h("span", {}, "Robot"), robotSelect)),
+    cellBar,
     h(
       "form",
       {
@@ -131,7 +137,7 @@ export async function programView(root: HTMLElement): Promise<void> {
     view = v;
     if (v === "live") {
       player?.pause();
-      scene.syncObjects(start);
+      scene.syncObjects(cellNow);
       scene.showPath(null);
     }
     renderChrome();
@@ -187,12 +193,55 @@ export async function programView(root: HTMLElement): Promise<void> {
   });
 
   // ---- Planning and simulation ---------------------------------------------------
+  // ---- The cell now: feeding conveyors and resetting ------------------------------
+  function renderCellBar() {
+    const def = cellDef();
+    const moved = [...cellNow.objects.values()].some((o) => {
+      const s0 = def.objects.find((x) => x.id === o.id);
+      return !s0 || s0.location !== o.location || s0.slot !== o.slot || s0.layer !== o.layer;
+    }) || cellNow.objects.size !== def.objects.length;
+    const parts: Node[] = [];
+    for (const st of def.stations.filter((x) => x.kind === "conveyor")) {
+      const count = h("select", { "aria-label": `How many boxes to feed onto ${st.label}` }, ...[1, 2, 3, 4, 6].map((n) => h("option", { value: n }, String(n))));
+      const colour = h("select", { "aria-label": "Box colour" }, ...["mixed", "red", "blue", "yellow", "green"].map((c) => h("option", { value: c }, c)));
+      const feed = h("button", { type: "button", class: "btn btn--small btn--outline" }, `Feed ${st.label}`);
+      feed.addEventListener("click", () => {
+        if (player?.playing || activeRun) return toast("Wait for the simulation or run to finish first.", "bad");
+        setView("sim");
+        const rides = feedConveyor(cellNow, st.id, Number(count.value), colour.value as Color | "mixed");
+        if (!rides.length) return toast(`${st.label} is full.`, "bad");
+        current = null;
+        saved = null;
+        player = null;
+        scene.showPath(null);
+        scene.arrive(rides.map((r) => ({ ...r, toX: cellNow.centre(r.id)[0] })), 0.45);
+        scene.syncObjects(cellNow);
+        renderCellBar();
+        renderResult(st.io ? `Boxes on ${st.label}. On the robot, the belt runs until its sensor sees the next box.` : `Boxes fed onto ${st.label}.`);
+      });
+      parts.push(h("div", { class: "cellbar__row" }, count, colour, feed));
+    }
+    const reset = h("button", { type: "button", class: "linklike" }, "Reset cell");
+    reset.addEventListener("click", resetCell);
+    parts.push(h("p", { class: "muted cellbar__state" }, moved ? "Planning from the cell as it is now. " : "Planning from the cell's starting layout. ", moved ? reset : null));
+    cellBar.replaceChildren(...parts);
+  }
+
+  function keepResult() {
+    if (!current) return;
+    cellNow = current.program.final.clone();
+    start = cellNow.clone();
+    renderCellBar();
+  }
+
   function resetCell() {
-    start = showCell(cellDef());
+    cellNow = showCell(cellDef());
+    start = cellNow.clone();
     current = null;
     saved = null;
     player = null;
     scene.setRobot(HOME_JOINTS, 0.24);
+    renderCellBar();
     renderResult();
     renderChrome();
   }
@@ -201,7 +250,8 @@ export async function programView(root: HTMLElement): Promise<void> {
     const instruction = input.value.trim();
     if (!instruction) return;
     await busy(planBtn, "Planning…", async () => {
-      start = showCell(cellDef());
+      start = cellNow.clone();
+      scene.syncObjects(cellNow);
       const plan = await makePlan({ instruction, scene: start.describe() }, mode ?? "offline");
       saved = null;
       if (!plan.steps.length) {
@@ -211,7 +261,7 @@ export async function programView(root: HTMLElement): Promise<void> {
         return;
       }
       const program = buildProgram(plan, start);
-      current = { plan, program, instruction };
+      current = { plan, program, instruction, start: start.clone() };
       simulate();
     });
   }
@@ -219,7 +269,7 @@ export async function programView(root: HTMLElement): Promise<void> {
   function simulate() {
     if (!current) return;
     setView("sim");
-    player = new Player(scene, current.program, start);
+    player = new Player(scene, current.program, current.start);
     player.rate = 1.5;
     scene.showPath(current.program.path);
     player.play();
@@ -235,6 +285,7 @@ export async function programView(root: HTMLElement): Promise<void> {
         cellId,
         instruction: current!.instruction,
         plan: current!.plan,
+        objects: [...current!.start.objects.values()],
       });
       saved = { ...program, plan: current!.plan, cell_id: cellId };
       toast(program.issues.length ? "Saved, but the server's simulation found problems" : "Saved. Ready for approval.");
@@ -274,6 +325,9 @@ export async function programView(root: HTMLElement): Promise<void> {
       refused: `The bridge refused the run: ${e.detail}.`,
     };
     if (e.status !== "running") activeRun = null;
+    // The robot did the whole program: the cell now looks like its end state.
+    if (e.status === "finished") keepResult();
+    if (e.status === "stopped" || e.status === "faulted") text[e.status] += " Check the cell, then Reset or feed as needed.";
     if (e.status === "faulted" || e.status === "refused") toast(text[e.status], "bad");
     else if (e.status !== "running") toast(text[e.status]);
     renderResult(text[e.status]);
@@ -298,7 +352,12 @@ export async function programView(root: HTMLElement): Promise<void> {
 
       const replay = h("button", { type: "button", class: "btn btn--small btn--outline" }, "Replay");
       replay.addEventListener("click", simulate);
-      const actions = h("div", { class: "result__actions" }, replay);
+      const keep = h("button", { type: "button", class: "btn btn--small btn--outline", title: "Plan the next task from the end of this one" }, "Keep this result");
+      keep.addEventListener("click", () => {
+        keepResult();
+        toast("The next plan starts from the end of this one");
+      });
+      const actions = h("div", { class: "result__actions" }, replay, program.issues.length ? null : keep);
       if (!canOperate()) actions.append(h("span", { class: "muted" }, "Viewers can't save or run programs."));
       else if (!saved) {
         const saveBtn = h("button", { type: "button", class: "btn btn--small btn--light" }, "Save program");
@@ -334,9 +393,9 @@ export async function programView(root: HTMLElement): Promise<void> {
                 type: "button",
                 class: "recent__item",
                 onclick: () => {
-                  start = showCell(cellDef());
+                  start = cellNow.clone();
                   try {
-                    current = { plan: p.plan, program: buildProgram(p.plan, start), instruction: p.instruction };
+                    current = { plan: p.plan, program: buildProgram(p.plan, start), instruction: p.instruction, start: start.clone() };
                     saved = p;
                     input.value = p.instruction;
                     simulate();
