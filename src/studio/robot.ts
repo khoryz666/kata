@@ -20,7 +20,7 @@ const LINKS = ["shoulder", "upperarm", "forearm", "wrist1", "wrist2", "wrist3"];
 
 const GRIPPER = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.45, metalness: 0.6 });
 const PAD = new THREE.MeshStandardMaterial({ color: 0x0e1116, roughness: 0.9 });
-const ACCENT = new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.4, metalness: 0.1 });
+const ACCENT = new THREE.MeshStandardMaterial({ color: 0xffcd11, roughness: 0.4, metalness: 0.1 });
 
 function place(obj: THREE.Object3D, xyz: [number, number, number], rpy: [number, number, number]): THREE.Object3D {
   obj.position.set(...xyz);
