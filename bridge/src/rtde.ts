@@ -160,6 +160,32 @@ export class Rtde extends EventEmitter<RtdeEvents> {
     this.recipe = { id, names, types };
   }
 
+  /** Declares input variables we'll write. Returns the recipe id to send them with. */
+  async setupInputs(names: string[]): Promise<{ id: number; types: string[] }> {
+    const reply = await this.request(Kind.SetupInputs, Buffer.from(names.join(","), "ascii"));
+    const id = reply.readUInt8(0);
+    const types = reply.subarray(1).toString("ascii").split(",");
+    const bad = names.filter((_, i) => types[i] === "NOT_FOUND" || types[i] === "IN_USE");
+    if (id === 0 || bad.length) throw new Error(`RTDE: input setup failed for ${bad.join(", ") || "recipe"}`);
+    return { id, types };
+  }
+
+  /** Writes one input recipe's values (BOOL, UINT8, INT32, UINT32 or DOUBLE). */
+  sendInputs(recipe: { id: number; types: string[] }, values: (number | boolean)[]): void {
+    const parts: Buffer[] = [Buffer.from([recipe.id])];
+    recipe.types.forEach((type, i) => {
+      const v = values[i];
+      const b = Buffer.alloc(SIZES[type]);
+      if (type === "BOOL" || type === "UINT8") b.writeUInt8(Number(v), 0);
+      else if (type === "INT32") b.writeInt32BE(Number(v), 0);
+      else if (type === "UINT32") b.writeUInt32BE(Number(v), 0);
+      else if (type === "DOUBLE") b.writeDoubleBE(Number(v), 0);
+      else throw new Error(`RTDE: can't write ${type}`);
+      parts.push(b);
+    });
+    this.socket.write(packet(Kind.Data, Buffer.concat(parts)));
+  }
+
   async start(): Promise<void> {
     const ok = await this.request(Kind.Start);
     if (ok.readUInt8(0) !== 1) throw new Error("RTDE: controller refused to start streaming");
