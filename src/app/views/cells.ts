@@ -192,6 +192,37 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
     fill.addEventListener("change", applyFill);
     colour.addEventListener("change", applyFill);
 
+    // Conveyors the robot runs: which output drives the belt and what sees the next box.
+    let ioRow: HTMLElement | null = null;
+    if (st.kind === "conveyor") {
+      const belt = h(
+        "select",
+        { disabled: !editable, "aria-label": "Belt output" },
+        h("option", { value: "" }, "Not controlled by the robot"),
+        ...[2, 3, 4, 5, 6, 7].map((n) => h("option", { value: n, selected: st.io?.belt === n }, `Digital output ${n}`)),
+      );
+      const sensor = h(
+        "select",
+        { disabled: !editable || !st.io, "aria-label": "Box sensor" },
+        h("option", { value: "bridge", selected: st.io?.sensor === "bridge" }, "Simulated by the bridge (URSim)"),
+        ...[0, 2, 3, 4, 5, 6, 7].map((n) => h("option", { value: n, selected: st.io?.sensor === n }, `Digital input ${n}`)),
+      );
+      const apply = () => {
+        if (!belt.value) delete st.io;
+        else st.io = { belt: Number(belt.value), sensor: sensor.value === "bridge" ? "bridge" : Number(sensor.value) };
+        sensor.disabled = !editable || !st.io;
+        refresh();
+      };
+      belt.addEventListener("change", apply);
+      sensor.addEventListener("change", apply);
+      ioRow = h(
+        "div",
+        { class: "station__grid" },
+        field("Belt output", belt, "Outputs 0 and 1 are the gripper and CNC"),
+        field("Box sensor", sensor, "Sees a box at slot 1, the pick position"),
+      );
+    }
+
     const measure = h("button", { type: "button", class: "btn btn--small btn--outline", disabled: !editable }, "Use robot position");
     measure.addEventListener("click", () => {
       if (!fresh() || !live.state) {
@@ -246,6 +277,7 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
         field("Layers", num(st.maxLayers, (v) => (st.maxLayers = Math.round(v)), 1, 1, 6)),
       ),
       h("div", { class: "station__grid" }, field("Accepts", accepts), field("Starts with boxes", h("span", { class: "pair-inputs" }, fill, colour))),
+      ioRow,
       editable ? h("div", { class: "row" }, measure, remove) : null,
     );
   }

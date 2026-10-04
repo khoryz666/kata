@@ -15,13 +15,13 @@ export async function POST(req: Request): Promise<Response> {
   const user = await caller(req);
   if (!user) return json({ error: "sign_in" }, 401);
 
-  let body: { orgId?: unknown; cellId?: unknown; instruction?: unknown; plan?: unknown };
+  let body: { orgId?: unknown; cellId?: unknown; instruction?: unknown; plan?: unknown; objects?: unknown };
   try {
     body = (await readJson(req, 64_000)) as typeof body;
   } catch {
     return json({ error: "invalid_input" }, 400);
   }
-  const { orgId, cellId, instruction, plan: raw } = body;
+  const { orgId, cellId, instruction, plan: raw, objects } = body;
   if (typeof orgId !== "string" || !UUID.test(orgId)) return json({ error: "invalid_input" }, 400);
   if (typeof instruction !== "string" || !instruction.trim() || instruction.length > 600) return json({ error: "invalid_input" }, 400);
   if (cellId !== undefined && cellId !== null && (typeof cellId !== "string" || !UUID.test(cellId))) return json({ error: "invalid_input" }, 400);
@@ -37,6 +37,13 @@ export async function POST(req: Request): Promise<Response> {
     const checked = validateCell(row.definition);
     if (!checked.cell) return json({ error: "invalid_cell", detail: checked.errors }, 422);
     cell = checked.cell;
+  }
+  // What's in the cell right now, if the operator has fed or moved things since its
+  // starting layout. Checked against the cell like a starting layout would be.
+  if (objects !== undefined) {
+    const checked = validateCell({ ...cell, objects });
+    if (!checked.cell) return json({ error: "invalid_objects", detail: checked.errors }, 422);
+    cell = { ...cell, objects: checked.cell.objects };
   }
 
   // Planning and simulation read the current cell; this block is synchronous, so no
@@ -64,6 +71,7 @@ export async function POST(req: Request): Promise<Response> {
       script_sha256: sha256(script),
       cycle_seconds: Number(program.cycleTime.toFixed(2)),
       issues: program.issues,
+      start_objects: cell.objects,
       created_by: user.id,
     })
     .select("id, instruction, script, script_sha256, cycle_seconds, issues, created_at")

@@ -1,4 +1,4 @@
-import { CellState, KINDS } from "./cell.ts";
+import { CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
 import { forward, heldCentreY, lerpJoints, solveIK, type Joints } from "./kinematics.ts";
 import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
@@ -75,6 +75,8 @@ export class Player {
     let spindle = 0;
     // An object in free flight: position plus tumble.
     let airborne: { id: string; pos: [number, number, number]; yaw: number; pitch: number; q?: Quat } | null = null;
+    // Boxes riding the belt during a feed: id -> current x.
+    const riding = new Map<string, number>();
 
     for (let i = 0; i < this.program.segments.length; i++) {
       const seg = this.program.segments[i];
@@ -127,6 +129,14 @@ export class Player {
           const y = heldCentreY(seg.at.y, h) + vy * f - (G * f * f) / 2;
           airborne = { id: seg.object, pos: [seg.at.x, y, seg.at.z], yaw: f * 5, pitch: (f / seg.flight) * Math.PI * 2 };
         }
+      } else if (seg.kind === "feed") {
+        const loc = LOCATION_BY_ID.get(seg.station);
+        for (const m of seg.moves) {
+          const o = state.get(m.id);
+          if (!o || !loc) continue;
+          if (p >= 1) Object.assign(o, { slot: m.toSlot, layer: 0 });
+          else riding.set(m.id, loc.slotXZ[m.fromSlot][0] + (loc.slotXZ[m.toSlot][0] - loc.slotXZ[m.fromSlot][0]) * ease(p));
+        }
       } else if (seg.kind === "machine") {
         // Hatch shuts, the spindle runs, the hatch opens on a finished part.
         const t = p * seg.duration;
@@ -141,6 +151,10 @@ export class Player {
     this.scene.setRobot(joints, gripper);
     this.scene.setMachine(hatch, spindle, this.time);
     this.scene.syncObjects(state);
+    for (const [id, x] of riding) {
+      const [, y, z] = state.centre(id);
+      this.scene.placeObject(id, [x, y, z]);
+    }
     if (airborne) {
       if (airborne.q) this.scene.placeObjectQ(airborne.id, airborne.pos, airborne.q);
       else this.scene.placeObject(airborne.id, airborne.pos, airborne.yaw, airborne.pitch);

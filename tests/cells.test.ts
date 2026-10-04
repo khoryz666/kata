@@ -124,3 +124,62 @@ test("validateCell accepts the demo cell and a custom one, and explains what's w
   const stacked = validateCell({ ...custom, objects: [{ id: "box_1", kind: "box", location: "infeed", slot: 0, layer: 1 }] });
   assert.ok(stacked.errors.some((e) => /no gaps/.test(e)));
 });
+
+const fed: CellDefinition = {
+  v: 1,
+  name: "Fed line",
+  description: "A conveyor behind the robot brings boxes to the pick position; one pallet to its left.",
+  stations: [
+    { id: "belt", kind: "conveyor", label: "Belt", center: [0.35, -0.72], size: [1.4, 0.46], surface: 0.15, grid: [4, 1], maxLayers: 1, accepts: ["box"], io: { belt: 2, sensor: "bridge" } },
+    { id: "pallet_1", kind: "pallet", label: "Pallet 1", center: [-0.7, 0.3], size: [0.62, 0.5], surface: -0.45, grid: [2, 2], maxLayers: 3, accepts: ["box"] },
+  ],
+  objects: [
+    { id: "belt_1", kind: "box", color: "red", location: "belt", slot: 1, layer: 0 },
+    { id: "belt_2", kind: "box", color: "blue", location: "belt", slot: 3, layer: 0 },
+  ],
+};
+
+test("a robot-run conveyor feeds the front box to the pick position before each pick", async () => {
+  const { toURScript } = await import("../src/studio/urscript.ts");
+  const { validateCell, feedConveyor } = await import("../src/studio/cell.ts");
+  assert.deepEqual(validateCell(fed).errors, []);
+  loadCell(fed);
+  try {
+    const start = CellState.initial();
+    const scene = start.describe();
+    assert.equal(scene.locations.find((l) => l.id === "belt")?.fed, true);
+    const steps = (ids: string[]) =>
+      validatePlan({ reply: "", language: "en", question: null, max_speed_mm_s: 500, steps: [...ids.flatMap((id) => [{ op: "pick", object: id }, { op: "place", location: "pallet_1" }]), { op: "home" }] }, scene, "ai");
+
+    // Picking the back box first is refused: it isn't at the front of the belt.
+    assert.ok(buildProgram(steps(["belt_2"]), start).issues.some((i) => /front of the belt/.test(i.detail)));
+
+    const program = buildProgram(steps(["belt_1", "belt_2"]), start);
+    assert.deepEqual(program.issues, []);
+    const feeds = program.segments.filter((s) => s.kind === "feed");
+    assert.equal(feeds.length, 2);
+    assert.deepEqual((feeds[0] as { moves: unknown[] }).moves, [{ id: "belt_1", fromSlot: 1, toSlot: 0 }, { id: "belt_2", fromSlot: 3, toSlot: 1 }]);
+    const script = toURScript(program, { instruction: "t", generatedAt: new Date(0) });
+    assert.match(script, /set_digital_out\(2, True\)/);
+    assert.match(script, /while not read_input_boolean_register\(64\):/);
+    assert.match(script, /write_output_boolean_register\(64, False\)/);
+    assert.equal(script.match(/belt on/g)?.length, 2);
+
+    // Feeding by hand fills the belt from the far end and closes the gaps.
+    const s2 = CellState.initial();
+    const rides = feedConveyor(s2, "belt", 5, "green");
+    assert.deepEqual([...s2.objects.values()].filter((o) => o.location === "belt").map((o) => o.slot).sort(), [0, 1, 2, 3]);
+    assert.equal(rides.filter((r) => r.id.startsWith("belt_f")).length, 2);
+  } finally {
+    loadCell(DEFAULT_CELL);
+  }
+});
+
+test("conveyor I/O is checked: no gripper or CNC lines, conveyors only", async () => {
+  const { validateCell } = await import("../src/studio/cell.ts");
+  const withIo = (io: unknown, kind = "conveyor") => validateCell({ ...fed, stations: [{ ...fed.stations[0], kind, io }, fed.stations[1]] }).errors;
+  assert.ok(withIo({ belt: 0, sensor: 2 }).some((e) => /output 2 to 7/.test(e)));
+  assert.ok(withIo({ belt: 2, sensor: 1 }).some((e) => /input 0 or 2 to 7/.test(e)));
+  assert.ok(withIo({ belt: 3, sensor: 4 }, "table").some((e) => /only conveyors/.test(e)));
+  assert.deepEqual(withIo({ belt: 3, sensor: 4 }), []);
+});

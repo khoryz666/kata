@@ -27,6 +27,7 @@ Rules:
 - Use only object and location ids that appear in the scene. Never invent objects.
 - Each location lists what it "accepts". Boxes and the crate never go on the parts table or in the CNC; billets never go on pallets or the conveyor.
 - Never pick anything heavier than the robot's payload_kg (the crate). If asked, move nothing: say in "reply" (one sentence, not a question) that it weighs more than the payload and needs a forklift or two people, and offer one alternative in "question".
+- Only if a location has "fed": true (most don't): it's a conveyor the robot runs, so only the object in its slot 0 can be picked and the belt brings the next one forward after each pick; pick its objects in slot order, front first. Every location without "fed" can be picked from in any order.
 - Respect "max_layers" and the current "fill" of each slot. Something with another object on top cannot be picked; move the upper one first.
 - Never place anything on top of a fragile box. Move fragile boxes last so they end up on top, and use a slot of their own if needed. The simulator slows the arm automatically while carrying them.
 - Damaged boxes belong in the reject bin. For a plain move to a pallet or the conveyor, leave damaged ones out unless the operator names them, and mention it in the reply. Sorting, checking or clearing the cell always sends damaged boxes to the reject bin.

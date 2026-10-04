@@ -73,6 +73,27 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
       case "payload":
         lines.push(`  set_payload(${c.kg.toFixed(1)})`);
         break;
+      case "feed": {
+        // Run the belt until the sensor sees a box at the pick position; give up after 30 s.
+        const seen = c.io.sensor === "bridge" ? "read_input_boolean_register(64)" : `get_digital_in(${c.io.sensor})`;
+        lines.push(
+          `  set_digital_out(${c.io.belt}, True)  # ${c.station}: belt on`,
+          ...(c.io.sensor === "bridge" ? ["  write_output_boolean_register(64, True)  # ask the bridge's simulated sensor"] : []),
+          "  waited = 0",
+          `  while not ${seen}:`,
+          "    sync()",
+          "    waited = waited + get_steptime()",
+          "    if waited > 30:",
+          `      set_digital_out(${c.io.belt}, False)`,
+          `      textmsg("${c.station}: no box reached the pick position in 30 s")`,
+          "      halt",
+          "    end",
+          "  end",
+          `  set_digital_out(${c.io.belt}, False)  # ${c.station}: belt off, box in position`,
+          ...(c.io.sensor === "bridge" ? ["  write_output_boolean_register(64, False)"] : []),
+        );
+        break;
+      }
       case "cycle":
         lines.push(
           "  set_digital_out(1, True)  # CNC cycle start",
