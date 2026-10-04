@@ -121,7 +121,7 @@ body.studio {
   position: relative;
   flex: 1;
   min-width: 0;
-  background: #12161c;
+  background: #0e0e0e;
 }
 
 .canvas {
@@ -145,7 +145,7 @@ body.studio {
 .cell-label {
   padding: 4px 8px;
   border-radius: 6px;
-  background: rgba(14, 17, 22, 0.78);
+  background: rgba(10, 10, 10, 0.78);
   border: 1px solid var(--line-2);
   font-size: 13px;
   font-weight: 500;
@@ -174,7 +174,7 @@ body.studio {
 }
 
 .cell-tag--info {
-  background: rgba(14, 17, 22, 0.85);
+  background: rgba(10, 10, 10, 0.85);
   border: 1px solid var(--line-2);
   color: var(--mist-2);
 }
@@ -209,17 +209,17 @@ body.studio {
 .chip {
   padding: 7px 10px;
   border-radius: 6px;
-  background: rgba(28, 34, 43, 0.9);
+  background: rgba(23, 23, 23, 0.9);
   color: var(--mist);
 }
 
 .chip-twin {
-  background: rgba(46, 196, 182, 0.14);
+  background: rgba(255, 255, 255, 0.14);
   color: var(--twin);
 }
 
 .chip-offline {
-  background: rgba(255, 90, 31, 0.14);
+  background: rgba(255, 205, 17, 0.14);
   color: var(--signal);
 }
 
@@ -233,7 +233,7 @@ body.studio {
   min-width: 220px;
   padding: 14px 16px;
   border-radius: 10px;
-  background: rgba(14, 17, 22, 0.86);
+  background: rgba(10, 10, 10, 0.86);
   border: 1px solid var(--line);
   font-size: 14px;
   color: var(--mist-2);
@@ -269,7 +269,7 @@ body.studio {
   gap: 14px;
   padding: 0 14px;
   border-radius: 10px;
-  background: rgba(14, 17, 22, 0.9);
+  background: rgba(10, 10, 10, 0.9);
   border: 1px solid var(--line);
 }
 
@@ -454,7 +454,7 @@ body.studio {
 }
 
 .steps li.active {
-  background: rgba(255, 90, 31, 0.12);
+  background: rgba(255, 205, 17, 0.12);
 }
 
 .steps li.active .op {
@@ -585,7 +585,7 @@ button:disabled {
 }
 
 @keyframes pulse {
-  50% { box-shadow: 0 0 0 6px rgba(255, 90, 31, 0.18); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 205, 17, 0.18); }
 }
 
 .send {
@@ -746,7 +746,7 @@ button:disabled {
   padding: 0 12px;
   border: 1px solid var(--line-2);
   border-radius: 8px;
-  background: rgba(14, 17, 22, 0.86);
+  background: rgba(10, 10, 10, 0.86);
   color: var(--mist);
   font-size: 13px;
   cursor: pointer;
@@ -759,7 +759,7 @@ button:disabled {
 
 /* Safety state from speed-and-separation monitoring */
 .chip-safety[data-zone="clear"] {
-  background: rgba(46, 196, 182, 0.14);
+  background: rgba(255, 255, 255, 0.14);
   color: var(--twin);
 }
 
@@ -809,7 +809,7 @@ button:disabled {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #ff5a1f;
+  background: #FFCD11;
   animation: rec 1.2s steps(2) infinite;
 }
 
