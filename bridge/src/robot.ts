@@ -62,7 +62,11 @@ const OUTPUTS = [
   "runtime_state",
   "speed_scaling",
   "actual_digital_output_bits",
+  "output_bit_register_64",
 ];
+
+/** How long the simulated sensor takes to "see" a box after the belt starts, ms. */
+const SIMULATED_FEED_MS = 1200;
 
 export interface RobotEvents {
   state: [RobotState];
@@ -75,6 +79,9 @@ export class Robot extends EventEmitter<RobotEvents> {
   state: RobotState | null = null;
   version = "";
   private rtde: Rtde;
+  private sensorRecipe: { id: number; types: string[] } | null = null;
+  private sensorOn = false;
+  private sensorTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
   private dashboard: Dashboard;
 
@@ -90,6 +97,9 @@ export class Robot extends EventEmitter<RobotEvents> {
     await this.rtde.connect();
     this.version = await this.rtde.controlVersion();
     await this.rtde.setupOutputs(OUTPUTS, 125);
+    // The stand-in box sensor for conveyors set to "simulated by the bridge". Optional:
+    // another RTDE client may already own the register.
+    this.sensorRecipe = await this.rtde.setupInputs(["input_bit_register_64"]).catch(() => null);
     this.rtde.on("data", (d) => {
       const runtime = d.runtime_state as number;
       this.state = {
@@ -102,6 +112,7 @@ export class Robot extends EventEmitter<RobotEvents> {
         speedScaling: d.speed_scaling as number,
         outputs: Number((d.actual_digital_output_bits as bigint) & 0xffn),
       };
+      this.simulateSensor(d.output_bit_register_64 === true);
       this.emit("state", this.state);
     });
     this.rtde.on("message", (m) => this.emit("message", `${m.source}: ${m.text}`));
@@ -110,7 +121,25 @@ export class Robot extends EventEmitter<RobotEvents> {
     await this.waitFor(() => true, 2000, "first state");
   }
 
+  /** The program asks for a box (register 64 high): "see" one shortly after; drop when it stops asking. */
+  private simulateSensor(asking: boolean): void {
+    if (!this.sensorRecipe) return;
+    if (asking && !this.sensorOn && !this.sensorTimer) {
+      this.sensorTimer = setTimeout(() => {
+        this.sensorTimer = null;
+        this.sensorOn = true;
+        this.rtde.sendInputs(this.sensorRecipe!, [true]);
+      }, SIMULATED_FEED_MS);
+    } else if (!asking && (this.sensorOn || this.sensorTimer)) {
+      if (this.sensorTimer) clearTimeout(this.sensorTimer);
+      this.sensorTimer = null;
+      this.sensorOn = false;
+      this.rtde.sendInputs(this.sensorRecipe, [false]);
+    }
+  }
+
   close(): void {
+    if (this.sensorTimer) clearTimeout(this.sensorTimer);
     this.rtde.close();
     this.dashboard.close();
   }
