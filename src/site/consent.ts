@@ -1,4 +1,5 @@
 import { SITE } from "./config.ts";
+import { WEBSITE_URL } from "./links.ts";
 
 // Cookie and analytics consent. Nothing optional loads until the visitor says
 // yes, and both choices are one click away with equal weight.
@@ -55,7 +56,7 @@ function showBanner(): void {
       <button type="button" class="btn btn--outline" data-choice="essential">Essential only</button>
       <button type="button" class="btn btn--primary" data-choice="all">Accept all</button>
     </div>
-    <a class="consent__link" href="/cookies">Read the cookie policy</a>`;
+    <a class="consent__link" href="${WEBSITE_URL}/cookies">Read the cookie policy</a>`;
   if (current) {
     const note = document.createElement("p");
     note.textContent = `Your current choice: ${current.analytics ? "all cookies accepted" : "essential only"}.`;
