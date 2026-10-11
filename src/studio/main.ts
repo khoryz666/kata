@@ -104,7 +104,7 @@ function addBot(text: string, opts: { tag?: string; warn?: boolean; thinking?: b
   el.className = "msg-bot";
   const who = document.createElement("div");
   who.className = "who";
-  who.textContent = "Seventh Axis";
+  who.textContent = "Kata";
   if (opts.tag) {
     const tag = document.createElement("span");
     tag.className = "tag";

@@ -23,12 +23,23 @@ body.studio {
   text-decoration: none;
 }
 
-.wordmark {
-  font-family: var(--font-display);
+/* Kata's name beside the Seventh Axis mark */
+.kata-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
   font-size: 17px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+
+.kata-name small {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
+  color: var(--steel-light);
 }
 
 .bar-divider {
@@ -219,7 +230,7 @@ body.studio {
 }
 
 .chip-offline {
-  background: rgba(255, 205, 17, 0.14);
+  background: rgba(165, 180, 255, 0.14);
   color: var(--signal);
 }
 
@@ -454,7 +465,7 @@ body.studio {
 }
 
 .steps li.active {
-  background: rgba(255, 205, 17, 0.12);
+  background: rgba(165, 180, 255, 0.12);
 }
 
 .steps li.active .op {
@@ -585,7 +596,7 @@ button:disabled {
 }
 
 @keyframes pulse {
-  50% { box-shadow: 0 0 0 6px rgba(255, 205, 17, 0.18); }
+  50% { box-shadow: 0 0 0 6px rgba(165, 180, 255, 0.18); }
 }
 
 .send {
@@ -614,8 +625,8 @@ button:disabled {
     display: none;
   }
 
-  .wordmark {
-    font-size: 13px;
+  .kata-name small {
+    display: none;
   }
 
   .layout {
@@ -673,7 +684,7 @@ button:disabled {
 
 /* Phones: one-line top bar and thumb-sized controls */
 @media (max-width: 860px) {
-  .wordmark,
+  .kata-name,
   .lang button,
   .pill {
     white-space: nowrap;
@@ -707,7 +718,7 @@ button:disabled {
 }
 
 @media (max-width: 560px) {
-  .wordmark {
+  .kata-name small {
     display: none;
   }
 }
@@ -809,7 +820,7 @@ button:disabled {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #FFCD11;
+  background: #A5B4FF;
   animation: rec 1.2s steps(2) infinite;
 }
 
@@ -880,4 +891,306 @@ button:disabled {
     padding: 0 10px;
     font-size: 12px;
   }
+}
+
+/* ---------- Kata look: the website's principles applied to the Studio ----------
+   Navy surfaces, pill controls, quiet glass over the 3D cell, one white primary
+   action, small tracked labels. Later rules here override the ones above. */
+
+body.studio {
+  background: var(--ink);
+}
+
+.bar {
+  height: 64px;
+  gap: 16px;
+  padding: 0 20px;
+  background: rgba(11, 13, 18, 0.92);
+  border-bottom-color: var(--line);
+}
+
+.bar-divider {
+  height: 20px;
+  background: var(--line);
+}
+
+.bar-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--steel-light);
+}
+
+.bar-cell {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border-color: var(--line-2);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 13px;
+  color: #c9cedb;
+}
+
+.lang {
+  height: 36px;
+  padding: 3px;
+  border-radius: 999px;
+  border-color: var(--line-2);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.lang button {
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--steel-light);
+}
+
+.lang button[aria-pressed="true"] {
+  font-weight: 600;
+}
+
+.ghost,
+.secondary,
+.tool,
+.rate,
+.copy {
+  border-radius: 999px;
+  border-color: var(--line-2);
+  transition: border-color 0.2s, color 0.2s, background-color 0.2s;
+}
+
+.ghost {
+  font-size: 13px;
+  color: #c9cedb;
+}
+
+.pill {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pill:hover {
+  background: #e9ecf3;
+}
+
+.viewport {
+  background: var(--ink);
+}
+
+/* Overlays on the cell: dark glass, rounded, one border */
+.chip,
+.stats,
+.timeline,
+.tool,
+.cell-label,
+.cell-tag--info {
+  background: rgba(14, 17, 24, 0.72);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(14px) saturate(1.3);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: #c9cedb;
+}
+
+.chip-twin {
+  color: var(--signal);
+}
+
+.stats {
+  min-width: 230px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  font-size: 13px;
+  color: #c9cedb;
+}
+
+.stats::before {
+  content: "Checks";
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--steel-light);
+}
+
+.kpis::before {
+  content: "Production";
+}
+
+.stats .ok {
+  color: #7ee0a4;
+}
+
+.stats .bad {
+  color: #ff8a6b;
+}
+
+.timeline {
+  height: 54px;
+  padding: 0 10px 0 11px;
+  border-radius: 999px;
+}
+
+.play {
+  width: 34px;
+  height: 34px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.play:disabled {
+  background: var(--line-2);
+  color: var(--steel-light);
+}
+
+#scrub {
+  accent-color: var(--signal);
+}
+
+.time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.tool {
+  height: 34px;
+  font-size: 12px;
+  color: #c9cedb;
+}
+
+.tool[aria-pressed="true"] {
+  border-color: rgba(165, 180, 255, 0.6);
+  color: var(--paper);
+  background: rgba(165, 180, 255, 0.16);
+}
+
+.cell-label {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: #dfe3ec;
+}
+
+.cell-tag {
+  border-radius: 999px;
+}
+
+/* Conversation panel */
+.panel {
+  background: #0e1117;
+  border-left-color: var(--line);
+}
+
+.log {
+  padding: 22px 22px 10px;
+  gap: 18px;
+}
+
+.msg-user {
+  border-radius: 16px 16px 4px 16px;
+  font-size: 14px;
+}
+
+.msg-bot {
+  font-size: 14px;
+  line-height: 1.6;
+  color: #c9cedb;
+}
+
+.msg-bot .who {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--signal);
+}
+
+.msg-bot .tag {
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: rgba(255, 255, 255, 0.05);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.program {
+  border-radius: 16px;
+  border-color: var(--line);
+  background: var(--graphite);
+}
+
+.tabs [role="tab"] {
+  padding: 12px 16px;
+}
+
+.tabs [role="tab"][aria-selected="true"] {
+  font-weight: 600;
+}
+
+.actions button {
+  height: 42px;
+  font-size: 14px;
+}
+
+.primary {
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.primary:hover:not(:disabled) {
+  background: #e9ecf3;
+}
+
+.secondary {
+  border-radius: 999px;
+}
+
+.examples button {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border-color: var(--line-2);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 13px;
+  color: #c9cedb;
+}
+
+.examples button:hover {
+  border-color: rgba(165, 180, 255, 0.6);
+}
+
+.composer {
+  padding: 14px 22px 18px;
+  border-top-color: var(--line);
+}
+
+.composer textarea {
+  border-radius: 24px;
+  padding: 13px 18px;
+  background: var(--graphite);
+  font-size: 14px;
+}
+
+.icon {
+  border-radius: 999px;
+  background: var(--graphite);
+}
+
+.send {
+  background: var(--paper);
+  color: var(--ink);
 }
