@@ -1,5 +1,6 @@
 import { busy, field, h, toast } from "../dom.ts";
 import { db } from "../supabase.ts";
+import { initReeded } from "../../site/reeded.ts";
 
 export function signInView(root: HTMLElement): void {
   const email = h("input", { type: "email", required: true, autocomplete: "email", placeholder: "you@factory.com.my", maxlength: 200 });
@@ -28,14 +29,26 @@ export function signInView(root: HTMLElement): void {
   );
   root.replaceChildren(
     h(
-      "section",
-      { class: "auth" },
-      h("h1", {}, "Sign in"),
-      h("p", { class: "auth__lede" }, "Plan, simulate, approve and run programs for your robot cells. No password: we email you a link."),
-      form,
-      h("p", { class: "auth__note" }, "Want to look around first? ", h("a", { href: "/studio" }, "Try the Studio demo"), " without an account."),
+      "div",
+      { class: "auth-split" },
+      h(
+        "figure",
+        { class: "auth__art", "data-reeded": "left", style: "--reed-w: 58%" },
+        h("img", { src: "/img/hero-arm-1920.webp", srcset: "/img/hero-arm-960.webp 960w, /img/hero-arm-1920.webp 1920w", sizes: "50vw", alt: "" }),
+        h("figcaption", {}, h("span", { class: "eyebrow" }, "Kata"), h("strong", {}, "Say the word. Watch it move.")),
+      ),
+      h(
+        "section",
+        { class: "auth" },
+        h("p", { class: "eyebrow" }, "Welcome back"),
+        h("h1", {}, "Sign in"),
+        h("p", { class: "auth__lede" }, "Plan, simulate, approve and run programs for your robot cells. No password: we email you a link."),
+        form,
+        h("p", { class: "auth__note" }, "Want to look around first? ", h("a", { href: "/studio" }, "Try the Studio demo"), " without an account."),
+      ),
     ),
   );
+  initReeded();
   email.focus();
 }
 
