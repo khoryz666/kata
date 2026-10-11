@@ -1,14 +1,14 @@
-# Seventh Axis Studio
+# Kata
 
-The product behind [Seventh Axis](https://seventh-axis.vercel.app): factory staff describe a robot task in English, Bahasa Malaysia or 中文, and the Studio plans it, checks every move in a digital twin, waits for a named person to approve it, and only then runs it on a Universal Robots arm.
+Kata is the first product of [Seventh Axis](https://seventh-axis.vercel.app). *Kata* is Malay for "word" and Japanese for a rehearsed movement: factory staff describe a robot task in English, Bahasa Malaysia or 中文, and the Studio plans it, checks every move in a digital twin, waits for a named person to approve it, and only then runs it on a Universal Robots arm.
 
-The marketing website lives in its own repository, [seventh-axis](https://github.com/zishaan1911/seventh-axis).
+The marketing website lives in its own repository, [seventhaxisrobots/seventh-axis](https://github.com/seventhaxisrobots/seventh-axis).
 
 ## What's here
 
 | Path | What it is |
 | --- | --- |
-| `studio.html`, `src/studio/` | The Studio: the 3D cell, kinematics and inverse kinematics for the UR10e, motion planning with reach, clearance and payload checks, physics, the offline planner, URScript export. Also served as the public demo at `/studio` |
+| `studio.html`, `src/studio/` | The Studio, Kata's planning and simulation workspace: the 3D cell, kinematics and inverse kinematics for the UR10e, motion planning with reach, clearance and payload checks, physics, the offline planner, URScript export. Also served as the public demo at `/studio` |
 | `app.html`, `src/app/` | The app: workspaces, robots, cells, programs, runs and team, on Supabase |
 | `api/plan.ts` | Turns an instruction and the cell state into a structured plan with Gemini |
 | `api/approve.ts`, `src/shared/approval.ts` | Signs an approval for exactly one run of one program on one robot |
@@ -39,7 +39,7 @@ npm run e2e:robot
 
 ## Deploy
 
-Import this repository in Vercel (Vite, `npm run build`, output `dist`) and add the variables from `.env.example`. `/` redirects to `/studio`. Bridges pair against `SEVENTH_AXIS_URL`, which defaults to https://seventh-axis-studio.vercel.app.
+Live at https://kata-seventh-axis.vercel.app (Vercel project `kata`). Import this repository in Vercel (Vite, `npm run build`, output `dist`) and add the variables from `.env.example`. `/` redirects to `/studio`. Bridges pair against `SEVENTH_AXIS_URL`, which defaults to https://kata-seventh-axis.vercel.app.
 
 ## Credits
 
