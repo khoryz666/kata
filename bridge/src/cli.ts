@@ -34,7 +34,7 @@ async function main(): Promise<void> {
 
   if (cmd === "pair") {
     if (!args[0]) throw new Error("pair needs the 8-character code from the app");
-    const config = await pair(args[0], args[1] ?? process.env.SEVENTH_AXIS_URL ?? "https://seventh-axis-studio.vercel.app");
+    const config = await pair(args[0], args[1] ?? process.env.SEVENTH_AXIS_URL ?? "https://kata-seventh-axis.vercel.app");
     console.log(`Paired with ${config.robot.name} (${config.robot.model}). Saved to ${CONFIG_PATH}.\nNext: npm run bridge -- serve`);
     return;
   }
