@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex" />
+    <title>Twin render</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #15171a; }
+      #host { position: fixed; inset: 0; }
+      .vision, .cell-labels { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div id="host"></div>
+    <script type="module" src="/src/render/main.ts"></script>
+  </body>
+</html>
