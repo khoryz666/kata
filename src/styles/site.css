@@ -72,7 +72,7 @@ html {
 }
 
 .btn--signal:hover {
-  background: #c9d1ff;
+  background: #ffb78a;
 }
 
 .btn--outline {
@@ -506,55 +506,65 @@ html {
   }
 }
 
-/* Consent banner */
+/* Consent banner: a slim bar along the bottom, out of the way of the page */
 .consent {
   position: fixed;
-  left: 24px;
-  bottom: 24px;
+  left: 50%;
+  bottom: 16px;
   z-index: 80;
-  width: min(420px, calc(100vw - 32px));
+  width: min(880px, calc(100vw - 32px));
+  translate: -50% 0;
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 26px;
-  border-radius: 16px;
-  background: var(--paper-2);
-  color: var(--ink);
-  box-shadow: 0 20px 60px rgba(10, 10, 10, 0.18);
+  align-items: center;
+  gap: 16px 24px;
+  padding: 12px 12px 12px 20px;
+  border: 1px solid var(--paper-line);
+  border-radius: var(--r-card);
+  background: var(--paper);
+  color: var(--text);
+  box-shadow: var(--shadow-lift);
+  animation: consent-in 0.5s ease both;
 }
 
-.consent h2 {
-  font-size: 24px;
+@keyframes consent-in {
+  from {
+    opacity: 0;
+    translate: -50% 12px;
+  }
 }
 
 .consent p {
-  font-size: 15px;
-  line-height: 1.55;
+  flex: 1;
+  font-size: 14px;
+  line-height: 1.5;
   color: var(--text-soft);
+}
+
+.consent strong {
+  color: var(--text);
 }
 
 .consent__actions {
   display: flex;
-  gap: 10px;
-}
-
-.consent__actions .btn {
-  flex: 1;
-  min-height: 46px;
-  padding: 0 16px;
-  font-size: 15px;
+  flex-shrink: 0;
+  gap: 8px;
 }
 
 .consent__link {
-  font-size: 14px;
-  color: var(--steel);
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-@media (max-width: 480px) {
+@media (max-width: 768px) {
   .consent {
-    left: 16px;
-    bottom: 16px;
-    padding: 20px;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 16px;
+  }
+
+  .consent__actions .btn {
+    flex: 1;
   }
 }
 
