@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Kata Studio · Seventh Axis</title>
     <meta name="description" content="Tell a robot arm what to do in English, BM or 中文 and watch it plan, simulate and export the program." />
-    <meta name="theme-color" content="#0B0D12" />
+    <meta name="theme-color" content="#15171A" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="website" />
@@ -24,6 +24,7 @@
       <span class="bar-title">Studio</span>
       <span class="bar-cell">Cell 1 · Palletising and CNC</span>
       <div class="bar-actions">
+        <a class="bar-back" href="https://seventh-axis.vercel.app"><span aria-hidden="true">←</span> Website</a>
         <div class="lang" role="group" aria-label="Language">
           <button type="button" data-lang="en" aria-pressed="true">EN</button>
           <button type="button" data-lang="ms" aria-pressed="false">BM</button>
@@ -86,6 +87,7 @@
             <button type="button" class="primary" id="run">Run again</button>
             <button type="button" class="secondary" id="approve" disabled>Approve &amp; export</button>
           </div>
+          <p class="actions__hint" id="approve-hint" hidden></p>
         </div>
 
         <div class="examples" id="examples"></div>
