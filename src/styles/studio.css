@@ -230,7 +230,7 @@ body.studio {
 }
 
 .chip-offline {
-  background: rgba(165, 180, 255, 0.14);
+  background: rgba(242, 106, 27, 0.14);
   color: var(--signal);
 }
 
@@ -465,7 +465,7 @@ body.studio {
 }
 
 .steps li.active {
-  background: rgba(165, 180, 255, 0.12);
+  background: rgba(242, 106, 27, 0.12);
 }
 
 .steps li.active .op {
@@ -596,7 +596,7 @@ button:disabled {
 }
 
 @keyframes pulse {
-  50% { box-shadow: 0 0 0 6px rgba(165, 180, 255, 0.18); }
+  50% { box-shadow: 0 0 0 6px rgba(242, 106, 27, 0.18); }
 }
 
 .send {
@@ -820,7 +820,7 @@ button:disabled {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #A5B4FF;
+  background: #F26A1B;
   animation: rec 1.2s steps(2) infinite;
 }
 
@@ -905,7 +905,7 @@ body.studio {
   height: 64px;
   gap: 16px;
   padding: 0 20px;
-  background: rgba(11, 13, 18, 0.92);
+  background: rgba(21, 23, 26, 0.92);
   border-bottom-color: var(--line);
 }
 
@@ -968,15 +968,27 @@ body.studio {
 .pill {
   height: 36px;
   padding: 0 16px;
+  border: 1px solid var(--line-2);
   border-radius: 999px;
-  background: var(--paper);
-  color: var(--ink);
+  background: transparent;
+  color: #dfe2e6;
   font-size: 13px;
   font-weight: 600;
 }
 
 .pill:hover {
-  background: #e9ecf3;
+  border-color: #6b7078;
+}
+
+.bar-back {
+  font-size: 13px;
+  color: #c3c7cd;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.bar-back:hover {
+  color: var(--paper);
 }
 
 .viewport {
@@ -990,7 +1002,7 @@ body.studio {
 .tool,
 .cell-label,
 .cell-tag--info {
-  background: rgba(14, 17, 24, 0.72);
+  background: rgba(30, 33, 37, 0.72);
   -webkit-backdrop-filter: blur(14px) saturate(1.3);
   backdrop-filter: blur(14px) saturate(1.3);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1017,6 +1029,7 @@ body.studio {
 
 .stats::before {
   content: "Checks";
+  grid-column: 1 / -1;
   display: block;
   margin-bottom: 4px;
   font-size: 11px;
@@ -1047,7 +1060,7 @@ body.studio {
 .play {
   width: 34px;
   height: 34px;
-  background: var(--paper);
+  background: var(--signal);
   color: var(--ink);
 }
 
@@ -1072,9 +1085,9 @@ body.studio {
 }
 
 .tool[aria-pressed="true"] {
-  border-color: rgba(165, 180, 255, 0.6);
+  border-color: rgba(242, 106, 27, 0.6);
   color: var(--paper);
-  background: rgba(165, 180, 255, 0.16);
+  background: rgba(242, 106, 27, 0.16);
 }
 
 .cell-label {
@@ -1090,7 +1103,7 @@ body.studio {
 
 /* Conversation panel */
 .panel {
-  background: #0e1117;
+  background: #191b1e;
   border-left-color: var(--line);
 }
 
@@ -1147,13 +1160,13 @@ body.studio {
 
 .primary {
   border-radius: 999px;
-  background: var(--paper);
+  background: var(--signal);
   color: var(--ink);
   font-weight: 600;
 }
 
 .primary:hover:not(:disabled) {
-  background: #e9ecf3;
+  background: var(--signal-hover);
 }
 
 .secondary {
@@ -1170,7 +1183,7 @@ body.studio {
 }
 
 .examples button:hover {
-  border-color: rgba(165, 180, 255, 0.6);
+  border-color: rgba(242, 106, 27, 0.6);
 }
 
 .composer {
@@ -1191,6 +1204,24 @@ body.studio {
 }
 
 .send {
-  background: var(--paper);
+  background: var(--signal);
   color: var(--ink);
+}
+
+/* Why Approve is greyed out while the run plays */
+.actions__hint {
+  margin: -4px 16px 12px;
+  font-size: 12px;
+  color: var(--steel-light);
+}
+
+/* Phones: the brand never clips; the back link and cell name give way first */
+@media (max-width: 480px) {
+  .bar-back {
+    display: none;
+  }
+
+  .bar .brand {
+    flex-shrink: 0;
+  }
 }
