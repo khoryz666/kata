@@ -26,6 +26,7 @@ const els = {
   json: $("json"),
   run: $<HTMLButtonElement>("run"),
   approve: $<HTMLButtonElement>("approve"),
+  approveHint: $<HTMLElement>("approve-hint"),
   copy: $<HTMLButtonElement>("copy"),
   examples: $("examples"),
   composer: $<HTMLFormElement>("composer"),
@@ -238,12 +239,16 @@ function startPlayer(): void {
     scene.stopFollow();
     // Playground stunts stay in simulation: they never become a program for a real arm.
     els.approve.disabled = Boolean(current?.plan.playground);
+    els.approveHint.hidden = true;
     addBot(current?.plan.playground ? UI[lang].playground : UI[lang].ready);
   };
   scene.startFollow();
   scene.showPath(program.path);
   setPlayable(true);
   els.approve.disabled = true;
+  // Approval waits for the whole run; say so instead of leaving a greyed-out button.
+  els.approveHint.textContent = UI[lang].watchToApprove;
+  els.approveHint.hidden = Boolean(current.plan.playground);
   player.play();
 }
 
