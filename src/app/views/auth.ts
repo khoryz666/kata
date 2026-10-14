@@ -34,7 +34,7 @@ export function signInView(root: HTMLElement): void {
       h(
         "figure",
         { class: "auth__art", "data-reeded": "left", style: "--reed-w: 58%" },
-        h("img", { src: "/img/hero-arm-1920.webp", srcset: "/img/hero-arm-960.webp 960w, /img/hero-arm-1920.webp 1920w", sizes: "50vw", alt: "" }),
+        h("img", { src: "/img/hero-1600.webp", srcset: "/img/hero-800.webp 800w, /img/hero-1600.webp 1600w", sizes: "50vw", alt: "" }),
         h("figcaption", {}, h("span", { class: "eyebrow" }, "Kata"), h("strong", {}, "Say the word. Watch it move.")),
       ),
       h(

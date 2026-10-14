@@ -36,7 +36,7 @@ const BOX_COLORS: Record<Color, number> = {
 
 const RAW = new THREE.MeshStandardMaterial({ color: 0x8e959e, roughness: 0.62, metalness: 0.55 });
 const MACHINED = new THREE.MeshStandardMaterial({ color: 0xdfe3e8, roughness: 0.18, metalness: 0.95 });
-const ANODISED = new THREE.MeshStandardMaterial({ color: 0xa5b4ff, roughness: 0.3, metalness: 0.6 });
+const ANODISED = new THREE.MeshStandardMaterial({ color: 0xf26a1b, roughness: 0.3, metalness: 0.6 });
 
 function tag(text: string, tone: "warn" | "bad" | "info"): CSS2DObject {
   const el = document.createElement("div");
@@ -51,6 +51,13 @@ export class CellScene {
   private readonly labels = new CSS2DRenderer();
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(38, 1, 0.05, 50);
+  private key?: THREE.DirectionalLight;
+  private rim?: THREE.DirectionalLight;
+  private floorMesh?: THREE.Mesh;
+  private grid?: THREE.GridHelper;
+  private ring?: THREE.Line;
+  /** Resolves when the robot, boxes and lighting have loaded. */
+  readonly assets: Promise<void>;
   private readonly controls: OrbitControls;
   // Everything cell-related lives in the robot base frame, on top of the pedestal.
   private readonly world = new THREE.Group();
@@ -135,8 +142,8 @@ export class CellScene {
     this.labels.domElement.className = "cell-labels";
     host.append(this.labels.domElement);
 
-    this.scene.background = new THREE.Color(0x0b0d12);
-    this.scene.fog = new THREE.Fog(0x0b0d12, 7, 16);
+    this.scene.background = new THREE.Color(0x15171a);
+    this.scene.fog = new THREE.Fog(0x15171a, 7, 16);
     this.world.position.y = PEDESTAL_HEIGHT;
     this.scene.add(this.world);
 
@@ -162,7 +169,7 @@ export class CellScene {
     this.buildCell(DEFAULT_CELL);
     this.addPerson();
     this.world.add(this.robot.root);
-    void this.loadAssets();
+    this.assets = this.loadAssets();
 
     this.visionCamera.position.set(0, PEDESTAL_HEIGHT + 1.35, -0.62);
     this.visionCamera.lookAt(0, PEDESTAL_HEIGHT + 0.15, -0.72);
@@ -180,23 +187,27 @@ export class CellScene {
     Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 1, far: 15 });
     key.shadow.bias = -0.0004;
     this.scene.add(key);
-    const rim = new THREE.DirectionalLight(0xa5b4ff, 0.45);
+    const rim = new THREE.DirectionalLight(0xfff1e6, 0.5);
     rim.position.set(-4, 2, -3);
     this.scene.add(rim);
+    this.key = key;
+    this.rim = rim;
   }
 
   private addFloor(): void {
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(40, 40),
-      new THREE.MeshStandardMaterial({ color: 0x11141b, roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.95 }),
     );
+    this.floorMesh = floor;
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    const grid = new THREE.GridHelper(10, 40, 0x2a313c, 0x1f262f);
+    const grid = new THREE.GridHelper(10, 40, 0x2e3238, 0x23262b);
     grid.position.y = 0.002;
     this.scene.add(grid);
+    this.grid = grid;
 
     // Reach envelope on the floor, in the digital-twin colour.
     const ring = new THREE.Line(
@@ -210,6 +221,7 @@ export class CellScene {
     );
     ring.computeLineDistances();
     this.scene.add(ring);
+    this.ring = ring;
   }
 
   private add(mesh: THREE.Mesh, x: number, y: number, z: number): THREE.Mesh {
@@ -239,7 +251,7 @@ export class CellScene {
     this.beacon = null;
     this.cutLight = null;
     // Base pedestal, in every cell.
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.6, metalness: 0.3 });
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
     this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, PEDESTAL_HEIGHT, 48), graphite), 0, -PEDESTAL_HEIGHT / 2, 0);
     if (def.demo) {
       this.addFixtures();
@@ -251,11 +263,11 @@ export class CellScene {
 
   /** Plain, readable versions of each station kind for custom cells. */
   private addStation(st: StationDef): void {
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.6, metalness: 0.3 });
-    const rail = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.4, metalness: 0.6 });
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
+    const rail = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.4, metalness: 0.6 });
     const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
     const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
-    const binMat = new THREE.MeshStandardMaterial({ color: 0x4a5462, roughness: 0.5, metalness: 0.4 });
+    const binMat = new THREE.MeshStandardMaterial({ color: 0x53575d, roughness: 0.5, metalness: 0.4 });
     const slab = (w: number, h: number, d: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
     const [cx, cz] = st.center;
     const [w, d] = st.size;
@@ -290,7 +302,7 @@ export class CellScene {
     }
 
     // Slot markers, so people can see where things will go.
-    const marker = new THREE.MeshBasicMaterial({ color: 0xa5b4ff, transparent: true, opacity: 0.35 });
+    const marker = new THREE.MeshBasicMaterial({ color: 0xf26a1b, transparent: true, opacity: 0.35 });
     for (const [x, z] of stationSlots(st)) {
       const ring = new THREE.Mesh(new THREE.RingGeometry(0.035, 0.045, 32), marker);
       ring.rotation.x = -Math.PI / 2;
@@ -310,12 +322,12 @@ export class CellScene {
   }
 
   private addFixtures(): void {
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x1c222b, roughness: 0.6, metalness: 0.3 });
-    const rail = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.4, metalness: 0.6 });
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
+    const rail = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.4, metalness: 0.6 });
     const belt = new THREE.MeshStandardMaterial({ map: this.beltTexture, roughness: 0.85 });
     const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
     const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
-    const binMat = new THREE.MeshStandardMaterial({ color: 0x4a5462, roughness: 0.5, metalness: 0.4 });
+    const binMat = new THREE.MeshStandardMaterial({ color: 0x53575d, roughness: 0.5, metalness: 0.4 });
     const add = this.add.bind(this);
     const slab = (w: number, h: number, d: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
 
@@ -338,16 +350,16 @@ export class CellScene {
     for (const side of [-1, 1]) add(slab(hood, hoodH, 0.03, graphite), x1 - hood / 2, conveyorTop + hoodH / 2, cz + side * 0.245);
     add(slab(hood, 0.03, 0.52, graphite), x1 - hood / 2, conveyorTop + hoodH + 0.015, cz);
     add(slab(0.03, hoodH, 0.52, graphite), x1 + 0.015, conveyorTop + hoodH / 2, cz);
-    const curtain = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.4, metalness: 0.1, transparent: true, opacity: 0.85 });
+    const curtain = new THREE.MeshStandardMaterial({ color: 0x30343a, roughness: 0.4, metalness: 0.1, transparent: true, opacity: 0.85 });
     for (let i = 0; i < 6; i++) add(slab(0.008, hoodH - 0.02, 0.075, curtain), x1 - hood, conveyorTop + hoodH / 2, cz - 0.19 + i * 0.076);
-    const signal = new THREE.MeshStandardMaterial({ color: 0xa5b4ff, roughness: 0.5 });
+    const signal = new THREE.MeshStandardMaterial({ color: 0xf26a1b, roughness: 0.5 });
     add(slab(0.012, 0.04, 0.52, signal), x1 - hood - 0.006, conveyorTop + hoodH, cz);
     for (const side of [-1, 1]) add(slab(0.03, 0.62, 0.03, rail), 1.02 * side, conveyorTop + 0.31, -0.93);
     add(slab(2.07, 0.04, 0.04, rail), 0, conveyorTop + 0.62, -0.93);
     const camera = add(slab(0.12, 0.07, 0.09, graphite), 0, conveyorTop + 0.57, -0.93);
     const lens = new THREE.Mesh(
       new THREE.CylinderGeometry(0.022, 0.022, 0.02, 24),
-      new THREE.MeshStandardMaterial({ color: 0xa5b4ff, emissive: 0xa5b4ff, emissiveIntensity: 0.6 }),
+      new THREE.MeshStandardMaterial({ color: 0xf26a1b, emissive: 0xf26a1b, emissiveIntensity: 0.6 }),
     );
     lens.position.set(0, -0.04, 0.02);
     camera.add(lens);
@@ -407,7 +419,7 @@ export class CellScene {
 
   private addMachine(at: { cx: number; cz: number; w: number; d: number; bed: number; wallTop: number }): void {
     const body = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.5, metalness: 0.4 });
-    const trim = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.35, metalness: 0.6 });
+    const trim = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.35, metalness: 0.6 });
     const glass = new THREE.MeshStandardMaterial({
       color: 0x9fb4c8,
       roughness: 0.1,
@@ -470,7 +482,7 @@ export class CellScene {
       this.spindle.rotation.y = time * 40 * spindle;
     }
     if (this.beacon) {
-      const colour = spindle ? 0xa5b4ff : 0xffffff;
+      const colour = spindle ? 0xf26a1b : 0xffffff;
       this.beacon.color.setHex(colour);
       this.beacon.emissive.setHex(colour);
     }
@@ -554,7 +566,7 @@ export class CellScene {
         new THREE.BoxGeometry(k.w, k.h, k.d),
         new THREE.MeshStandardMaterial({ color: 0x5b6472, roughness: 0.55, metalness: 0.5 }),
       );
-      const slats = new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.4, metalness: 0.7 });
+      const slats = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.4, metalness: 0.7 });
       for (const y of [-0.05, 0.05]) {
         const s = new THREE.Mesh(new THREE.BoxGeometry(k.w + 0.006, 0.02, k.d + 0.006), slats);
         s.position.y = y;
@@ -888,6 +900,43 @@ export class CellScene {
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
     if (this.vision) this.renderVision();
+  }
+
+  /**
+   * Photo mode for marketing stills rendered from the twin: no grid, reach ring,
+   * labels or orbit, a set camera, and a graphite or warm-grey studio.
+   */
+  photo(o: { theme: "dark" | "light"; camera: [number, number, number]; target: [number, number, number]; fov?: number }): void {
+    const light = o.theme === "light";
+    const bg = new THREE.Color(light ? 0xf2f1ee : 0x15171a);
+    this.scene.background = bg;
+    this.scene.fog = new THREE.Fog(bg.getHex(), 6, 14);
+    (this.floorMesh!.material as THREE.MeshStandardMaterial).color.set(light ? 0xe6e4df : 0x1a1c20);
+    this.grid!.visible = false;
+    this.ring!.visible = false;
+    const ringMat = this.ring!.material as THREE.LineDashedMaterial;
+    ringMat.color.set(light ? 0x15171a : 0xffffff);
+    ringMat.opacity = light ? 0.55 : 0.5;
+    this.labels.domElement.style.display = "none";
+    this.key!.intensity = light ? 2.1 : 2.6;
+    this.rim!.intensity = light ? 0.35 : 0.9;
+    this.renderer.toneMappingExposure = light ? 1.0 : 1.1;
+    this.controls.autoRotate = false;
+    this.following = false;
+    this.camera.fov = o.fov ?? 34;
+    this.camera.position.set(...o.camera);
+    this.controls.target.set(...o.target);
+    this.controls.update();
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Photo mode: stand the person at a floor position (x, z) and show the reach envelope. */
+  stage(o: { person?: [number, number]; ring?: boolean }): void {
+    if (o.person) {
+      this.setPerson(true);
+      this.person.position.set(o.person[0], 0, o.person[1]);
+    }
+    if (o.ring) this.ring!.visible = true;
   }
 
   private resize(): void {

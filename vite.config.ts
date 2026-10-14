@@ -1,4 +1,5 @@
 import { defineConfig, loadEnv, type Plugin } from "vite";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IncomingMessage } from "node:http";
 
@@ -7,6 +8,27 @@ const PAGES = ["studio", "app"];
 
 // Serves the Vercel functions in /api during `npm run dev`, so the whole
 // product runs locally without the Vercel CLI.
+// Dev only: render.html posts finished twin stills here; they land in tools/renders/.
+function renderSaver(): Plugin {
+  return {
+    name: "render-saver",
+    configureServer(server) {
+      server.middlewares.use("/__render", async (req, res) => {
+        const name = new URL(req.url ?? "/", "http://localhost").searchParams.get("name") ?? "";
+        if (req.method !== "POST" || !/^[a-z0-9-]+$/.test(name)) {
+          res.statusCode = 400;
+          res.end();
+          return;
+        }
+        const dir = resolve(process.cwd(), "tools/renders");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(resolve(dir, `${name}.png`), await readBody(req));
+        res.end("saved");
+      });
+    },
+  };
+}
+
 function localApi(): Plugin {
   return {
     name: "local-api",
@@ -64,7 +86,7 @@ export default defineConfig(({ mode }) => {
   Object.assign(process.env, loadEnv(mode, process.cwd(), ""));
 
   return {
-    plugins: [localApi()],
+    plugins: [localApi(), renderSaver()],
     server: { port: 4318 },
     preview: { port: 4318 },
     build: {
