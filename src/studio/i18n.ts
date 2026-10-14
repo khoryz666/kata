@@ -57,6 +57,7 @@ export const UI: Record<Lang, Record<string, string>> = {
     greeting:
       "This is a live cell: a conveyor of boxes (one fragile, one flagged as damaged by the camera), two pallets with a 14 kg crate on B, a reject bin, and a CNC machine with a table of raw billets. Tell the arm what to do in English, BM or 中文, ask it about the cell, or tap an example.",
     ready: "Simulation finished. Review it, then approve to export the program.",
+    watchToApprove: "Watch the full run to approve it.",
     exported: "Program exported. Load it on the teach pendant and dry-run it at reduced speed first.",
     blocked: "I didn't run this plan.",
     reset: "Cell reset. Boxes are back on the conveyor and the billets are raw again.",
@@ -77,6 +78,7 @@ export const UI: Record<Lang, Record<string, string>> = {
     greeting:
       "Ini sel secara langsung: konveyor kotak (satu mudah pecah, satu ditanda rosak oleh kamera), dua palet dengan peti 14 kg di B, tong reject, dan mesin CNC dengan meja bilet mentah. Beri arahan dalam BM, English atau 中文, tanya tentang sel, atau pilih contoh.",
     ready: "Simulasi selesai. Semak, kemudian luluskan untuk eksport program.",
+    watchToApprove: "Tonton larian penuh sebelum meluluskan.",
     exported: "Program dieksport. Muatkan ke teach pendant dan uji pada kelajuan rendah dahulu.",
     blocked: "Pelan ini tidak dijalankan.",
     reset: "Sel ditetapkan semula. Kotak kembali ke konveyor dan bilet kembali mentah.",
@@ -97,6 +99,7 @@ export const UI: Record<Lang, Record<string, string>> = {
     greeting:
       "这是一个实时工作单元：一条传送带上有箱子（一个易碎，一个被摄像头标记为损坏），两个托盘（B号上有一个14公斤的板条箱），一个废料箱，还有一台数控机床和一张放着毛坯的零件台。用中文、英文或马来文下指令、提问，或点一个示例。",
     ready: "仿真完成。确认无误后批准并导出程序。",
+    watchToApprove: "看完整个仿真后才能批准。",
     exported: "程序已导出。请先在示教器上以低速试运行。",
     blocked: "这个计划没有执行。",
     reset: "工作单元已重置，箱子回到传送带上，坯料恢复为毛坯。",
