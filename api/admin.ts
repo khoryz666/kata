@@ -1,10 +1,36 @@
-// POST /api/admin: the access list behind Kata and Heimdall (allowed_emails), for
-// admins only. Actions: "list" everyone on the list and everyone with an account,
-// "save" an email's products (optionally emailing a sign-in invitation), "remove"
-// an email. Admins can't change their own entry, so nobody locks themselves out.
+// POST /api/admin: for admins only. The access list behind Kata and Heimdall
+// (allowed_emails): "list" everyone on the list and everyone with an account, "save"
+// an email's products (optionally emailing a sign-in invitation), "remove" an email.
+// Admins can't change their own entry, so nobody locks themselves out.
+// API keys (Supabase Vault): "keys" lists them (never their values), "set_key"
+// checks a key with its provider and stores it, "clear_key" removes it.
 
 import { json, readJson } from "./_lib/http.js";
+import { forgetSecrets } from "./_lib/secrets.js";
 import { admin, caller, supabaseConfigured } from "./_lib/supabase.js";
+
+/** The keys an admin can set, what uses them, and how to check one is valid. */
+const KEYS: { name: string; product: string; use: string; check?: (key: string) => Promise<Response> }[] = [
+  {
+    name: "GROQ_API_KEY",
+    product: "Heimdall",
+    use: "Analyst query parsing",
+    check: (key) => fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${key}` } }),
+  },
+  {
+    name: "GFW_API_TOKEN",
+    product: "Heimdall",
+    use: "SAR detections, AIS gaps and encounters (Global Fishing Watch)",
+    check: (key) => fetch("https://gateway.api.globalfishingwatch.org/v3/datasets/public-eez-areas/context-layers", { headers: { Authorization: `Bearer ${key}` } }),
+  },
+  { name: "AISSTREAM_API_KEY", product: "Heimdall", use: "Live AIS feed (aisstream.io)" },
+  {
+    name: "GEMINI_API_KEY",
+    product: "Kata",
+    use: "Task planner",
+    check: (key) => fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", { headers: { "x-goog-api-key": key } }),
+  },
+];
 
 const PRODUCTS = ["kata", "heimdall"] as const;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -30,7 +56,7 @@ export async function POST(req: Request): Promise<Response> {
   const { data: self } = await db.from("allowed_emails").select("admin").eq("email", me).maybeSingle();
   if (!self?.admin) return json({ error: "forbidden" }, 403);
 
-  let body: { action?: unknown; email?: unknown; products?: unknown; note?: unknown; invite?: unknown };
+  let body: { action?: unknown; email?: unknown; products?: unknown; note?: unknown; invite?: unknown; name?: unknown; value?: unknown };
   try {
     body = (await readJson(req, 2_000)) as typeof body;
   } catch {
@@ -38,6 +64,35 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (body.action === "list") return json({ me, entries: await list() });
+
+  if (body.action === "keys") {
+    const { data } = await db.from("app_secret_meta").select("name, last4, updated_by, updated_at");
+    const meta = new Map((data ?? []).map((m) => [m.name, m]));
+    return json({ keys: KEYS.map(({ name, product, use, check }) => ({ name, product, use, checked: Boolean(check), stored: meta.get(name) ?? null })) });
+  }
+
+  if (body.action === "set_key" || body.action === "clear_key") {
+    const key = KEYS.find((k) => k.name === body.name);
+    if (!key) return json({ error: "invalid_input", detail: "Unknown key." }, 400);
+    if (body.action === "clear_key") {
+      const { error } = await db.rpc("clear_app_secret", { secret_name: key.name });
+      if (error) return json({ error: "save_failed", detail: error.message }, 500);
+      forgetSecrets();
+      return json({ ok: true });
+    }
+    const value = typeof body.value === "string" ? body.value.trim() : "";
+    if (value.length < 8 || value.length > 500 || /\s/.test(value)) return json({ error: "invalid_input", detail: "That doesn't look like an API key." }, 400);
+    if (key.check) {
+      const res = await key.check(value).catch(() => null);
+      if (res && (res.status === 401 || res.status === 403 || res.status === 400)) {
+        return json({ error: "invalid_key", detail: `${key.product} couldn't use that key: the provider rejected it (${res.status}).` }, 400);
+      }
+    }
+    const { error } = await db.rpc("set_app_secret", { secret_name: key.name, secret_value: value, changed_by: me });
+    if (error) return json({ error: "save_failed", detail: error.message }, 500);
+    forgetSecrets();
+    return json({ ok: true });
+  }
 
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   if (!EMAIL.test(email) || email.length > 200) return json({ error: "invalid_input", detail: "That isn't an email address." }, 400);
