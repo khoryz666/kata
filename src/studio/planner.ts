@@ -1,4 +1,5 @@
 import { validatePlan, type Plan, type PlanRequest } from "../shared/plan.ts";
+import { db } from "../app/supabase.ts";
 import { planOffline } from "./offline-planner.ts";
 
 export type PlannerMode = "ai" | "offline";
@@ -19,9 +20,10 @@ export async function plan(request: PlanRequest, mode: PlannerMode): Promise<Pla
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25_000);
     try {
+      const token = (await db.auth.getSession()).data.session?.access_token;
       const res = await fetch("/api/plan", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify(request),
         signal: controller.signal,
       });
