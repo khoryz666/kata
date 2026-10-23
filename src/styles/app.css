@@ -1028,3 +1028,51 @@ code {
   z-index: 1;
   background: rgba(255, 255, 255, 0.28);
 }
+
+/* Access admin (/admin) */
+.access__add {
+  margin-bottom: 32px;
+}
+
+.access__title {
+  margin: 24px 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.access {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+
+.access li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.access__who {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+}
+
+.access__checks {
+  display: flex;
+  gap: 16px;
+}
+
+.access__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

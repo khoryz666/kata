@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { IncomingMessage } from "node:http";
 
 // The product's two pages: the Studio (planner, digital twin and public demo) and the app.
-const PAGES = ["studio", "app"];
+const PAGES = ["studio", "app", "admin"];
 
 // Serves the Vercel functions in /api during `npm run dev`, so the whole
 // product runs locally without the Vercel CLI.
