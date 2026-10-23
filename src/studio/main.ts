@@ -1,3 +1,4 @@
+import "./gate.ts";
 import "../styles/base.css";
 import "../styles/site.css";
 import "../styles/studio.css";

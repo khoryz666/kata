@@ -1,4 +1,5 @@
 import { busy, field, h, toast } from "../dom.ts";
+import { signInError } from "../access.ts";
 import { db } from "../supabase.ts";
 import { initReeded } from "../../site/reeded.ts";
 
@@ -17,7 +18,7 @@ export function signInView(root: HTMLElement): void {
             email: email.value.trim(),
             options: { emailRedirectTo: `${location.origin}/app` },
           });
-          if (error) throw new Error(error.message);
+          if (error) throw new Error(signInError(error.message));
           sent.textContent = `Check ${email.value.trim()} for the link. Open it in this browser.`;
           sent.hidden = false;
         });
@@ -44,7 +45,7 @@ export function signInView(root: HTMLElement): void {
         h("h1", {}, "Sign in"),
         h("p", { class: "auth__lede" }, "Plan, simulate, approve and run programs for your robot cells. No password: we email you a link."),
         form,
-        h("p", { class: "auth__note" }, "Want to look around first? ", h("a", { href: "/studio" }, "Try the Studio demo"), " without an account."),
+        h("p", { class: "auth__note" }, "Kata is invite-only for now. ", h("a", { href: "https://seventh-axis.vercel.app/book" }, "Ask for access"), "."),
       ),
     ),
   );
@@ -82,4 +83,23 @@ export function createOrgView(root: HTMLElement, done: () => void): void {
     ),
   );
   name.focus();
+}
+
+/** Signed in, but the email isn't on the access list. */
+export function noAccessView(root: HTMLElement, email: string, signOut: () => void): void {
+  root.replaceChildren(
+    h(
+      "section",
+      { class: "auth" },
+      h("p", { class: "eyebrow" }, "Kata"),
+      h("h1", {}, "No access yet"),
+      h("p", { class: "auth__lede" }, `${email} isn't on the Kata access list. Kata is invite-only for now; ask Seventh Axis to add you.`),
+      h(
+        "div",
+        { class: "auth__form" },
+        h("a", { class: "btn btn--signal btn--block", href: "https://seventh-axis.vercel.app/book" }, "Ask for access"),
+        h("button", { type: "button", class: "btn btn--outline btn--block", onclick: signOut }, "Sign out"),
+      ),
+    ),
+  );
 }

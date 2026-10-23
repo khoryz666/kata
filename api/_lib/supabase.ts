@@ -20,12 +20,17 @@ export function admin(): SupabaseClient {
   return adminClient;
 }
 
-/** The signed-in user behind the request's bearer token, or null. */
+/**
+ * The signed-in user behind the request's bearer token, or null. Users whose email
+ * isn't on the Kata access list (allowed_emails) count as signed out.
+ */
 export async function caller(req: Request): Promise<User | null> {
   const token = req.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   if (!token) return null;
   const { data, error } = await admin().auth.getUser(token);
-  return error ? null : data.user;
+  if (error || !data.user.email) return null;
+  const { data: row } = await admin().from("allowed_emails").select("products").eq("email", data.user.email.toLowerCase()).maybeSingle();
+  return (row?.products as string[] | undefined)?.includes("kata") ? data.user : null;
 }
 
 /** The caller's role in a workspace, or null if they aren't a member. */

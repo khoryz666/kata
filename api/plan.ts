@@ -2,6 +2,7 @@ import { PLAN_JSON_SCHEMA, validatePlan, type PlanRequest, type SceneDescription
 import { generateJson, geminiConfigured } from "./_lib/gemini.js";
 import { clientIp, json, readJson } from "./_lib/http.js";
 import { allow } from "./_lib/ratelimit.js";
+import { caller, supabaseConfigured } from "./_lib/supabase.js";
 
 const SYSTEM = `You are the task planner inside Seventh Axis, a tool that lets factory staff in Malaysia program a robot arm in plain language.
 
@@ -50,6 +51,8 @@ export function GET(): Response {
 
 export async function POST(req: Request): Promise<Response> {
   if (!geminiConfigured()) return json({ error: "planner_unconfigured" }, 503);
+  // Only people on the access list may use the planner (and spend Gemini quota).
+  if (!supabaseConfigured() || !(await caller(req))) return json({ error: "unauthorized" }, 401);
   if (!(await allow("plan", clientIp(req), 30, 600))) return json({ error: "rate_limited" }, 429);
 
   let body: PlanRequest;

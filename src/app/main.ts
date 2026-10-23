@@ -5,7 +5,8 @@ import { h, toast } from "./dom.ts";
 import { watch } from "./live.ts";
 import { app, chooseOrg, loadOrgs } from "./state.ts";
 import { db } from "./supabase.ts";
-import { createOrgView, signInView } from "./views/auth.ts";
+import { hasAccess, takeNext } from "./access.ts";
+import { createOrgView, noAccessView, signInView } from "./views/auth.ts";
 import { cellsView } from "./views/cells.ts";
 import { leaveProgram, programView } from "./views/program.ts";
 import { robotsView } from "./views/robots.ts";
@@ -17,13 +18,14 @@ const tabs = document.querySelector<HTMLElement>("[data-tabs]")!;
 const userBox = document.querySelector<HTMLElement>("[data-user]")!;
 const orgSelect = document.querySelector<HTMLSelectElement>("[data-org]")!;
 
-document.querySelector("[data-signout]")!.addEventListener("click", async () => {
+async function signOut(): Promise<void> {
   await watch(null);
   await db.auth.signOut();
   localStorage.removeItem("sa_org");
   location.hash = "";
   void boot();
-});
+}
+document.querySelector("[data-signout]")!.addEventListener("click", () => void signOut());
 
 orgSelect.addEventListener("change", () => {
   chooseOrg(orgSelect.value);
@@ -37,6 +39,13 @@ async function boot(): Promise<void> {
   app.user = data.session?.user ?? null;
   tabs.hidden = userBox.hidden = !app.user;
   if (!app.user) return signInView(view);
+  if (!(await hasAccess())) {
+    tabs.hidden = true;
+    return noAccessView(view, app.user.email ?? "This email", () => void signOut());
+  }
+  // Came from a locked page such as the Studio: go back there.
+  const next = takeNext();
+  if (next) return location.replace(next);
 
   document.querySelector("[data-email]")!.textContent = app.user.email ?? "";
   try {
