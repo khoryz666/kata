@@ -5,8 +5,18 @@ import { rememberNext } from "../app/access.ts";
 import { ago, busy, field, h, toast } from "../app/dom.ts";
 import { ApiError, api, db } from "../app/supabase.ts";
 
-// The access list behind Kata and Heimdall. Only admins (allowed_emails.admin) get
+// Access and API keys for Kata and Heimdall. Only admins (allowed_emails.admin) get
 // past api/admin.ts; everyone else is sent to sign in or told they can't manage it.
+// Keys are write-only here: the page shows when a key was set and its last four
+// characters, never the key itself.
+
+interface Key {
+  name: string;
+  product: string;
+  use: string;
+  checked: boolean;
+  stored: { last4: string; updated_by: string; updated_at: string } | null;
+}
 
 interface Entry {
   email: string;
@@ -39,8 +49,10 @@ async function boot(): Promise<void> {
 async function render(): Promise<void> {
   let me: string;
   let entries: Entry[];
+  let keys: Key[];
   try {
     ({ me, entries } = await api<{ me: string; entries: Entry[] }>("admin", { action: "list" }));
+    ({ keys } = await api<{ keys: Key[] }>("admin", { action: "keys" }));
   } catch (e) {
     const denied = e instanceof ApiError && (e.status === 403 || e.status === 401);
     view.replaceChildren(
@@ -72,7 +84,45 @@ async function render(): Promise<void> {
       h("ul", { class: "access" }, ...listed.map((e) => row(e, me))),
       waiting.length ? h("h2", { class: "access__title" }, `Have an account, no access (${waiting.length})`) : null,
       waiting.length ? h("ul", { class: "access" }, ...waiting.map((e) => row(e, me))) : null,
+      h("h2", { class: "access__title access__title--keys" }, "API keys"),
+      h(
+        "p",
+        { class: "muted" },
+        "Keys set here are encrypted in Supabase Vault and used within five minutes, ahead of each deployment's environment variables. They can be replaced or cleared, never read back.",
+      ),
+      h("ul", { class: "access keys" }, ...keys.map(keyRow)),
     ),
+  );
+}
+
+function keyRow(k: Key): HTMLLIElement {
+  const input = h("input", { type: "password", autocomplete: "off", spellcheck: "false", maxlength: 500, placeholder: k.stored ? "Paste a new key to replace it" : "Paste the key" });
+  const save = h("button", { type: "button", class: "btn btn--small btn--outline" }, k.stored ? "Replace" : "Save");
+  save.addEventListener("click", () =>
+    busy(save, k.checked ? "Checking…" : "Saving…", async () => {
+      await api("admin", { action: "set_key", name: k.name, value: input.value });
+      input.value = "";
+      toast(`${k.name} saved`);
+      await render();
+    }),
+  );
+  const clear = k.stored ? h("button", { type: "button", class: "linklike danger" }, "Clear") : null;
+  clear?.addEventListener("click", async () => {
+    if (!confirm(`Clear ${k.name}? ${k.product} falls back to its deployment's environment variable.`)) return;
+    await busy(clear as HTMLButtonElement, "Clearing…", async () => {
+      await api("admin", { action: "clear_key", name: k.name });
+      toast(`${k.name} cleared`);
+      await render();
+    });
+  });
+  const status = k.stored
+    ? `Set here · ends ${k.stored.last4} · by ${k.stored.updated_by}, ${ago(k.stored.updated_at)}`
+    : "Not set here: uses the deployment's environment variable, if any";
+  return h(
+    "li",
+    {},
+    h("span", { class: "access__who" }, h("strong", {}, k.name), h("small", { class: "muted" }, `${k.product} · ${k.use}`), h("small", { class: k.stored ? "keys__set" : "muted" }, status)),
+    h("span", { class: "keys__edit" }, input, save, clear),
   );
 }
 

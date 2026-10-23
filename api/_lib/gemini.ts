@@ -1,12 +1,14 @@
 // Gemini generateContent over REST with structured JSON output.
 
+import { secret } from "./secrets.js";
+
 const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
 const DEFAULT_MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-flash-lite-latest"];
 // Unknown model, quota exhausted or overloaded: another model may still answer.
 const TRY_NEXT_MODEL = new Set([404, 429, 500, 503]);
 
-export function geminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY);
+export async function geminiConfigured(): Promise<boolean> {
+  return Boolean(await secret("GEMINI_API_KEY"));
 }
 
 interface GenerateOptions {
@@ -22,7 +24,7 @@ interface GeminiResponse {
 }
 
 export async function generateJson({ system, prompt, schema, timeoutMs }: GenerateOptions): Promise<unknown> {
-  const key = process.env.GEMINI_API_KEY;
+  const key = await secret("GEMINI_API_KEY");
   if (!key) throw new Error("GEMINI_API_KEY is not set");
 
   const models = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL, ...DEFAULT_MODELS] : DEFAULT_MODELS;
