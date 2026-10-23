@@ -45,12 +45,12 @@ Rules:
 
 Respond with JSON only.`;
 
-export function GET(): Response {
-  return json({ ai: geminiConfigured() });
+export async function GET(): Promise<Response> {
+  return json({ ai: await geminiConfigured() });
 }
 
 export async function POST(req: Request): Promise<Response> {
-  if (!geminiConfigured()) return json({ error: "planner_unconfigured" }, 503);
+  if (!(await geminiConfigured())) return json({ error: "planner_unconfigured" }, 503);
   // Only people on the access list may use the planner (and spend Gemini quota).
   if (!supabaseConfigured() || !(await caller(req))) return json({ error: "unauthorized" }, 401);
   if (!(await allow("plan", clientIp(req), 30, 600))) return json({ error: "rate_limited" }, 429);
