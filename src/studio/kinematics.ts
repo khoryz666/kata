@@ -1,11 +1,14 @@
-// Kinematics for the Studio's arm: a Universal Robots UR10e, built from the
-// joint origins in UR's own calibration file (default_kinematics.yaml), plus a
-// 160 mm two-finger gripper.
+// Kinematics for the Studio's arm, a Universal Robots e-Series (UR3e or UR10e,
+// see arms.ts), built from the joint origins in UR's own calibration files, plus
+// a 160 mm two-finger gripper. loadArm() switches arm; the bindings below always
+// describe the arm in use.
 //
 // The Studio is y-up with the robot base at the origin. URDF is z-up, so a
 // URDF point (x, y, z) sits at (x, z, -y) here. For pick and place the tool
 // always points straight down; a pose is the fingertip position plus the
 // gripper's yaw about +y.
+
+import { ARMS, type ArmModel, type ArmSpec } from "./arms.ts";
 
 export const ARM = {
   tool: 0.16, // flange (tool0) to fingertip, the TCP
@@ -15,8 +18,16 @@ export const ARM = {
 /** Centre height of a held object of height h: the fingers wrap its top ARM.grip. */
 export const heldCentreY = (tipY: number, h: number): number => tipY + ARM.grip - h / 2;
 
-/** UR10e rated reach from the base axis to the flange. */
-export const REACH = 1.3;
+let spec: ArmSpec = ARMS.UR10e;
+
+/** Rated reach of the arm in use, from the base axis to the flange. */
+export let REACH = spec.reach;
+/** What the arm in use may carry with the gripper on, kg. */
+export let PAYLOAD_KG = spec.payload;
+
+export function currentArm(): ArmSpec {
+  return spec;
+}
 
 export type Joints = [number, number, number, number, number, number];
 
@@ -27,15 +38,6 @@ export interface Pose {
   yaw: number;
 }
 
-/** Joint origins, parent to child, as xyz + roll/pitch/yaw (URDF convention). */
-export const UR10E_JOINTS: { xyz: [number, number, number]; rpy: [number, number, number] }[] = [
-  { xyz: [0, 0, 0.1807], rpy: [0, 0, 0] }, // shoulder_pan
-  { xyz: [0, 0, 0], rpy: [Math.PI / 2, 0, 0] }, // shoulder_lift
-  { xyz: [-0.6127, 0, 0], rpy: [0, 0, 0] }, // elbow
-  { xyz: [-0.57155, 0, 0.17415], rpy: [0, 0, 0] }, // wrist_1
-  { xyz: [0, -0.11985, 0], rpy: [Math.PI / 2, 0, 0] }, // wrist_2
-  { xyz: [0, 0.11655, 0], rpy: [Math.PI / 2, Math.PI, Math.PI] }, // wrist_3
-];
 /** base_link to base_link_inertia: UR's internal frames face backwards. */
 export const BASE_YAW = Math.PI;
 /** wrist_3 to tool0 (via the flange frame). */
@@ -79,7 +81,7 @@ function rotZ(q: number): M {
   return [c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 }
 
-const JOINT_ORIGINS = UR10E_JOINTS.map((j) => originMatrix(j.xyz, j.rpy));
+let JOINT_ORIGINS = spec.joints.map((j) => originMatrix(j.xyz, j.rpy));
 const BASE = originMatrix([0, 0, 0], [0, 0, BASE_YAW]);
 const TOOL0 = mul(originMatrix([0, 0, 0], TOOL0_RPY[0]), originMatrix([0, 0, 0], TOOL0_RPY[1]));
 const TCP = mul(TOOL0, originMatrix([0, 0, ARM.tool], [0, 0, 0]));
@@ -180,12 +182,29 @@ function refine(seed: Joints, target: Pose): { q: Joints; err: number } {
  * over the flange. It depends only on the target, so the same pose always
  * gives the same joints and paths stay on one branch.
  */
-const D1 = 0.1807;
-const A2 = 0.6127;
-const A3 = 0.57155;
-const D4 = 0.17415;
-const D5 = 0.11985;
-const D6 = 0.11655;
+// Link lengths of the arm in use, read back from its joint origins.
+let D1 = 0;
+let A2 = 0;
+let A3 = 0;
+let D4 = 0;
+let D5 = 0;
+let D6 = 0;
+
+/** Makes this arm the one every kinematic, planning and payload check uses. */
+export function loadArm(model: ArmModel): void {
+  spec = ARMS[model];
+  REACH = spec.reach;
+  PAYLOAD_KG = spec.payload;
+  JOINT_ORIGINS = spec.joints.map((j) => originMatrix(j.xyz, j.rpy));
+  const [pan, , elbow, wrist1, wrist2, wrist3] = spec.joints;
+  D1 = pan.xyz[2];
+  A2 = -elbow.xyz[0];
+  A3 = -wrist1.xyz[0];
+  D4 = wrist1.xyz[2];
+  D5 = -wrist2.xyz[1];
+  D6 = wrist3.xyz[1];
+}
+loadArm("UR10e");
 
 /**
  * Exact seed for a tool-down pose: the wrist sits D4 to the side of the arm
@@ -213,8 +232,8 @@ function seedsFor(p: Pose): Joints[] {
 
 export function solveIK(p: Pose): Joints | null {
   const r = Math.hypot(p.x, p.z);
-  if (r < 0.25) return null; // too close to the base axis to reach cleanly
-  
+  if (r < spec.minRadius) return null; // too close to the base axis to reach cleanly
+
   const fT = [Math.sin(p.yaw), 0, Math.cos(p.yaw)];
   for (const seed of seedsFor(p)) {
     const s = refine(seed, p);
