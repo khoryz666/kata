@@ -1,5 +1,7 @@
 import type { Color, ObjectKind, SceneDescription, SceneLocation } from "../shared/plan.ts";
-import { REACH } from "./kinematics.ts";
+import { isArmModel, type ArmModel } from "./arms.ts";
+import { REACH, currentArm, loadArm } from "./kinematics.ts";
+export { PAYLOAD_KG } from "./kinematics.ts";
 
 // Palletising and machine-tending cell 1. Units are metres in the robot base
 // frame (y up); the base sits on a pedestal, so floor-level things have negative y.
@@ -10,7 +12,6 @@ export const KINDS: Record<ObjectKind, { w: number; h: number; d: number; kg: nu
   billet: { w: 0.09, h: 0.14, d: 0.09, kg: 1.2 },
 };
 export const BOX = KINDS.box;
-export const PAYLOAD_KG = 10;
 export const PEDESTAL_HEIGHT = 0.6;
 export const FLOOR_Y = -PEDESTAL_HEIGHT;
 
@@ -73,6 +74,8 @@ export interface StationDef {
 export interface CellDefinition {
   v: 1;
   name: string;
+  /** The arm this cell is laid out for (UR10e when not given). */
+  arm?: ArmModel;
   /** One or two sentences the planner reads about the layout. */
   description: string;
   stations: StationDef[];
@@ -190,6 +193,7 @@ export function currentCell(): CellDefinition {
 /** Makes this cell the one every planner, simulator and scene function uses. */
 export function loadCell(def: CellDefinition): void {
   current = def;
+  loadArm(def.arm ?? "UR10e");
   LOCATIONS.length = 0;
   LOCATION_BY_ID.clear();
   for (const st of def.stations) {
@@ -211,7 +215,8 @@ export function loadCell(def: CellDefinition): void {
     LOCATION_BY_ID.set(loc.id, loc);
   }
   FIXTURES.length = 0;
-  FIXTURES.push(...def.stations.flatMap(stationFixtures), slab(0, 0, 0.36, 0.36, FLOOR_Y, 0) /* pedestal */);
+  const mount = currentArm().pedestal;
+  FIXTURES.push(...def.stations.flatMap(stationFixtures), slab(0, 0, mount, mount, FLOOR_Y, 0) /* pedestal */);
 }
 
 export interface Aabb {
@@ -323,7 +328,7 @@ export class CellState {
   describe(): SceneDescription {
     return {
       cell: current.description,
-      robot: { name: "6-axis collaborative arm", reach_mm: Math.round(REACH * 1000), payload_kg: PAYLOAD_KG },
+      robot: { name: `Universal Robots ${currentArm().model}, 6-axis collaborative arm`, reach_mm: Math.round(REACH * 1000), payload_kg: currentArm().payload },
       locations: LOCATIONS.map(({ id, kind, label, slots, max_layers, accepts }) => ({
         id,
         kind,
@@ -396,7 +401,8 @@ export function isGrabbable(pose: number[]): boolean {
   // Square to the gripper too (boxes are symmetric under a half turn).
   const [, , , , qy, , qw] = pose;
   const yaw = 2 * Math.atan2(qy, qw);
-  return up > 0.96 && Math.cos(2 * yaw) > 0.9 && Math.hypot(x, z) < 1.15 && Math.hypot(x, z) > 0.3;
+  const r = Math.hypot(x, z);
+  return up > 0.96 && Math.cos(2 * yaw) > 0.9 && r < REACH - 0.15 && r > currentArm().minRadius + 0.05;
 }
 
 /** Name the place a loose object ended up in, if it landed in one. */
@@ -422,6 +428,7 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
   const def = (raw ?? {}) as Partial<CellDefinition>;
   if (typeof def.name !== "string" || !def.name.trim() || def.name.length > 80) errors.push("Give the cell a name (up to 80 characters).");
   if (typeof def.description !== "string" || def.description.length > 400) errors.push("The description must be at most 400 characters.");
+  if (def.arm !== undefined && !isArmModel(def.arm)) errors.push("Choose the arm: UR3e or UR10e.");
   const stations = Array.isArray(def.stations) ? def.stations : [];
   if (!stations.length || stations.length > 12) errors.push("A cell needs 1 to 12 stations.");
   const slotsOf = new Map<string, { slots: number; layers: number; accepts: ObjectKind[] }>();
@@ -488,6 +495,7 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
     v: 1,
     name: def.name!.trim(),
     description: def.description!.trim(),
+    ...(def.arm ? { arm: def.arm } : {}),
     stations: stations.map((st) => ({
       id: st.id, kind: st.kind, label: st.label.trim(), center: st.center, size: st.size, surface: st.surface,
       ...(st.slots ? { slots: st.slots } : { grid: st.grid }),
