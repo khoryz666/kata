@@ -1,21 +1,12 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { ARM, BASE_YAW, TOOL0_RPY, UR10E_JOINTS, type Joints } from "./kinematics.ts";
+import type { ArmSpec } from "./arms.ts";
+import { ARM, BASE_YAW, TOOL0_RPY, currentArm, type Joints } from "./kinematics.ts";
 
-// A Universal Robots UR10e (meshes from UR's ROS 2 description, BSD-3-Clause)
-// on the exact joint chain in kinematics.ts, with a two-finger gripper. The
-// scene is y-up; the robot's own frames are z-up like its URDF.
+// A Universal Robots e-Series arm (meshes from UR's ROS 2 description,
+// BSD-3-Clause) on the exact joint chain in kinematics.ts, with a two-finger
+// gripper. The scene is y-up; the robot's own frames are z-up like its URDF.
 
-/** Mesh offsets from UR's visual_parameters.yaml: [x, y, z], [roll, pitch, yaw]. */
-const VISUAL: Record<string, [[number, number, number], [number, number, number]]> = {
-  base: [[0, 0, 0], [0, 0, Math.PI]],
-  shoulder: [[0, 0, 0], [0, 0, Math.PI]],
-  upperarm: [[0, 0, 0.1762], [Math.PI / 2, 0, -Math.PI / 2]],
-  forearm: [[0, 0, 0.0393], [Math.PI / 2, 0, -Math.PI / 2]],
-  wrist1: [[0, 0, -0.135], [Math.PI / 2, 0, 0]],
-  wrist2: [[0, 0, -0.12], [0, 0, 0]],
-  wrist3: [[0, -0.0005, -0.1168], [Math.PI / 2, 0, 0]],
-};
 const LINKS = ["shoulder", "upperarm", "forearm", "wrist1", "wrist2", "wrist3"];
 
 const GRIPPER = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.45, metalness: 0.6 });
@@ -45,7 +36,11 @@ export class RobotModel {
   readonly tip = new THREE.Object3D();
   readonly ready: Promise<void>;
 
-  constructor() {
+  readonly arm: ArmSpec;
+
+  /** Builds the arm in use (kinematics.ts) unless told otherwise. */
+  constructor(arm: ArmSpec = currentArm()) {
+    this.arm = arm;
     // URDF z-up into the scene's y-up, then UR's backwards-facing internal base frame.
     const urdf = new THREE.Group();
     urdf.rotation.x = -Math.PI / 2;
@@ -55,7 +50,7 @@ export class RobotModel {
     this.mounts.set("base", base);
 
     let parent: THREE.Object3D = base;
-    UR10E_JOINTS.forEach((j, i) => {
+    arm.joints.forEach((j, i) => {
       const joint = place(new THREE.Group(), j.xyz, j.rpy);
       const rotor = new THREE.Group();
       joint.add(rotor);
@@ -75,12 +70,12 @@ export class RobotModel {
     tool0.add(this.tip);
 
     this.ready = new GLTFLoader()
-      .loadAsync("/models/ur10e.glb")
+      .loadAsync(arm.mesh)
       .then((gltf) => {
-        for (const name of Object.keys(VISUAL)) {
+        for (const name of Object.keys(arm.visual)) {
           const link = gltf.scene.getObjectByName(name);
           const mount = this.mounts.get(name);
-          const offset = VISUAL[name];
+          const offset = arm.visual[name];
           if (!link || !mount) continue;
           place(link, offset[0], offset[1]);
           link.traverse((m) => {
