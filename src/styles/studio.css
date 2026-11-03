@@ -1236,3 +1236,58 @@ select.bar-cell option {
   background: #15171a;
   color: #e6e8eb;
 }
+
+/* Flange force readout, while a program plays */
+.ft {
+  position: absolute;
+  left: 16px;
+  bottom: 80px;
+  width: 232px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(10, 10, 10, 0.86);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: #c9cedb;
+  pointer-events: none;
+}
+
+.ft[hidden] {
+  display: none;
+}
+
+.ft p {
+  margin: 0;
+}
+
+.ft__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.ft__head span {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--steel-light);
+}
+
+.ft__head strong {
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.ft canvas {
+  display: block;
+  width: 200px;
+  height: 44px;
+  margin: 8px 0 6px;
+}
+
+.ft__note {
+  min-height: 1.4em;
+  font-size: 12px;
+  color: var(--steel-light);
+}
