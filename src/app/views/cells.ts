@@ -3,6 +3,7 @@
 // measure a station: jog the gripper to its centre and press "Use robot position".
 
 import type { Color, ObjectKind } from "../../shared/plan.ts";
+import { ARM_MODELS, ARMS, type ArmModel } from "../../studio/arms.ts";
 import { DEFAULT_CELL, FLOOR_Y, KINDS, stationSlots, validateCell, type CellDefinition, type ObjectState, type StationDef, type StationKind } from "../../studio/cell.ts";
 import { forward, solveIK, type Joints } from "../../studio/kinematics.ts";
 import { busy, field, h, toast, when } from "../dom.ts";
@@ -85,6 +86,11 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
   const name = h("input", { type: "text", maxlength: 80, value: def.name, disabled: !editable });
   const description = h("textarea", { rows: 2, maxlength: 400, disabled: !editable, placeholder: "e.g. Boxes arrive on a conveyor behind the robot; two pallets on either side." });
   description.value = def.description;
+  const arm = h("select", { disabled: !editable }, ...ARM_MODELS.map((m) => h("option", { value: m, selected: (def.arm ?? "UR10e") === m }, `${m} · ${ARMS[m].reach * 1000} mm reach, ${ARMS[m].payload} kg`)));
+  arm.addEventListener("change", () => {
+    def.arm = arm.value as ArmModel;
+    refresh();
+  });
   const saveBtn = h("button", { type: "button", class: "btn btn--small btn--signal" }, existing ? "Save changes" : "Save cell");
   const robotPick = h("select", { "aria-label": "Robot to measure with" });
 
@@ -115,7 +121,7 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
     const far: string[] = [];
     for (const st of cell.stations) {
       const bad = stationSlots(st).filter(([x, z]) => !solveIK({ x, y: st.surface + KINDS.box.h + 0.05, z, yaw: 0 })).length;
-      if (bad) far.push(`${st.label}: ${bad} of ${stationSlots(st).length} slots are out of the arm's reach.`);
+      if (bad) far.push(`${st.label}: ${bad} of ${stationSlots(st).length} slots are out of the ${cell.arm ?? "UR10e"}'s reach.`);
     }
     warnBox.hidden = !far.length;
     warnBox.replaceChildren(h("strong", {}, "Reach:"), h("ul", {}, ...far.map((f) => h("li", {}, f))));
@@ -340,6 +346,7 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
         h("a", { href: "#/cells", class: "back" }, "← All cells"),
         field("Cell name", name),
         field("Description for the planner", description, "One or two sentences about the layout."),
+        field("Arm", arm, "Reach and payload are checked against this arm, and its programs only run on robots of the same model."),
         h("div", { class: "measure" }, h("span", {}, "Measure with"), robotPick),
         stationsBox,
         editable ? add : null,
