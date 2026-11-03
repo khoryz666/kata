@@ -23,7 +23,8 @@ const deg = (r: number) => ((r * 180) / Math.PI).toFixed(1);
 const describe = (s: RobotState) =>
   `${s.robotMode} · safety ${s.safetyMode} · ${s.playing ? "program running" : "no program"}\n` +
   `joints  ${s.q.map(deg).join("  ")} deg\n` +
-  `tcp     ${s.tcp.slice(0, 3).map((v) => (v * 1000).toFixed(1)).join("  ")} mm`;
+  `tcp     ${s.tcp.slice(0, 3).map((v) => (v * 1000).toFixed(1)).join("  ")} mm\n` +
+  `force   ${s.force.slice(0, 3).map((v) => v.toFixed(1)).join("  ")} N · torque ${s.force.slice(3).map((v) => v.toFixed(2)).join("  ")} Nm`;
 
 async function main(): Promise<void> {
   if (!cmd || !COMMANDS.includes(cmd)) {
