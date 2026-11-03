@@ -51,6 +51,8 @@ export interface RobotState {
   speedScaling: number;
   /** Digital outputs 0-7 as bits. */
   outputs: number;
+  /** Wrench at the TCP from the flange force/torque sensor: Fx, Fy, Fz in N, then Tx, Ty, Tz in Nm. */
+  force: number[];
 }
 
 const OUTPUTS = [
@@ -63,6 +65,7 @@ const OUTPUTS = [
   "speed_scaling",
   "actual_digital_output_bits",
   "output_bit_register_64",
+  "actual_TCP_force",
 ];
 
 /** How long the simulated sensor takes to "see" a box after the belt starts, ms. */
@@ -80,14 +83,19 @@ export class Robot extends EventEmitter<RobotEvents> {
   version = "";
   private rtde: Rtde;
   private sensorRecipe: { id: number; types: string[] } | null = null;
+  /** Input register 65: programs log their force checks instead of stopping (URSim). */
+  private ftRecipe: { id: number; types: string[] } | null = null;
+  /** The controller is URSim, which has no force/torque sensor. */
+  readonly simulator: boolean;
   private sensorOn = false;
   private sensorTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
   private dashboard: Dashboard;
 
-  constructor(host: string) {
+  constructor(host: string, options: { simulator?: boolean } = {}) {
     super();
     this.host = host;
+    this.simulator = options.simulator ?? false;
     this.rtde = new Rtde(host);
     this.dashboard = new Dashboard(host);
   }
@@ -100,6 +108,7 @@ export class Robot extends EventEmitter<RobotEvents> {
     // The stand-in box sensor for conveyors set to "simulated by the bridge". Optional:
     // another RTDE client may already own the register.
     this.sensorRecipe = await this.rtde.setupInputs(["input_bit_register_64"]).catch(() => null);
+    this.ftRecipe = await this.rtde.setupInputs(["input_bit_register_65"]).catch(() => null);
     this.rtde.on("data", (d) => {
       const runtime = d.runtime_state as number;
       this.state = {
@@ -111,6 +120,7 @@ export class Robot extends EventEmitter<RobotEvents> {
         playing: runtime === RUNTIME.PLAYING || runtime === RUNTIME.RESUMING,
         speedScaling: d.speed_scaling as number,
         outputs: Number((d.actual_digital_output_bits as bigint) & 0xffn),
+        force: d.actual_TCP_force as number[],
       };
       this.simulateSensor(d.output_bit_register_64 === true);
       this.emit("state", this.state);
@@ -177,6 +187,9 @@ export class Robot extends EventEmitter<RobotEvents> {
     this.on("state", listener);
     this.stopping = false;
     try {
+      // Force checks stop the run on a real arm; on URSim (no sensor) they only log.
+      if (this.ftRecipe) this.rtde.sendInputs(this.ftRecipe, [this.simulator]);
+      else if (this.simulator) this.emit("message", "bridge: couldn't set input register 65, so force checks will stop this URSim run");
       await sendScript(this.host, script);
       const started = await this.waitFor((s) => s.playing, 5000, "program start").catch(() => null);
       if (!started) throw new Error("The controller did not start the program (is it in remote control?)");
