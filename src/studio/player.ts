@@ -1,6 +1,7 @@
 import { CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
-import { forward, heldCentreY, lerpJoints, solveIK, type Joints } from "./kinematics.ts";
+import { forward, heldCentreY, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
+import { CONTACT_FROM, wrenchAt, type Wrench } from "./forces.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
 import type { CellScene } from "./scene.ts";
 
@@ -9,6 +10,8 @@ const G = 9.81;
 const HATCH_TIME = 0.5;
 
 const ease = (t: number) => t * t * (3 - 2 * t);
+
+export type { Wrench } from "./forces.ts";
 
 // Plays a program on the scene. Rendering is a pure function of time, so the
 // timeline can be scrubbed backwards as well as played.
@@ -36,7 +39,7 @@ export class Player {
       this.jointsBefore.push(joints);
       t += seg.duration;
       if (seg.kind === "movej") joints = seg.to;
-      if (seg.kind === "movel") joints = solveIK(seg.to) ?? joints;
+      if (seg.kind === "movel" || seg.kind === "touchdown") joints = solveIK(seg.to) ?? joints;
     }
     this.duration = t;
   }
@@ -169,9 +172,19 @@ export class Player {
     }
   }
 
+  /** The simulated flange sensor reading at time t (forces.ts). */
+  wrenchAt(t: number): Wrench {
+    return wrenchAt(this.program, this.start, t);
+  }
+
   private jointsAt(seg: Segment, index: number, p: number): Joints {
     const before = this.jointsBefore[index];
     if (seg.kind === "movej") return lerpJoints(seg.from, seg.to, ease(p));
+    if (seg.kind === "touchdown") {
+      // Straight down at a steady crawl, then stopped against the surface.
+      const e = Math.min(1, p / CONTACT_FROM);
+      return solveIK(lerpPose(seg.from, seg.to, e)) ?? before;
+    }
     if (seg.kind === "movel") {
       const e = ease(p);
       const pose = {
@@ -205,4 +218,8 @@ function flightAt(seg: Extract<Segment, { kind: "throw" }>, t: number): { pos: [
     yaw: seg.yaw,
     pitch: (1 - b) * 0.6,
   };
+}
+
+function lerpPose(a: Pose, b: Pose, t: number): Pose {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, yaw: b.yaw };
 }
