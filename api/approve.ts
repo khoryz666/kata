@@ -24,16 +24,20 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const db = admin();
-  const { data: program } = await db.from("programs").select("id, org_id, script, script_sha256, issues").eq("id", programId).maybeSingle();
+  const { data: program } = await db.from("programs").select("id, org_id, cell_id, script, script_sha256, issues").eq("id", programId).maybeSingle();
   if (!program) return json({ error: "not_found" }, 404);
   const role = await roleIn(program.org_id, user.id);
   if (role !== "owner" && role !== "operator") return json({ error: "forbidden" }, 403);
   if ((program.issues as unknown[]).length) return json({ error: "not_simulated_clean", detail: "The simulator found problems with this program." }, 422);
   if (sha256(program.script) !== program.script_sha256) return json({ error: "integrity" }, 500);
 
-  const { data: robot } = await db.from("robots").select("id, org_id, bridge_user").eq("id", robotId).maybeSingle();
+  const { data: robot } = await db.from("robots").select("id, org_id, model, bridge_user").eq("id", robotId).maybeSingle();
   if (!robot || robot.org_id !== program.org_id) return json({ error: "not_found" }, 404);
   if (!robot.bridge_user) return json({ error: "no_bridge", detail: "Pair a bridge with this robot first." }, 409);
+  // The program's reach and payload were checked for its cell's arm (cell 1 when it has none).
+  const { data: cell } = program.cell_id ? await db.from("cells").select("definition").eq("id", program.cell_id).maybeSingle() : { data: null };
+  const arm = (cell?.definition as { arm?: string } | null)?.arm ?? "UR10e";
+  if (robot.model !== arm) return json({ error: "wrong_arm", detail: `This program was planned for a ${arm}; the robot is a ${robot.model}.` }, 409);
 
   const { count } = await db
     .from("runs")
