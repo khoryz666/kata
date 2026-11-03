@@ -84,6 +84,7 @@ requestAnimationFrame(function frame(now: number) {
   // Speed-and-separation monitoring scales the arm's speed when a person comes close.
   player?.tick(dt * scene.safety.factor);
   updateTimeline();
+  updateForce();
   scene.render(dt);
   updateSafety();
   requestAnimationFrame(frame);
@@ -470,6 +471,7 @@ function chooseCell(key: string): void {
   const def = CELLS[key] ?? DEFAULT_CELL;
   cellPick.value = CELLS[key] ? key : "demo";
   scene.setCell(def, new CellState(def.objects));
+  document.querySelector("#arm-chip")!.textContent = `Digital twin · ${def.arm ?? "UR10e"}`;
   els.reset.click();
 }
 cellPick.addEventListener("change", () => {
@@ -481,6 +483,41 @@ cellPick.addEventListener("change", () => {
 });
 const askedCell = new URLSearchParams(location.search).get("cell");
 if (askedCell && askedCell !== "demo") chooseCell(askedCell);
+
+// Flange force readout: the simulated sensor while a program plays, with the last 8 s as a trace.
+const ftBox = document.querySelector<HTMLElement>("#ft")!;
+const ftValue = document.querySelector<HTMLElement>("#ft-value")!;
+const ftNote = document.querySelector<HTMLElement>("#ft-note")!;
+const ftTrace = document.querySelector<HTMLCanvasElement>("#ft-trace")!;
+const FT_WINDOW = 8;
+function updateForce(): void {
+  ftBox.hidden = !player;
+  if (!player) return;
+  const now = player.wrenchAt(player.time);
+  ftValue.textContent = `${now.force.toFixed(1)} N`;
+  ftNote.textContent = now.note ?? (now.force > 2 ? "Holding" : "Free");
+  const g = ftTrace.getContext("2d");
+  if (!g) return;
+  const { width: w, height: h } = ftTrace;
+  const samples = Array.from({ length: 100 }, (_, i) => player!.wrenchAt(Math.max(0, player!.time - FT_WINDOW + (i / 99) * FT_WINDOW)).force);
+  const top = Math.max(20, ...samples.map(Math.abs)) * 1.15;
+  g.clearRect(0, 0, w, h);
+  g.strokeStyle = "rgba(255,255,255,0.12)";
+  g.beginPath();
+  g.moveTo(0, h - 1);
+  g.lineTo(w, h - 1);
+  g.stroke();
+  g.strokeStyle = "#f26a1b";
+  g.lineWidth = 1.5;
+  g.beginPath();
+  samples.forEach((f, i) => {
+    const x = (i / (samples.length - 1)) * w;
+    const y = h - 2 - (Math.max(0, f) / top) * (h - 4);
+    if (i) g.lineTo(x, y);
+    else g.moveTo(x, y);
+  });
+  g.stroke();
+}
 
 // Composer
 function autosize(): void {
