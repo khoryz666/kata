@@ -119,7 +119,7 @@ export async function programView(root: HTMLElement): Promise<void> {
   const robotOptions = () =>
     robotSelect.replaceChildren(
       ...(app.robots.length
-        ? app.robots.map((r) => h("option", { value: r.id }, `${r.name}${online(r) ? "" : " (offline)"}`))
+        ? app.robots.map((r) => h("option", { value: r.id }, `${r.name} · ${r.model}${online(r) ? "" : " (offline)"}`))
         : [h("option", { value: "" }, "No robots yet")]),
     );
   robotOptions();
@@ -366,11 +366,14 @@ export async function programView(root: HTMLElement): Promise<void> {
         actions.append(saveBtn);
       } else {
         const r = app.robots.find((x) => x.id === robotId);
+        const cellArm = cellDef().arm ?? "UR10e";
+        const wrongArm = Boolean(r && r.model !== cellArm);
         const run = h("button", { type: "button", class: "btn btn--small btn--signal" }, r ? `Approve and run on ${r.name}` : "Add a robot to run this");
-        run.disabled = Boolean(!r || !r.bridge_user || saved.issues.length || activeRun);
+        run.disabled = Boolean(!r || !r.bridge_user || saved.issues.length || activeRun || wrongArm);
         run.addEventListener("click", () => void approveAndRun(run));
         actions.append(run);
-        if (r && !r.bridge_user) actions.append(h("span", { class: "muted" }, "Pair a bridge with this robot first."));
+        if (wrongArm) actions.append(h("span", { class: "muted" }, `This cell is laid out for a ${cellArm}; ${r!.name} is a ${r!.model}.`));
+        else if (r && !r.bridge_user) actions.append(h("span", { class: "muted" }, "Pair a bridge with this robot first."));
       }
       parts.push(actions);
     } else if (!note) {
