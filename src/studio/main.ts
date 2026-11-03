@@ -5,7 +5,7 @@ import "../styles/studio.css";
 import { orbDots } from "../shared/orb.ts";
 import { initConsent } from "../site/consent.ts";
 import type { Lang, Plan } from "../shared/plan.ts";
-import { CellState, LOCATION_BY_ID, type ObjectState } from "./cell.ts";
+import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, type CellDefinition, type ObjectState } from "./cell.ts";
 import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
 import { plan, plannerMode, type PlannerMode } from "./planner.ts";
@@ -462,6 +462,25 @@ els.reset.addEventListener("click", () => {
   history.length = 0;
   addBot(UI[lang].reset);
 });
+
+// Cell and arm: the UR10e palletising cell or the UR3e bench, kept in the link (?cell=bench).
+const CELLS: Record<string, CellDefinition> = { demo: DEFAULT_CELL, bench: BENCH_CELL };
+const cellPick = document.querySelector<HTMLSelectElement>("#cell-pick")!;
+function chooseCell(key: string): void {
+  const def = CELLS[key] ?? DEFAULT_CELL;
+  cellPick.value = CELLS[key] ? key : "demo";
+  scene.setCell(def, new CellState(def.objects));
+  els.reset.click();
+}
+cellPick.addEventListener("change", () => {
+  chooseCell(cellPick.value);
+  const url = new URL(location.href);
+  if (cellPick.value === "demo") url.searchParams.delete("cell");
+  else url.searchParams.set("cell", cellPick.value);
+  window.history.replaceState(null, "", url); // "history" here is the chat
+});
+const askedCell = new URLSearchParams(location.search).get("cell");
+if (askedCell && askedCell !== "demo") chooseCell(askedCell);
 
 // Composer
 function autosize(): void {
