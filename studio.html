@@ -44,7 +44,7 @@
         <div id="canvas" class="canvas"></div>
         <div class="chips">
           <span class="chip chip-twin" id="mode">Connecting…</span>
-          <span class="chip">Digital twin · 6-axis cobot</span>
+          <span class="chip" id="arm-chip">Digital twin · UR10e</span>
           <span class="chip chip-safety" id="safety" hidden></span>
         </div>
         <dl class="stats kpis" id="kpis" aria-label="Production" hidden>
@@ -53,6 +53,11 @@
           <div><dt>Rejected</dt><dd id="kpi-rejected">0</dd></div>
           <div><dt>Pallets out</dt><dd id="kpi-pallets">0</dd></div>
         </dl>
+        <div class="ft" id="ft" aria-label="Flange force" hidden>
+          <p class="ft__head"><span>Flange force</span><strong id="ft-value">0.0 N</strong></p>
+          <canvas id="ft-trace" width="200" height="44" aria-hidden="true"></canvas>
+          <p class="ft__note" id="ft-note" aria-live="polite"></p>
+        </div>
         <div class="tools" role="group" aria-label="View">
           <button type="button" class="tool" id="tool-follow" aria-pressed="true">Follow cam</button>
           <button type="button" class="tool" id="tool-vision" aria-pressed="false">Vision</button>
