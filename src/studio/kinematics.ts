@@ -25,6 +25,10 @@ export let REACH = spec.reach;
 /** What the arm in use may carry with the gripper on, kg. */
 export let PAYLOAD_KG = spec.payload;
 
+/** Home pose and joints of the arm in use. */
+export let HOME: Pose = { x: 0, y: 0, z: 0, yaw: 0 };
+export let HOME_JOINTS: Joints = [0, 0, 0, 0, 0, 0];
+
 export function currentArm(): ArmSpec {
   return spec;
 }
@@ -203,6 +207,8 @@ export function loadArm(model: ArmModel): void {
   D4 = wrist1.xyz[2];
   D5 = -wrist2.xyz[1];
   D6 = wrist3.xyz[1];
+  HOME = { x: spec.home[0], y: spec.home[1], z: 0, yaw: 0 };
+  HOME_JOINTS = solveIK(HOME)!;
 }
 loadArm("UR10e");
 
