@@ -24,7 +24,7 @@ import {
   type ObjectState,
   type StationDef,
 } from "./cell.ts";
-import { REACH, type Joints } from "./kinematics.ts";
+import { REACH, currentArm, type Joints } from "./kinematics.ts";
 import { RobotModel } from "./robot.ts";
 
 const BOX_COLORS: Record<Color, number> = {
@@ -46,7 +46,8 @@ function tag(text: string, tone: "warn" | "bad" | "info"): CSS2DObject {
 }
 
 export class CellScene {
-  readonly robot = new RobotModel();
+  /** The arm on the pedestal; setCell() swaps it when a cell needs another model. */
+  robot = new RobotModel();
   private readonly renderer: THREE.WebGLRenderer;
   private readonly labels = new CSS2DRenderer();
   private readonly scene = new THREE.Scene();
@@ -63,7 +64,7 @@ export class CellScene {
   private readonly world = new THREE.Group();
   /** Everything built for the current cell's stations; replaced by setCell(). */
   private readonly fixtures = new THREE.Group();
-  private machineAt = { x: CNC.center[0], w: CNC.size[0] };
+  private machineAt = { x: CNC.center[0], w: CNC.size[0], k: 1 };
   private readonly meshes = new Map<string, THREE.Object3D>();
   private readonly finishedParts = new Map<string, THREE.Object3D>();
   private path: THREE.Line | null = null;
@@ -235,8 +236,22 @@ export class CellScene {
   /** Switches to another cell: its stations, labels and starting objects. */
   setCell(def: CellDefinition, state: CellState): void {
     loadCell(def);
+    if (currentArm().model !== this.robot.arm.model) this.swapArm();
     this.buildCell(def);
     this.syncObjects(state);
+  }
+
+  /** Puts the arm in use on the pedestal and frames it: a UR3e cell is a bench, not a room. */
+  private swapArm(): void {
+    this.world.remove(this.robot.root);
+    this.robot = new RobotModel(currentArm());
+    this.world.add(this.robot.root);
+    const small = currentArm().reach < 1;
+    this.controls.minDistance = small ? 0.7 : 1.8;
+    this.controls.target.set(0, small ? 0.45 : 0.4, 0);
+    if (small) this.camera.position.set(1.05, 1.15, 1.3);
+    else this.camera.position.set(2.6, 2.45, 3.2);
+    this.controls.update();
   }
 
   private buildCell(def: CellDefinition): void {
@@ -252,7 +267,8 @@ export class CellScene {
     this.cutLight = null;
     // Base pedestal, in every cell.
     const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
-    this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, PEDESTAL_HEIGHT, 48), graphite), 0, -PEDESTAL_HEIGHT / 2, 0);
+    const mount = currentArm().pedestal / 2;
+    this.add(new THREE.Mesh(new THREE.CylinderGeometry(mount * 0.9, mount * 1.1, PEDESTAL_HEIGHT, 48), graphite), 0, -PEDESTAL_HEIGHT / 2, 0);
     if (def.demo) {
       this.addFixtures();
       this.addMachine({ cx: CNC.center[0], cz: CNC.center[1], w: CNC.size[0], d: CNC.size[1], bed: -0.1, wallTop: CNC.wallTop });
@@ -429,7 +445,9 @@ export class CellScene {
       depthWrite: false,
     });
     const { cx, cz, w, d, bed, wallTop } = at;
-    this.machineAt = { x: cx, w };
+    // Vise, column and spindle are drawn for cell 1's 0.56 m machine and scale with smaller ones.
+    const k = Math.min(1, w / 0.56);
+    this.machineAt = { x: cx, w, k };
     const add = this.add.bind(this);
     const slab = (sw: number, sh: number, sd: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), m);
 
@@ -437,7 +455,7 @@ export class CellScene {
     add(slab(w, bed - FLOOR_Y, d, body), cx, (bed + FLOOR_Y) / 2, cz);
     add(slab(w - 0.06, 0.02, d - 0.06, trim), cx, bed - 0.01, cz);
     // Vise: two jaws around the part
-    for (const side of [-1, 1]) add(slab(0.16, 0.05, 0.03, trim), cx, bed + 0.025, cz + side * 0.07);
+    for (const side of [-1, 1]) add(slab(0.16 * k, 0.05 * k, 0.03 * k, trim), cx, bed + 0.025 * k, cz + side * 0.07 * k);
 
     // Glass guarding with a steel frame
     const wallH = wallTop - bed;
@@ -452,11 +470,11 @@ export class CellScene {
     }
 
     // Column and spindle head at the back of the machine
-    add(slab(0.14, 0.95, d * 0.7, body), cx - w / 2 - 0.07, bed + 0.475 - 0.1, cz);
+    add(slab(0.14 * k, 0.95 * k, d * 0.7, body), cx - w / 2 - 0.07 * k, bed + (0.475 - 0.1) * k, cz);
     // Parked high and to the back so the gripper can drop straight into the vise.
-    const arm = add(slab(0.24, 0.08, 0.1, body), cx - w / 2 + 0.07, 0.7, cz);
-    const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.02, 0.18, 24), trim);
-    spindle.position.set(0.08, -0.13, 0);
+    const arm = add(slab(0.24 * k, 0.08 * k, 0.1 * k, body), cx - w / 2 + 0.07 * k, bed + 0.8 * k, cz);
+    const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.03 * k, 0.02 * k, 0.18 * k, 24), trim);
+    spindle.position.set(0.08 * k, -0.13 * k, 0);
     arm.add(spindle);
     this.spindle = spindle;
 
@@ -475,10 +493,10 @@ export class CellScene {
 
   /** hatch: 1 open, 0 shut. spindle: 1 while cutting. */
   setMachine(hatch: number, spindle: number, time: number): void {
-    const { x: cx, w } = this.machineAt;
+    const { x: cx, w, k } = this.machineAt;
     if (this.hatch) this.hatch.position.x = cx - hatch * (w - 0.04);
     if (this.spindle) {
-      this.spindle.position.y = -0.13 - spindle * 0.1;
+      this.spindle.position.y = (-0.13 - spindle * 0.1) * k;
       this.spindle.rotation.y = time * 40 * spindle;
     }
     if (this.beacon) {
