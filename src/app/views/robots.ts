@@ -79,7 +79,7 @@ function robotCard(r: RobotRow, refresh: () => void): HTMLElement {
       { class: "card__head" },
       h("span", { class: `dot ${on ? "dot--on" : ""}`, "aria-hidden": "true" }),
       h("h2", {}, r.name),
-      h("span", { class: "card__meta" }, `${r.model} · ${r.host}`),
+      h("span", { class: "card__meta" }, `${r.model}${r.simulated ? " · URSim" : ""} · ${r.host}`),
     ),
     h("p", { class: "card__status" }, status),
     actions,
@@ -91,6 +91,7 @@ function addRobotForm(refresh: () => void): HTMLElement {
   const name = h("input", { type: "text", required: true, maxlength: 80, placeholder: "e.g. Palletiser line 2" });
   const host = h("input", { type: "text", required: true, maxlength: 100, value: "127.0.0.1" });
   const model = h("select", {}, ...ARM_MODELS.map((m) => h("option", { value: m, selected: m === "UR10e" }, `${m} · ${ARMS[m].reach * 1000} mm reach, ${ARMS[m].ratedPayload} kg payload`)));
+  const simulated = h("input", { type: "checkbox" });
   const button = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Add robot");
   return h(
     "form",
@@ -99,7 +100,7 @@ function addRobotForm(refresh: () => void): HTMLElement {
       onsubmit: async (e: Event) => {
         e.preventDefault();
         await busy(button, "Adding…", async () => {
-          const { error } = await db.from("robots").insert({ org_id: app.org!.id, name: name.value.trim(), host: host.value.trim(), model: model.value });
+          const { error } = await db.from("robots").insert({ org_id: app.org!.id, name: name.value.trim(), host: host.value.trim(), model: model.value, simulated: simulated.checked });
           if (error) throw new Error(error.message);
           name.value = "";
           await loadRobots();
@@ -111,6 +112,7 @@ function addRobotForm(refresh: () => void): HTMLElement {
     h("h2", {}, "Add a robot"),
     field("Name", name),
     field("Model", model, "Programs run only on robots of the arm their cell was laid out for."),
+    h("label", { class: "check" }, simulated, " This is URSim, Universal Robots' simulator. It has no force/torque sensor, so weighing and touchdown checks only log."),
     field("Controller address", host, "The robot's IP on the factory network, as the bridge PC sees it. 127.0.0.1 for URSim on the same PC."),
     button,
   );
