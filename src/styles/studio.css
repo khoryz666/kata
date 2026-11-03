@@ -1225,3 +1225,14 @@ body.studio {
     flex-shrink: 0;
   }
 }
+
+select.bar-cell {
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+select.bar-cell option {
+  background: #15171a;
+  color: #e6e8eb;
+}
