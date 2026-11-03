@@ -15,6 +15,8 @@ export interface RobotRow {
   name: string;
   model: string;
   host: string;
+  /** URSim: no force/torque sensor, so force checks only log. */
+  simulated: boolean;
   bridge_user: string | null;
   last_seen: string | null;
 }
@@ -65,7 +67,7 @@ export function chooseOrg(id: string): void {
 }
 
 export async function loadRobots(): Promise<void> {
-  const { data } = await db.from("robots").select("id, name, model, host, bridge_user, last_seen").eq("org_id", app.org!.id).order("created_at");
+  const { data } = await db.from("robots").select("id, name, model, host, simulated, bridge_user, last_seen").eq("org_id", app.org!.id).order("created_at");
   app.robots = (data ?? []) as RobotRow[];
 }
 
