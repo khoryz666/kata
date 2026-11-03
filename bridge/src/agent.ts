@@ -66,12 +66,12 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
   });
 
   // The address set in the app wins over the one saved at pairing.
-  const { data: row } = await db.from("robots").select("host, name").eq("id", robotId).maybeSingle();
+  const { data: row } = await db.from("robots").select("host, name, simulated").eq("id", robotId).maybeSingle();
   if (!row) throw new Error("This robot was removed from the workspace. Pair the bridge with another robot.");
   const host = hostOverride ?? row.host ?? config.robot.host;
-  const robot = new Robot(host);
+  const robot = new Robot(host, { simulator: Boolean(row.simulated) });
   await robot.connect();
-  log(`Robot ${config.robot.name} at ${host}, controller ${robot.version}`);
+  log(`Robot ${config.robot.name} at ${host}, controller ${robot.version}${row.simulated ? " (URSim: force checks log only)" : ""}`);
 
   let busy: string | null = null;
   let online = false;
@@ -93,6 +93,7 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
     playing: s.playing,
     speed: Number(s.speedScaling.toFixed(3)),
     outputs: s.outputs,
+    ft: s.force.map((v) => Number(v.toFixed(2))),
     run: busy,
   });
 
