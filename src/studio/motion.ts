@@ -1,14 +1,14 @@
 import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
 import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, compactConveyor, isGrabbable, type Aabb, type ConveyorIO } from "./cell.ts";
-import { ARM, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import { ARM, HOME, HOME_JOINTS, REACH, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
 // Turns a validated plan into timed robot motion, checking reach, clearance,
 // payload and fit along the way. The same program drives the animation and
 // the exported controller code.
 
-export const HOME: Pose = { x: 0.45, y: 0.45, z: 0, yaw: 0 };
-export const HOME_JOINTS = solveIK(HOME)!;
+// Home belongs to the arm in use (arms.ts); re-exported so the bindings follow loadArm().
+export { HOME, HOME_JOINTS } from "./kinematics.ts";
 
 const APPROACH_SPEED = 0.15; // m/s for the last few centimetres
 const FRAGILE_SPEED = 0.25; // m/s cap while carrying something fragile
@@ -283,8 +283,10 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       const dir = Math.atan2(land[2], land[0]);
       rise();
       // Wind up behind the shoulder, then a fast swing towards the target.
-      moveJ({ x: Math.cos(dir + Math.PI) * 0.55, y: 0.55, z: Math.sin(dir + Math.PI) * 0.55, yaw: 0 });
-      const release: Pose = { x: Math.cos(dir) * 0.7, y: 0.72, z: Math.sin(dir) * 0.7, yaw: 0 };
+      // Wind-up and release are sized for the UR10e and scale with the arm in use.
+      const scale = REACH / 1.3;
+      moveJ({ x: Math.cos(dir + Math.PI) * 0.55 * scale, y: 0.55 * scale, z: Math.sin(dir + Math.PI) * 0.55 * scale, yaw: 0 });
+      const release: Pose = { x: Math.cos(dir) * 0.7 * scale, y: 0.72 * scale, z: Math.sin(dir) * 0.7 * scale, yaw: 0 };
       const swingTo = solveIK(release);
       if (!swingTo) {
         issues.push({ step, kind: "reach", detail: "out of reach" });
