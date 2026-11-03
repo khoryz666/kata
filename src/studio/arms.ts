@@ -19,6 +19,8 @@ export interface ArmSpec {
   minRadius: number;
   /** Width of the square pedestal or bench mount under the base, metres. */
   pedestal: number;
+  /** Home: fingertip x out and y up from the base, metres, tool down. */
+  home: [number, number];
   /** Joint origins, parent to child, as xyz + roll/pitch/yaw (URDF convention). */
   joints: { xyz: Xyz; rpy: Xyz }[];
   /** Mesh offsets per link: [x, y, z], [roll, pitch, yaw]. */
@@ -69,6 +71,7 @@ export const ARMS: Record<ArmModel, ArmSpec> = {
     payload: 10,
     minRadius: 0.25,
     pedestal: 0.36,
+    home: [0.45, 0.45],
     joints: chain(0.1807, 0.6127, 0.57155, 0.17415, 0.11985, 0.11655),
     visual: visual(0.1762, 0.0393, -0.135, -0.12, [0, -0.0005, -0.1168]),
     mesh: "/models/ur10e.glb",
@@ -81,6 +84,7 @@ export const ARMS: Record<ArmModel, ArmSpec> = {
     payload: 2.5,
     minRadius: 0.15,
     pedestal: 0.2,
+    home: [0.25, 0.2],
     joints: chain(0.15185, 0.24355, 0.2132, 0.13105, 0.08535, 0.0921),
     visual: visual(0.12, 0.027, -0.104, -0.08535, [0, 0, -0.0921]),
     mesh: "/models/ur3e.glb",
