@@ -1,6 +1,6 @@
 import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
 import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, compactConveyor, isGrabbable, type Aabb, type ConveyorIO } from "./cell.ts";
-import { ARM, HOME, HOME_JOINTS, REACH, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import { ARM, HOME, HOME_JOINTS, REACH, currentArm, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
 // Turns a validated plan into timed robot motion, checking reach, clearance,
@@ -18,6 +18,31 @@ const BELT_SPEED = 0.45;
 const CLEARANCE = 0.08;
 const EPS = 0.004;
 const G = 9.81;
+
+// The arm's built-in force/torque sensor (arms.ts). Picks are weighed and places touch
+// down on force, both measured as a change from a baseline, so the gripper's weight and
+// sensor drift don't matter.
+/** Contact force that ends a touchdown, N; less for fragile things. */
+export const TOUCH_N = 15;
+export const TOUCH_FRAGILE_N = 8;
+/** How far past the expected surface a touchdown may go before giving up, m. */
+export const TOUCH_OVERSHOOT = 0.01;
+/** Lift after gripping, before weighing, m. */
+const WEIGH_LIFT = 0.03;
+const WEIGH_TIME = 0.3;
+/** Weighed mass must be within this fraction of the expected mass. */
+export const WEIGH_TOLERANCE = 0.3;
+
+/** Contact limit for a touchdown on this arm: never more than half the sensor's range. */
+export function touchLimit(fragile: boolean): number {
+  return Math.min(fragile ? TOUCH_FRAGILE_N : TOUCH_N, currentArm().ft.forceRange / 2);
+}
+
+/** Things under twice the sensor's accuracy can't be told from noise, so they aren't weighed. */
+export function canWeigh(kg: number): boolean {
+  return kg * G >= 2 * currentArm().ft.forceAccuracy;
+}
+
 /** Playground towers may go this many layers high (reach permitting). */
 export const TOWER_LAYERS = 8;
 
@@ -32,6 +57,10 @@ export type Segment =
   | { kind: "movej"; from: Joints; to: Joints; duration: number; step: number }
   | { kind: "movel"; from: Pose; to: Pose; duration: number; step: number }
   | { kind: "grip"; object: string; duration: number; step: number }
+  /** The last few centimetres of a place, ended by contact force. */
+  | { kind: "touchdown"; from: Pose; to: Pose; object: string; limit: number; duration: number; step: number }
+  /** Held still after a pick while the flange sensor weighs the part. */
+  | { kind: "weigh"; object: string; kg: number; duration: number; step: number }
   | { kind: "release"; object: string; location: string; slot: number; layer: number; duration: number; step: number }
   | { kind: "wait"; duration: number; step: number }
   | { kind: "machine"; object: string; duration: number; step: number }
@@ -63,6 +92,12 @@ export type Command =
   | { kind: "gripper"; close: boolean }
   | { kind: "sleep"; seconds: number }
   | { kind: "payload"; kg: number }
+  /** Zero the flange force/torque sensor. */
+  | { kind: "ft_zero" }
+  /** Weigh what the gripper holds and stop the run if it isn't kg within tolerance. */
+  | { kind: "weigh"; object: string; kg: number }
+  /** Move slowly towards pose (TOUCH_OVERSHOOT past it) until limit newtons of contact. */
+  | { kind: "touchdown"; pose: Pose; object: string; limit: number }
   | { kind: "feed"; station: string; io: ConveyorIO }
   | { kind: "cycle"; seconds: number };
 
@@ -122,7 +157,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     }
   };
 
-  const moveL = (to: Pose, slow: boolean, ignore: string[] = []) => {
+  const moveL = (to: Pose, slow: boolean, ignore: string[] = [], contact?: { object: string; limit: number }) => {
     const dist = Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z);
     if (dist < 1e-4) return;
     const obstacles = state.obstacles([...ignore, ...(holding ? [holding] : [])]);
@@ -139,8 +174,14 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     }
     if (gentle()) notes.add("fragile_slow");
     const v = slow ? Math.min(speed(), APPROACH_SPEED) : speed();
-    segments.push({ kind: "movel", from: pose, to, duration: dist / v + 0.1, step });
-    commands.push({ kind: "movel", pose: to, slow: slow || gentle() });
+    if (contact) {
+      // Slower still, so the force check can stop the arm within a few millimetres.
+      segments.push({ kind: "touchdown", from: pose, to, ...contact, duration: dist / (v / 2) + 0.25, step });
+      commands.push({ kind: "touchdown", pose: to, ...contact });
+    } else {
+      segments.push({ kind: "movel", from: pose, to, duration: dist / v + 0.1, step });
+      commands.push({ kind: "movel", pose: to, slow: slow || gentle() });
+    }
     pose = to;
     joints = solveIK(to)!;
   };
@@ -216,9 +257,16 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       moveJ({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 });
       // Down until the fingers straddle the top of the box.
       moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true, [s.object]);
+      // Zero the sensor with the fingers around the part, so the lift reads only its weight.
       segments.push({ kind: "grip", object: s.object, duration: GRIP_TIME, step });
-      commands.push({ kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME }, { kind: "payload", kg });
+      commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME });
       holding = s.object;
+      if (canWeigh(kg)) {
+        moveL({ x, y: top - ARM.grip + WEIGH_LIFT, z, yaw: 0 }, true);
+        segments.push({ kind: "weigh", object: s.object, kg, duration: WEIGH_TIME, step });
+        commands.push({ kind: "weigh", object: s.object, kg });
+      }
+      commands.push({ kind: "payload", kg });
       rise();
     } else if (s.op === "place") {
       const loc = LOCATION_BY_ID.get(s.location)!;
@@ -242,7 +290,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       const top = y + KINDS[obj.kind].h / 2;
       rise();
       moveJ({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 });
-      moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true);
+      moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true, [], { object: obj.id, limit: touchLimit(Boolean(obj.fragile)) });
       segments.push({ kind: "release", object: obj.id, location: s.location, ...target, duration: GRIP_TIME, step });
       commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, { kind: "payload", kg: 0 });
       state.move(obj.id, s.location, target.slot, target.layer);
