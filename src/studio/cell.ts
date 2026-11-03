@@ -179,6 +179,48 @@ export const DEFAULT_CELL: CellDefinition = {
   objects: INITIAL,
 };
 
+/**
+ * A UR3e machine-tending bench. The arm sits on a riser 25 cm above the bench so it can
+ * carry a billet over everything within its 0.5 m reach; boxes are too heavy for it.
+ */
+export const BENCH_CELL: CellDefinition = {
+  v: 1,
+  name: "Bench cell (UR3e)",
+  arm: "UR3e",
+  description:
+    "Bench cell: a UR3e on a riser. A tray of raw aluminium billets back-right, a tray for finished parts front-right, " +
+    "a small CNC machine back-left and a reject bin front-left.",
+  stations: [
+    {
+      // "parts_table", like cell 1's, so the offline planner tends the CNC here too.
+      id: "parts_table", kind: "table", label: "Parts tray", labelMs: "Dulang komponen", labelZh: "零件盘",
+      center: [0.27, -0.13], size: [0.2, 0.2], surface: -0.25, maxLayers: 1, accepts: ["billet"],
+      slots: [[0.22, -0.18], [0.32, -0.18], [0.22, -0.08], [0.32, -0.08]],
+    },
+    {
+      id: "done_tray", kind: "table", label: "Finished tray", labelMs: "Dulang siap", labelZh: "成品盘",
+      center: [0.27, 0.15], size: [0.2, 0.2], surface: -0.25, maxLayers: 1, accepts: ["billet"],
+      slots: [[0.22, 0.1], [0.32, 0.1], [0.22, 0.2], [0.32, 0.2]],
+    },
+    {
+      id: "cnc", kind: "machine", label: "CNC machine", labelMs: "Mesin CNC", labelZh: "数控机床",
+      center: [-0.3, -0.08], size: [0.2, 0.18], surface: -0.25, wallTop: -0.13, maxLayers: 1, accepts: ["billet"],
+      slots: [[-0.3, -0.08]],
+    },
+    {
+      id: "reject_bin", kind: "bin", label: "Reject bin", labelMs: "Tong reject", labelZh: "废料箱",
+      center: [-0.24, 0.2], size: [0.26, 0.14], surface: -0.36, wallTop: -0.24, maxLayers: 1, accepts: ["billet"],
+      slots: [[-0.3, 0.2], [-0.18, 0.2]],
+    },
+  ],
+  objects: [
+    { id: "billet_1", kind: "billet", location: "parts_table", slot: 0, layer: 0 },
+    { id: "billet_2", kind: "billet", location: "parts_table", slot: 1, layer: 0 },
+    { id: "billet_3", kind: "billet", location: "parts_table", slot: 2, layer: 0 },
+    { id: "billet_4", kind: "billet", location: "parts_table", slot: 3, layer: 0 },
+  ],
+};
+
 // The current cell. These containers are filled in place by loadCell(), so modules
 // that imported them always see the cell in use.
 export const LOCATIONS: LocationDef[] = [];
