@@ -12,6 +12,8 @@ export interface LiveState {
   playing: boolean;
   speed: number;
   outputs: number;
+  /** Flange wrench: Fx, Fy, Fz in N, Tx, Ty, Tz in Nm (bridges before force support omit it). */
+  ft?: number[];
   run: string | null;
 }
 
