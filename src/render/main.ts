@@ -4,7 +4,7 @@
 //   /render.html?theme=dark&cam=2.4,1.6,2.6&at=0,0.7,0&reach=0.5,0.35,-0.6,0&grip=0.12&person=1&place=box_r1:pallet_a:0:0
 
 import { CellScene } from "../studio/scene.ts";
-import { CellState } from "../studio/cell.ts";
+import { BENCH_CELL, CellState } from "../studio/cell.ts";
 import { solveIK, type Joints } from "../studio/kinematics.ts";
 import { HOME_JOINTS } from "../studio/motion.ts";
 
@@ -20,6 +20,8 @@ addEventListener("unhandledrejection", (e) => report(`rejected ${String(e.reason
 const host = document.getElementById("host")!;
 if (q.has("w")) Object.assign(host.style, { width: `${q.get("w")}px`, height: `${q.get("h") ?? q.get("w")}px`, inset: "auto", left: "0", top: "0" });
 const scene = new CellScene(host);
+// cell=bench shows the UR3e bench cell instead of cell 1.
+if (q.get("cell") === "bench") scene.setCell(BENCH_CELL, new CellState(BENCH_CELL.objects));
 // place=box_r1:pallet_a:0:0,box_b1:pallet_a:1:0 moves objects before the shot.
 const state = CellState.initial();
 for (const spec of (q.get("place") ?? "").split(",").filter(Boolean)) {
