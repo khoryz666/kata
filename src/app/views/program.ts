@@ -160,7 +160,8 @@ export async function programView(root: HTMLElement): Promise<void> {
         // UR calls a powered arm with brakes released "RUNNING"; say what it means.
         const modes: Record<string, string> = { RUNNING: "ready", IDLE: "powered, brakes on", POWER_OFF: "powered off", POWER_ON: "powering on", BOOTING: "booting" };
         const safety = s.safety === "NORMAL" || s.safety === "REDUCED" ? null : s.safety.replace(/_/g, " ").toLowerCase();
-        chip.textContent = `${r.name} · ${safety ?? (s.playing ? "running a program" : (modes[s.mode] ?? s.mode.toLowerCase()))}`;
+        const ft = s.ft && !r.simulated ? ` · ${Math.hypot(s.ft[0], s.ft[1], s.ft[2]).toFixed(0)} N at the flange` : "";
+        chip.textContent = `${r.name} · ${safety ?? (s.playing ? "running a program" : (modes[s.mode] ?? s.mode.toLowerCase()))}${ft}`;
       }
       chip.dataset.tone = !fresh() ? "off" : s?.safety !== "NORMAL" ? "bad" : s?.playing ? "run" : "on";
     } else {
