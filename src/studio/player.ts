@@ -1,11 +1,10 @@
 import { CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
-import { forward, heldCentreY, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import { currentArm, forward, heldCentreY, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
 import { CONTACT_FROM, wrenchAt, type Wrench } from "./forces.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
 import type { CellScene } from "./scene.ts";
 
-const OPEN = 0.24;
 const G = 9.81;
 const HATCH_TIME = 0.5;
 
@@ -71,6 +70,8 @@ export class Player {
   render(): void {
     const state = this.start.clone();
     let held: string | null = null;
+    // Fully open for the arm in use (its gripper's stroke).
+    const OPEN = currentArm().gripper.open;
     let gripper = OPEN;
     let joints = HOME_JOINTS;
     let step: number | null = null;
@@ -124,7 +125,7 @@ export class Player {
         const dip = t < launch ? Math.sin((t / launch) * Math.PI) * 0.05 : t > launch + seg.flight ? Math.sin(((t - launch - seg.flight) / 0.18) * Math.PI) * 0.05 : 0;
         joints = solveIK({ ...seg.at, y: seg.at.y - Math.max(0, dip) }) ?? joints;
         const closed = KINDS[state.get(seg.object)!.kind].d;
-        gripper = inAir ? OPEN - 0.06 : closed;
+        gripper = inAir ? Math.max(closed, OPEN * 0.75) : closed;
         if (inAir) {
           const f = t - launch;
           const vy = Math.sqrt(2 * G * seg.height);
