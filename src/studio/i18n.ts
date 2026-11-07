@@ -50,6 +50,31 @@ export const EXAMPLES: Record<Lang, string[]> = {
   ],
 };
 
+/** Examples for the UR3e bench: only what makes sense there, and what the offline planner can do. */
+export const BENCH_EXAMPLES: Record<Lang, string[]> = {
+  en: [
+    "Tend the CNC: machine all the billets.",
+    "Machine one billet.",
+    "Put a billet in the reject bin.",
+    "How many billets are on the parts tray?",
+    "Undo that.",
+  ],
+  ms: [
+    "Proses semua bilet dalam mesin CNC.",
+    "Proses satu bilet.",
+    "Buang satu bilet ke tong reject.",
+    "Berapa bilet di dulang komponen?",
+    "Batal.",
+  ],
+  zh: [
+    "给机床上下料，把所有坯料加工完。",
+    "加工一个坯料。",
+    "把一个坯料放进废料箱。",
+    "零件盘上有几个坯料？",
+    "撤销。",
+  ],
+};
+
 export const UI: Record<Lang, Record<string, string>> = {
   en: {
     demoBanner: "Demo · Try Kata on our demo cell. Sign in to program your own cells.",
@@ -64,6 +89,9 @@ export const UI: Record<Lang, Record<string, string>> = {
     exported: "Program exported. Load it on the teach pendant and dry-run it at reduced speed first.",
     blocked: "I didn't run this plan.",
     reset: "Cell reset. Boxes are back on the conveyor and the billets are raw again.",
+    benchGreeting:
+      "This is a live bench cell: a UR3e on a riser, four raw billets on the parts tray, a CNC machine, a finished tray and a reject bin. Tell the arm what to do in English, BM or 中文, ask it about the cell, or tap an example.",
+    benchReset: "Cell reset. The billets are back on the parts tray, raw.",
     listening: "Listening…",
     micError: "I couldn't hear that. Check the microphone permission and try again.",
     fragileSlow: "The simulation slowed the arm to 250 mm/s while it carried the fragile box.",
@@ -88,6 +116,9 @@ export const UI: Record<Lang, Record<string, string>> = {
     exported: "Program dieksport. Muatkan ke teach pendant dan uji pada kelajuan rendah dahulu.",
     blocked: "Pelan ini tidak dijalankan.",
     reset: "Sel ditetapkan semula. Kotak kembali ke konveyor dan bilet kembali mentah.",
+    benchGreeting:
+      "Ini sel bangku secara langsung: UR3e di atas pelantar, empat bilet mentah di dulang komponen, mesin CNC, dulang siap dan tong reject. Beri arahan dalam BM, English atau 中文, tanya tentang sel, atau pilih contoh.",
+    benchReset: "Sel ditetapkan semula. Bilet kembali ke dulang komponen, mentah.",
     listening: "Sedang mendengar…",
     micError: "Tidak dapat mendengar. Semak kebenaran mikrofon dan cuba lagi.",
     fragileSlow: "Simulasi memperlahankan lengan ke 250 mm/s semasa membawa kotak mudah pecah.",
@@ -112,6 +143,9 @@ export const UI: Record<Lang, Record<string, string>> = {
     exported: "程序已导出。请先在示教器上以低速试运行。",
     blocked: "这个计划没有执行。",
     reset: "工作单元已重置，箱子回到传送带上，坯料恢复为毛坯。",
+    benchGreeting:
+      "这是一个实时工作台单元：一台装在垫高座上的UR3e，零件盘上有四个毛坯，还有一台数控机床、一个成品盘和一个废料箱。用中文、英文或马来文下指令、提问，或点一个示例。",
+    benchReset: "工作单元已重置，坯料回到零件盘上，恢复为毛坯。",
     listening: "正在聆听…",
     micError: "没有听清。请检查麦克风权限后再试。",
     fragileSlow: "搬运易碎箱时，仿真把速度降到了250 mm/s。",
