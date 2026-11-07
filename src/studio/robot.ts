@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ArmSpec } from "./arms.ts";
+import { BODY_Z, FINGER_T, FINGER_Z, fingerOffset, gripperSize } from "./gripper.ts";
 import { ARM, BASE_YAW, TOOL0_RPY, currentArm, type Joints } from "./kinematics.ts";
 
 // A Universal Robots e-Series arm (meshes from UR's ROS 2 description,
@@ -94,16 +95,24 @@ export class RobotModel {
       .catch(() => undefined);
   }
 
-  /** A compact adaptive two-finger gripper; fingers open along tool x. */
+  /**
+   * A parallel two-finger gripper sized to the arm: a coupling plate the size of
+   * the tool flange, a short adapter, and a body as wide as the finger stroke so
+   * the fingers always ride on it. Fingers open along tool x; the fingertip stays
+   * ARM.tool past the flange on every arm.
+   */
   private buildGripper(tool0: THREE.Object3D): void {
-    tool0.add(part(new THREE.CylinderGeometry(0.038, 0.038, 0.012, 40).rotateX(Math.PI / 2), ACCENT, [0, 0, 0.006]));
-    tool0.add(part(new THREE.CylinderGeometry(0.04, 0.034, 0.03, 40).rotateX(Math.PI / 2), GRIPPER, [0, 0, 0.027]));
-    tool0.add(part(new THREE.BoxGeometry(0.15, 0.06, 0.05), GRIPPER, [0, 0, 0.066]));
+    const r = this.arm.gripper.flangeRadius;
+    const { width, depth, fingerDepth } = gripperSize(this.arm);
+    const mid = (z: [number, number]) => (z[0] + z[1]) / 2;
+    tool0.add(part(new THREE.CylinderGeometry(r, r, 0.012, 40).rotateX(Math.PI / 2), ACCENT, [0, 0, 0.006]));
+    tool0.add(part(new THREE.CylinderGeometry(r, r * 0.85, BODY_Z[0] - 0.012, 40).rotateX(Math.PI / 2), GRIPPER, [0, 0, (0.012 + BODY_Z[0]) / 2]));
+    tool0.add(part(new THREE.BoxGeometry(width, depth, BODY_Z[1] - BODY_Z[0]), GRIPPER, [0, 0, mid(BODY_Z)]));
     for (const side of [-1, 1]) {
       const finger = new THREE.Group();
       finger.userData.side = side;
-      finger.add(part(new THREE.BoxGeometry(0.018, 0.05, 0.075), GRIPPER, [0, 0, 0.123]));
-      finger.add(part(new THREE.BoxGeometry(0.006, 0.045, 0.05), PAD, [-side * 0.012, 0, 0.13]));
+      finger.add(part(new THREE.BoxGeometry(2 * FINGER_T, fingerDepth, FINGER_Z[1] - FINGER_Z[0]), GRIPPER, [0, 0, mid(FINGER_Z)]));
+      finger.add(part(new THREE.BoxGeometry(0.006, depth * 0.75, 0.05), PAD, [-side * (FINGER_T + 0.003), 0, FINGER_Z[1] - 0.03]));
       this.fingers.push(finger);
       tool0.add(finger);
     }
@@ -113,8 +122,9 @@ export class RobotModel {
     this.rotors.forEach((r, i) => (r.rotation.z = q[i]));
   }
 
-  /** Distance between the finger pads, in metres. */
+  /** Distance between the finger pads, in metres, up to the gripper's stroke. */
   setGripper(opening: number): void {
-    for (const f of this.fingers) f.position.x = f.userData.side * (opening / 2 + 0.015);
+    const x = fingerOffset(this.arm, opening);
+    for (const f of this.fingers) f.position.x = f.userData.side * x;
   }
 }
