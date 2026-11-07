@@ -1,6 +1,7 @@
 import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
 import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, compactConveyor, isGrabbable, type Aabb, type ConveyorIO } from "./cell.ts";
 import { ARM, HOME, HOME_JOINTS, REACH, currentArm, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import { gripperBoxes } from "./gripper.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
 // Turns a validated plan into timed robot motion, checking reach, clearance,
@@ -143,7 +144,9 @@ export function buildProgram(plan: Plan, start: CellState): Program {
   const safeY = () => state.highestTop(holding ? [holding] : []) + heldH() + CLEARANCE;
 
   const clearOf = (tip: Pose, obstacles: Aabb[], label: string) => {
-    const shapes: Aabb[] = [pointBox(tip)];
+    // The fingertip, the gripper itself (closed on what it holds, otherwise open), and the held part.
+    const opening = holding ? KINDS[held()!.kind].d : currentArm().gripper.open;
+    const shapes: Aabb[] = [pointBox(tip), ...gripperBoxes(currentArm(), tip, opening)];
     if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind));
     for (const s of shapes) {
       if (obstacles.some((o) => overlaps(s, o))) {
