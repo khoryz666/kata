@@ -471,8 +471,10 @@ export class CellScene {
 
     // Column and spindle head at the back of the machine
     add(slab(0.14 * k, 0.95 * k, d * 0.7, body), cx - w / 2 - 0.07 * k, bed + (0.475 - 0.1) * k, cz);
-    // Parked high and to the back so the gripper can drop straight into the vise.
-    const arm = add(slab(0.24 * k, 0.08 * k, 0.1 * k, body), cx - w / 2 + 0.07 * k, bed + 0.8 * k, cz);
+    // Parked high and to the back so the gripper can drop straight into the vise. The head
+    // shrinks with the machine but the gripper doesn't, so its front stays 70 mm behind the vise.
+    const headX = Math.min(cx - w / 2 + 0.07 * k, cx - 0.07 - 0.12 * k);
+    const arm = add(slab(0.24 * k, 0.08 * k, 0.1 * k, body), headX, bed + 0.8 * k, cz);
     const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.03 * k, 0.02 * k, 0.18 * k, 24), trim);
     spindle.position.set(0.08 * k, -0.13 * k, 0);
     arm.add(spindle);
@@ -482,9 +484,13 @@ export class CellScene {
     this.hatch = add(slab(w, 0.012, d, glass), cx, wallTop + 0.006, cz);
     this.hatch.castShadow = false;
 
-    // Status beacon and the glow of the cut
+    // Status beacon on a base atop the front corner post, sized to the machine, and the glow of the cut
+    const s = Math.max(k, 0.5);
+    const postX = cx + w / 2 - 0.012;
+    const postZ = cz - d / 2 + 0.012;
+    add(new THREE.Mesh(new THREE.CylinderGeometry(0.02 * s, 0.022 * s, 0.02 * s, 20), trim), postX, wallTop + 0.012 + 0.01 * s, postZ);
     this.beacon = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.8 });
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.08, 20), this.beacon), cx + w / 2 - 0.04, wallTop + 0.05, cz - d / 2 + 0.04);
+    add(new THREE.Mesh(new THREE.CylinderGeometry(0.018 * s, 0.018 * s, 0.06 * s, 20), this.beacon), postX, wallTop + 0.012 + 0.05 * s, postZ);
     this.cutLight = new THREE.PointLight(0xffb27a, 0, 0.9, 2);
     this.cutLight.position.set(cx, bed + 0.12, cz);
     this.fixtures.add(this.cutLight);
