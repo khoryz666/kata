@@ -29,6 +29,20 @@ function renderSaver(): Plugin {
   };
 }
 
+// Production serves /demo from studio.html (see vercel.json); do the same in dev.
+function demoRoute(): Plugin {
+  return {
+    name: "demo-route",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        if (url.pathname === "/demo") req.url = `/studio.html${url.search}`;
+        next();
+      });
+    },
+  };
+}
+
 function localApi(): Plugin {
   return {
     name: "local-api",
@@ -86,7 +100,7 @@ export default defineConfig(({ mode }) => {
   Object.assign(process.env, loadEnv(mode, process.cwd(), ""));
 
   return {
-    plugins: [localApi(), renderSaver()],
+    plugins: [demoRoute(), localApi(), renderSaver()],
     server: { port: 4318 },
     preview: { port: 4318 },
     build: {
