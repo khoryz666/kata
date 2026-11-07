@@ -1,7 +1,9 @@
 import { PLAN_JSON_SCHEMA, validatePlan, type PlanRequest, type SceneDescription } from "../src/shared/plan.js";
+import { anonymousGate } from "./_lib/anon.js";
 import { generateJson, geminiConfigured } from "./_lib/gemini.js";
 import { clientIp, json, readJson } from "./_lib/http.js";
 import { allow } from "./_lib/ratelimit.js";
+import { redisConfigured } from "./_lib/redis.js";
 import { caller, supabaseConfigured } from "./_lib/supabase.js";
 
 const SYSTEM = `You are the task planner inside Seventh Axis, a tool that lets factory staff in Malaysia program a robot arm in plain language.
@@ -46,14 +48,26 @@ Rules:
 Respond with JSON only.`;
 
 export async function GET(): Promise<Response> {
-  return json({ ai: await geminiConfigured() });
+  // "anon" tells the public demo whether anonymous planning is switched on (it needs Redis).
+  return json({ ai: await geminiConfigured(), anon: redisConfigured() });
 }
 
 export async function POST(req: Request): Promise<Response> {
   if (!(await geminiConfigured())) return json({ error: "planner_unconfigured" }, 503);
-  // Only people on the access list may use the planner (and spend Gemini quota).
-  if (!supabaseConfigured() || !(await caller(req))) return json({ error: "unauthorized" }, 401);
-  if (!(await allow("plan", clientIp(req), 30, 600))) return json({ error: "rate_limited" }, 429);
+  const ip = clientIp(req);
+  const user = supabaseConfigured() ? await caller(req) : null;
+  if (user) {
+    // People on the access list get the planner with the usual limit.
+    if (!(await allow("plan", ip, 30, 600))) return json({ error: "rate_limited" }, 429);
+  } else {
+    // Everyone else is the public demo: tighter limits per visitor and per day, and only with Redis to enforce them.
+    const verdict = await anonymousGate(redisConfigured(), [
+      () => allow("plan-anon", ip, 10, 600),
+      () => allow("plan-anon-day", "all", 500, 86400),
+    ]);
+    if (verdict === "unauthorized") return json({ error: "unauthorized" }, 401);
+    if (verdict === "rate_limited") return json({ error: "rate_limited" }, 429);
+  }
 
   let body: PlanRequest;
   try {
