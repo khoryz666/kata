@@ -35,9 +35,14 @@
           <button type="button" data-lang="zh" aria-pressed="false">中文</button>
         </div>
         <button type="button" class="ghost" id="reset">Reset cell</button>
-        <a class="pill" href="https://seventh-axis.vercel.app/book">Book a demo</a>
+        <a class="pill" href="https://seventh-axis.vercel.app/book">Talk to us</a>
       </div>
     </header>
+    <!-- Public demo only: main.ts fills and shows this on /demo. -->
+    <div class="demo-banner" id="demo-banner" hidden>
+      <span class="demo-banner__text"></span>
+      <a href="/app"></a>
+    </div>
 
     <main class="layout">
       <section class="viewport" aria-label="Simulated robot cell">
