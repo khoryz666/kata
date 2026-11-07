@@ -6,6 +6,7 @@ import { orbDots } from "../shared/orb.ts";
 import { initConsent } from "../site/consent.ts";
 import type { Lang, Plan } from "../shared/plan.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, type CellDefinition, type ObjectState } from "./cell.ts";
+import { isDemo } from "./demo.ts";
 import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
 import { plan, plannerMode, type PlannerMode } from "./planner.ts";
@@ -139,6 +140,7 @@ function setLang(next: Lang): void {
     b.setAttribute("aria-pressed", String(b.dataset.lang === next));
   });
   els.input.placeholder = UI[next].placeholder;
+  if (isDemo) renderDemoBanner();
   els.examples.replaceChildren(
     ...EXAMPLES[next].map((text) => {
       const b = document.createElement("button");
@@ -154,6 +156,14 @@ function setLang(next: Lang): void {
 document.querySelectorAll<HTMLButtonElement>(".lang button").forEach((b) => {
   b.addEventListener("click", () => setLang(b.dataset.lang as Lang));
 });
+
+// Public demo: a slim banner pointing to sign-in, in the visitor's language.
+function renderDemoBanner(): void {
+  const banner = $("demo-banner");
+  banner.hidden = false;
+  banner.querySelector(".demo-banner__text")!.textContent = UI[lang].demoBanner;
+  banner.querySelector("a")!.textContent = UI[lang].demoSignIn;
+}
 
 // Planning and simulation
 async function send(instruction: string): Promise<void> {
@@ -190,7 +200,9 @@ async function send(instruction: string): Promise<void> {
     result = lastBefore ? planUndo(lastBefore, start, l) : planUndo(start, start, l);
   } else {
     const thinking = addBot(UI[lang].thinking, { thinking: true });
-    result = await plan({ instruction, scene: start.describe(), history: history.slice(-6) }, mode);
+    result = await plan({ instruction, scene: start.describe(), history: history.slice(-6) }, mode, () => {
+      if (isDemo) addBot(UI[lang].demoBusy);
+    });
     thinking.remove();
   }
   history.push({ role: "user", text: instruction });
