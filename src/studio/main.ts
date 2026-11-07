@@ -7,7 +7,7 @@ import { initConsent } from "../site/consent.ts";
 import type { Lang, Plan } from "../shared/plan.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, type CellDefinition, type ObjectState } from "./cell.ts";
 import { isDemo } from "./demo.ts";
-import { EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
+import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
 import { plan, plannerMode, type PlannerMode } from "./planner.ts";
 import { initPhysics } from "./physics.ts";
@@ -132,6 +132,11 @@ function scrollLog(): void {
   els.log.scrollTop = els.log.scrollHeight;
 }
 
+// The open cell ("demo" is cell 1, "bench" the UR3e bench): the greeting, reset text and examples follow it.
+let cellKey = "demo";
+const onBench = () => cellKey === "bench";
+const greeting = () => UI[lang][onBench() ? "benchGreeting" : "greeting"];
+
 // Language
 function setLang(next: Lang): void {
   lang = next;
@@ -142,7 +147,7 @@ function setLang(next: Lang): void {
   els.input.placeholder = UI[next].placeholder;
   if (isDemo) renderDemoBanner();
   els.examples.replaceChildren(
-    ...EXAMPLES[next].map((text) => {
+    ...(onBench() ? BENCH_EXAMPLES : EXAMPLES)[next].map((text) => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = text;
@@ -473,7 +478,7 @@ els.reset.addEventListener("click", () => {
   setPlayable(false);
   for (const el of Object.values(els.stats)) setStat(el, "–");
   history.length = 0;
-  addBot(UI[lang].reset);
+  addBot(UI[lang][onBench() ? "benchReset" : "reset"]);
 });
 
 // Cell and arm: the UR10e palletising cell or the UR3e bench, kept in the link (?cell=bench).
@@ -482,12 +487,15 @@ const cellPick = document.querySelector<HTMLSelectElement>("#cell-pick")!;
 function chooseCell(key: string): void {
   const def = CELLS[key] ?? DEFAULT_CELL;
   cellPick.value = CELLS[key] ? key : "demo";
+  cellKey = cellPick.value;
+  setLang(lang);
   scene.setCell(def, new CellState(def.objects));
   document.querySelector("#arm-chip")!.textContent = `Digital twin · ${def.arm ?? "UR10e"}`;
   els.reset.click();
 }
 cellPick.addEventListener("change", () => {
   chooseCell(cellPick.value);
+  addBot(greeting());
   const url = new URL(location.href);
   if (cellPick.value === "demo") url.searchParams.delete("cell");
   else url.searchParams.set("cell", cellPick.value);
@@ -708,7 +716,7 @@ initConsent();
 // Real rigid-body physics for throws; plans fall back to ideal arcs until it has loaded.
 void initPhysics();
 setLang("en");
-addBot(UI.en.greeting);
+addBot(greeting());
 setPlayable(false);
 
 plannerMode().then((m) => {
