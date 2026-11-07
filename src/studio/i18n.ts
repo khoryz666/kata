@@ -52,6 +52,9 @@ export const EXAMPLES: Record<Lang, string[]> = {
 
 export const UI: Record<Lang, Record<string, string>> = {
   en: {
+    demoBanner: "Demo · Try Kata on our demo cell. Sign in to program your own cells.",
+    demoSignIn: "Sign in",
+    demoBusy: "The demo's AI planner is busy; using the offline planner.",
     placeholder: "Tell the robot what to do…",
     thinking: "Planning…",
     greeting:
@@ -73,6 +76,9 @@ export const UI: Record<Lang, Record<string, string>> = {
     busy: "Production is running. Say “stop” first, then give me the next job.",
   },
   ms: {
+    demoBanner: "Demo · Cuba Kata pada sel demo kami. Log masuk untuk memprogram sel anda sendiri.",
+    demoSignIn: "Log masuk",
+    demoBusy: "Perancang AI demo sedang sibuk; menggunakan perancang luar talian.",
     placeholder: "Beritahu robot apa yang perlu dibuat…",
     thinking: "Sedang merancang…",
     greeting:
@@ -94,6 +100,9 @@ export const UI: Record<Lang, Record<string, string>> = {
     busy: "Pengeluaran sedang berjalan. Kata “berhenti” dahulu, kemudian beri tugas seterusnya.",
   },
   zh: {
+    demoBanner: "演示 · 在我们的演示单元上试用 Kata。登录后可为您自己的单元编程。",
+    demoSignIn: "登录",
+    demoBusy: "演示的 AI 规划器正忙；改用离线规划器。",
     placeholder: "告诉机器人要做什么…",
     thinking: "正在规划…",
     greeting:
