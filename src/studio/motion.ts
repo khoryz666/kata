@@ -221,6 +221,9 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     if (s.op === "home") {
       commands.push({ kind: "comment", text: `${pad(index)} HOME` });
       rise();
+      // Above home height (a tall stack), cross over first so the open fingers don't sweep the stack.
+      const over = { ...HOME, y: pose.y };
+      if (pose.y > HOME.y + 1e-3 && lineInReach(pose, over)) moveL(over, false);
       moveJ(HOME);
     } else if (s.op === "pick") {
       commands.push({ kind: "comment", text: `${pad(index)} PICK ${s.object}` });
@@ -474,6 +477,16 @@ function pad(i: number): string {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+/** Whether a straight move stays in reach, sampled as moveL samples it. */
+function lineInReach(from: Pose, to: Pose): boolean {
+  const samples = Math.max(2, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) / 0.02));
+  for (let i = 1; i <= samples; i++) {
+    const t = i / samples;
+    if (!solveIK({ x: lerp(from.x, to.x, t), y: lerp(from.y, to.y, t), z: lerp(from.z, to.z, t), yaw: to.yaw })) return false;
+  }
+  return true;
 }
 
 function pointBox(p: Pose): Aabb {
