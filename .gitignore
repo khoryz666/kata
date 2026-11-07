@@ -12,3 +12,4 @@ bookings-*.csv
 .waitlist-dev.jsonl
 .bookings-dev.jsonl
 tools/renders/
+.agents/
