@@ -153,12 +153,13 @@ export const DEFAULT_CELL: CellDefinition = {
     {
       id: "pallet_a", kind: "pallet", label: "Pallet A", labelMs: "Palet A", labelZh: "A号托盘",
       center: [0.72, 0.36], size: [PALLET_SIZE[0], PALLET_SIZE[1]], surface: -0.45, maxLayers: 4, accepts: ["box", "crate"],
-      slots: [[0.58, 0.25], [0.86, 0.25], [0.58, 0.47], [0.86, 0.47]],
+      // 250 mm apart across the gripper, so its open fingers clear the next stack.
+      slots: [[0.58, 0.25], [0.86, 0.25], [0.58, 0.5], [0.86, 0.5]],
     },
     {
       id: "pallet_b", kind: "pallet", label: "Pallet B", labelMs: "Palet B", labelZh: "B号托盘",
       center: [-0.72, 0.36], size: [PALLET_SIZE[0], PALLET_SIZE[1]], surface: -0.45, maxLayers: 4, accepts: ["box", "crate"],
-      slots: [[-0.58, 0.25], [-0.86, 0.25], [-0.58, 0.47], [-0.86, 0.47]],
+      slots: [[-0.58, 0.25], [-0.86, 0.25], [-0.58, 0.5], [-0.86, 0.5]],
     },
     {
       id: "reject_bin", kind: "bin", label: "Reject bin", labelMs: "Tong reject", labelZh: "废料箱",
@@ -194,22 +195,24 @@ export const BENCH_CELL: CellDefinition = {
     {
       // "parts_table", like cell 1's, so the offline planner tends the CNC here too.
       id: "parts_table", kind: "table", label: "Parts tray", labelMs: "Dulang komponen", labelZh: "零件盘",
-      center: [0.27, -0.13], size: [0.2, 0.2], surface: -0.25, maxLayers: 1, accepts: ["billet"],
-      slots: [[0.22, -0.18], [0.32, -0.18], [0.22, -0.08], [0.32, -0.08]],
+      // Nests 140 mm apart across the gripper (z), so the open fingers clear the next billet.
+      center: [0.27, -0.13], size: [0.2, 0.26], surface: -0.25, maxLayers: 1, accepts: ["billet"],
+      slots: [[0.22, -0.2], [0.32, -0.2], [0.22, -0.06], [0.32, -0.06]],
     },
     {
       id: "done_tray", kind: "table", label: "Finished tray", labelMs: "Dulang siap", labelZh: "成品盘",
-      center: [0.27, 0.15], size: [0.2, 0.2], surface: -0.25, maxLayers: 1, accepts: ["billet"],
-      slots: [[0.22, 0.1], [0.32, 0.1], [0.22, 0.2], [0.32, 0.2]],
+      center: [0.27, 0.15], size: [0.2, 0.26], surface: -0.25, maxLayers: 1, accepts: ["billet"],
+      slots: [[0.22, 0.08], [0.32, 0.08], [0.22, 0.22], [0.32, 0.22]],
     },
     {
       id: "cnc", kind: "machine", label: "CNC machine", labelMs: "Mesin CNC", labelZh: "数控机床",
-      center: [-0.3, -0.08], size: [0.2, 0.18], surface: -0.25, wallTop: -0.13, maxLayers: 1, accepts: ["billet"],
+      // Deep enough inside the guard for the open fingers.
+      center: [-0.3, -0.08], size: [0.2, 0.22], surface: -0.25, wallTop: -0.13, maxLayers: 1, accepts: ["billet"],
       slots: [[-0.3, -0.08]],
     },
     {
       id: "reject_bin", kind: "bin", label: "Reject bin", labelMs: "Tong reject", labelZh: "废料箱",
-      center: [-0.24, 0.2], size: [0.26, 0.14], surface: -0.36, wallTop: -0.24, maxLayers: 1, accepts: ["billet"],
+      center: [-0.24, 0.2], size: [0.26, 0.22], surface: -0.36, wallTop: -0.24, maxLayers: 1, accepts: ["billet"],
       slots: [[-0.3, 0.2], [-0.18, 0.2]],
     },
   ],
