@@ -26,6 +26,9 @@ export interface ArmSpec {
   /** Mesh offsets per link: [x, y, z], [roll, pitch, yaw]. */
   visual: Record<string, [Xyz, Xyz]>;
   mesh: string;
+  /** The parallel gripper Kata fits: widest finger opening (it must clear the widest part this arm
+   *  handles), and the radius of the arm's tool flange, which the gripper's coupling plate matches. */
+  gripper: { open: number; flangeRadius: number };
   /** Built-in 6-axis sensor at the tool flange (every e-Series arm has one). */
   ft: {
     /** Force range, N, and accuracy, N. */
@@ -75,6 +78,8 @@ export const ARMS: Record<ArmModel, ArmSpec> = {
     joints: chain(0.1807, 0.6127, 0.57155, 0.17415, 0.11985, 0.11655),
     visual: visual(0.1762, 0.0393, -0.135, -0.12, [0, -0.0005, -0.1168]),
     mesh: "/models/ur10e.glb",
+    // Jaws set to open 230 mm: the 200 mm boxes and crate plus 15 mm a side.
+    gripper: { open: 0.23, flangeRadius: 0.0448 },
     ft: { forceRange: 100, forceAccuracy: 5.5, torqueRange: 10, torqueAccuracy: 0.5 },
   },
   UR3e: {
@@ -88,6 +93,8 @@ export const ARMS: Record<ArmModel, ArmSpec> = {
     joints: chain(0.15185, 0.24355, 0.2132, 0.13105, 0.08535, 0.0921),
     visual: visual(0.12, 0.027, -0.104, -0.08535, [0, 0, -0.0921]),
     mesh: "/models/ur3e.glb",
+    // Jaws set to open 120 mm: the 90 mm billets plus 15 mm a side.
+    gripper: { open: 0.12, flangeRadius: 0.0313 },
     ft: { forceRange: 30, forceAccuracy: 3.5, torqueRange: 10, torqueAccuracy: 0.1 },
   },
 };
