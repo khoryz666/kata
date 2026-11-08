@@ -4,6 +4,7 @@ import "../styles/app.css";
 import { rememberNext } from "../app/access.ts";
 import { ago, busy, field, h, toast } from "../app/dom.ts";
 import { ApiError, api, db } from "../app/supabase.ts";
+import { SAFEGUARDING, type CellDefinition, type Safeguarding } from "../studio/cell.ts";
 
 // Access and API keys for Kata and Heimdall. Only admins (allowed_emails.admin) get
 // past api/admin.ts; everyone else is sent to sign in or told they can't manage it.
@@ -26,6 +27,18 @@ interface Entry {
   added_at: string | null;
   account: boolean;
   last_sign_in_at: string | null;
+}
+
+interface Validation {
+  id: string;
+  safeguarding: Safeguarding;
+  risk_assessment_ref: string;
+  integrator: string;
+  validated_on: string;
+  safety_checksum: string;
+  submitted_at: string;
+  orgs: { name: string } | null;
+  cells: { name: string; definition: CellDefinition } | null;
 }
 
 const PRODUCTS = [
@@ -79,6 +92,7 @@ async function render(): Promise<void> {
         h("h1", {}, "Access"),
         h("p", {}, "Who can sign in to Kata and Heimdall. Changes apply on their next page load."),
       ),
+      await validationsSection(),
       addForm(),
       h("h2", { class: "access__title" }, `On the list (${listed.length})`),
       h("ul", { class: "access" }, ...listed.map((e) => row(e, me))),
@@ -93,6 +107,142 @@ async function render(): Promise<void> {
       h("ul", { class: "access keys" }, ...keys.map(keyRow)),
     ),
   );
+}
+
+/** Cell validations waiting for review. Approving or rejecting needs an authenticator code. */
+async function validationsSection(): Promise<HTMLElement> {
+  const title = h("h2", { class: "access__title" }, "Cell validations");
+  let validations: Validation[];
+  try {
+    ({ validations } = await api<{ validations: Validation[] }>("validations", { action: "pending" }));
+  } catch (e) {
+    return h("section", { class: "validations" }, title, h("p", { class: "muted" }, `Couldn't load the validations: ${(e as Error).message}`));
+  }
+  return h(
+    "section",
+    { class: "validations" },
+    title,
+    h("p", { class: "muted" }, "On-site safety validations submitted by workspaces. A real robot only runs a cell that has an approved one."),
+    validations.length ? h("ul", { class: "access validations__list" }, ...validations.map(validationRow)) : h("p", { class: "muted" }, "Nothing waiting for review."),
+  );
+}
+
+function validationRow(v: Validation): HTMLLIElement {
+  const def = v.cells?.definition;
+  const facts: [string, string][] = [
+    ["Safeguarding", SAFEGUARDING[v.safeguarding]?.label ?? v.safeguarding],
+    ["Arm", def?.arm ?? "UR10e"],
+    ["Stations", String(def?.stations.length ?? 0)],
+    ["Risk assessment", v.risk_assessment_ref],
+    ["Validated by", v.integrator],
+    ["Validated on", v.validated_on],
+    ["Safety checksum", v.safety_checksum],
+    ["Submitted", ago(v.submitted_at)],
+  ];
+  const note = h("input", { type: "text", maxlength: 500, placeholder: "Reason (required to reject)", "aria-label": "Review note" });
+  const approve = h("button", { type: "button", class: "btn btn--small btn--signal" }, "Approve");
+  const reject = h("button", { type: "button", class: "btn btn--small btn--outline" }, "Reject");
+  const panel = h("div", { class: "mfa" });
+
+  const decide = (button: HTMLButtonElement, decision: "approved" | "rejected") => {
+    if (decision === "rejected" && note.value.trim().length < 3) {
+      toast("Say why you're rejecting it.", "bad");
+      return;
+    }
+    void busy(button, "Confirming…", async () => {
+      await secondFactor(panel);
+      await api("validations", { action: "review", id: v.id, decision, note: note.value });
+      toast(decision === "approved" ? "Validation approved" : "Validation rejected");
+      await render();
+    });
+  };
+  approve.addEventListener("click", () => decide(approve, "approved"));
+  reject.addEventListener("click", () => decide(reject, "rejected"));
+
+  return h(
+    "li",
+    { class: "validation-row" },
+    h(
+      "span",
+      { class: "access__who" },
+      h("strong", {}, `${v.orgs?.name ?? "Unknown workspace"} · ${v.cells?.name ?? "Deleted cell"}`),
+      h("dl", { class: "validation__facts" }, ...facts.flatMap(([k, val]) => [h("dt", {}, k), h("dd", {}, val)])),
+    ),
+    h("span", { class: "keys__edit" }, note, approve, reject),
+    panel,
+  );
+}
+
+/**
+ * Makes sure the session is at aal2 before a review. Enrols an authenticator app if the admin
+ * has none, otherwise asks for a code. Resolves once verified; rejects if cancelled.
+ */
+async function secondFactor(panel: HTMLElement): Promise<void> {
+  const { data: level } = await db.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (level?.currentLevel === "aal2") return;
+  const { data: factors, error } = await db.auth.mfa.listFactors();
+  if (error) throw error;
+
+  let factorId = factors.totp[0]?.id;
+  let setup: HTMLElement | null = null;
+  if (!factorId) {
+    // An enrolment that was never finished would block a new one.
+    for (const f of factors.all) if (f.factor_type === "totp" && f.status === "unverified") await db.auth.mfa.unenroll({ factorId: f.id });
+    const { data, error: enrolError } = await db.auth.mfa.enroll({ factorType: "totp" });
+    if (enrolError) throw enrolError;
+    factorId = data.id;
+    setup = h(
+      "div",
+      { class: "mfa__setup" },
+      h("p", {}, "Scan this with an authenticator app, or type in the secret, then enter the 6-digit code it shows."),
+      h("img", { src: data.totp.qr_code, alt: "QR code to add Seventh Axis to your authenticator app", width: 180, height: 180 }),
+      h("p", {}, "Secret: ", h("code", {}, data.totp.secret)),
+    );
+  }
+  await askCode(panel, factorId, setup);
+  panel.replaceChildren();
+}
+
+function askCode(panel: HTMLElement, factorId: string, setup: HTMLElement | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, "aria-label": "6-digit code", placeholder: "123456" });
+    const problem = h("p", { class: "issues", hidden: true });
+    const verify = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Verify");
+    const cancel = h("button", { type: "button", class: "linklike" }, "Cancel");
+    cancel.addEventListener("click", () => {
+      panel.replaceChildren();
+      reject(new Error("Cancelled."));
+    });
+    const form = h(
+      "form",
+      {
+        class: "mfa__form",
+        onsubmit: async (e: Event) => {
+          e.preventDefault();
+          problem.hidden = true;
+          await busy(verify, "Checking…", async () => {
+            const { data: challenge, error: challengeError } = await db.auth.mfa.challenge({ factorId });
+            if (challengeError) throw challengeError;
+            const { error: verifyError } = await db.auth.mfa.verify({ factorId, challengeId: challenge.id, code: code.value.trim() });
+            if (verifyError) {
+              problem.textContent = verifyError.message;
+              problem.hidden = false;
+              code.select();
+              return;
+            }
+            resolve();
+          });
+        },
+      },
+      h("p", {}, setup ? "Set up your second factor" : "Confirm with your authenticator app"),
+      setup,
+      field("Code", code),
+      problem,
+      h("div", { class: "row" }, verify, cancel),
+    );
+    panel.replaceChildren(form);
+    code.focus();
+  });
 }
 
 function keyRow(k: Key): HTMLLIElement {
