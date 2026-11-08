@@ -2,10 +2,11 @@ import type { ArmSpec } from "./arms.ts";
 import type { Aabb } from "./cell.ts";
 import { ARM, type Pose } from "./kinematics.ts";
 
-// The parallel two-finger gripper, one set of numbers for both the 3D model
-// (robot.ts) and the collision check (motion.ts). Heights run along the tool
-// from the flange; the fingertip is ARM.tool below it. Fingers open along the
-// tool's x axis, which the pose's yaw turns about +y.
+// The grippers, one set of numbers for both the 3D model (robot.ts) and the
+// collision check (motion.ts): a parallel two-finger gripper, and a vacuum plate
+// for boxes. Heights run along the tool from the flange; the fingertips or the
+// cups' faces are ARM.tool below it. Fingers open along the tool's x axis, which
+// the pose's yaw turns about +y; a vacuum plate's `plate[0]` runs along it too.
 
 /** Finger half-thickness, and pad face to finger centre, metres. */
 export const FINGER_T = 0.009;
@@ -13,6 +14,11 @@ export const FINGER_GAP = 0.015;
 /** Finger and body extents along the tool, from the flange, metres. */
 export const FINGER_Z: [number, number] = [ARM.tool - 0.075, ARM.tool];
 export const BODY_Z: [number, number] = [0.041, 0.091];
+/** Vacuum: the generator block down to the plate, the plate, and the cups below it. */
+export const VACUUM_BODY: [number, number] = [0.09, 0.07];
+export const PLATE_Z: [number, number] = [0.12, 0.135];
+export const CUP_Z: [number, number] = [PLATE_Z[1], ARM.tool];
+export const CUP_R = 0.022;
 
 export interface GripperSize {
   /** Body width along the finger axis: the full stroke plus both fingers. */
@@ -52,6 +58,14 @@ export function gripperBoxes(arm: ArmSpec, tip: Pose, opening: number): Aabb[] {
     // Up from the fingertip: a part at z from the flange sits ARM.tool - z above it.
     return { min: [cx - hx, tip.y + ARM.tool - z[1], cz - hz], max: [cx + hx, tip.y + ARM.tool - z[0], cz + hz] };
   };
+  if (arm.gripper.kind === "vacuum") {
+    const [along, across] = arm.gripper.plate!;
+    return [
+      box(0, along / 2, across / 2, [PLATE_Z[0], CUP_Z[1]]),
+      box(0, VACUUM_BODY[0] / 2, VACUUM_BODY[1] / 2, [BODY_Z[0], PLATE_Z[0]]),
+      box(0, r, r, [0, BODY_Z[0]]),
+    ];
+  }
   const f = fingerOffset(arm, opening);
   return [
     box(-f, FINGER_T, fingerDepth / 2, FINGER_Z),
