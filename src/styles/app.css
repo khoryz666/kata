@@ -1196,3 +1196,15 @@ code {
   width: 10ch;
   letter-spacing: 0.2em;
 }
+
+/* Scanner cells: ISO 13855 inputs and the worked result */
+.scanner {
+  display: grid;
+  gap: 10px;
+}
+
+.scanner__result {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mist);
+}
