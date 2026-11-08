@@ -27,6 +27,10 @@ export const TOUCH_N = 15;
 export const TOUCH_FRAGILE_N = 8;
 /** How far past the expected surface a touchdown may go before giving up, m. */
 export const TOUCH_OVERSHOOT = 0.01;
+/** A touchdown crawls only the last this-many metres; the approach above it runs at approach speed. */
+export const TOUCH_FROM = 0.015;
+/** A part dropped into a bin is let go with its underside this far over the walls, m. */
+const DROP_CLEAR = 0.05;
 /** Lift after gripping, before weighing, m. */
 const WEIGH_LIFT = 0.03;
 const WEIGH_TIME = 0.3;
@@ -146,21 +150,26 @@ export function buildProgram(plan: Plan, start: CellState): Program {
   const speed = () => (gentle() ? FRAGILE_SPEED : planSpeed);
   const safeY = () => state.highestTop(holding ? [holding] : []) + heldH() + CLEARANCE;
 
-  const clearOf = (tip: Pose, obstacles: Aabb[], label: string) => {
+  const hit = (label: string) => {
+    const key = `${step}:${label}`;
+    if (!collided.has(key)) {
+      collided.add(key);
+      issues.push({ step, kind: "collision", detail: label });
+    }
+  };
+
+  /** The arm at joints q (fingertip at tip) against the cell, and its gripper and load against its own upper arm. */
+  const clearOf = (tip: Pose, q: Joints, obstacles: Aabb[], label: string) => {
     // The fingertip, the gripper itself (closed on what it holds, otherwise open), and the held part.
     const opening = holding ? KINDS[held()!.kind].d : currentArm().gripper.open;
     const shapes: Aabb[] = [pointBox(tip), ...gripperBoxes(currentArm(), tip, opening)];
     if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind));
-    for (const s of shapes) {
-      if (obstacles.some((o) => overlaps(s, o))) {
-        const key = `${step}:${label}`;
-        if (!collided.has(key)) {
-          collided.add(key);
-          issues.push({ step, kind: "collision", detail: label });
-        }
-        return;
-      }
-    }
+    if (shapes.some((s) => obstacles.some((o) => overlaps(s, o)))) return hit(label);
+    // The links themselves: upper arm, forearm and wrists.
+    const links = armBoxes(q);
+    if (links.some((l) => obstacles.some((o) => orientedOverlaps(l, o.min, o.max, EPS)))) return hit(label);
+    const upper = links.find((l) => l.link === "upperarm")!;
+    if (shapes.slice(1).some((s) => orientedOverlaps(upper, s.min, s.max, EPS))) hit(label);
   };
 
   const moveL = (to: Pose, slow: boolean, ignore: string[] = [], contact?: { object: string; limit: number }) => {
@@ -171,11 +180,12 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     for (let i = 1; i <= samples; i++) {
       const t = i / samples;
       const p = { x: lerp(pose.x, to.x, t), y: lerp(pose.y, to.y, t), z: lerp(pose.z, to.z, t), yaw: to.yaw };
-      if (!solveIK(p)) {
+      const q = solveIK(p);
+      if (!q) {
         issues.push({ step, kind: "reach", detail: "out of reach" });
         return;
       }
-      clearOf(p, obstacles, "linear move");
+      clearOf(p, q, obstacles, "linear move");
       if (i % 3 === 0 || i === samples) path.push([p.x, p.y, p.z]);
     }
     if (gentle()) notes.add("fragile_slow");
@@ -204,8 +214,9 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     const dq = jointDistance(joints, target);
     const samples = Math.max(4, Math.ceil(dq / 0.05));
     for (let i = 1; i <= samples; i++) {
-      const p = forward(lerpJoints(joints, target, i / samples));
-      clearOf(p, obstacles, "joint move");
+      const q = lerpJoints(joints, target, i / samples);
+      const p = forward(q);
+      clearOf(p, q, obstacles, "joint move");
       if (i % 2 === 0 || i === samples) path.push([p.x, p.y, p.z]);
     }
     if (gentle()) notes.add("fragile_slow");
@@ -303,10 +314,28 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       const [x, y, z] = CellState.centreAt(s.location, target.slot, target.layer, obj.kind);
       const top = y + KINDS[obj.kind].h / 2;
       rise();
+      const bin = currentCell().stations.find((st) => st.id === s.location && st.kind === "bin");
+      if (bin) {
+        // Rejects are dropped, as at a real reject station: let go with the part's underside just over
+        // the walls rather than reach the wrist down inside past them, and the part falls into its place.
+        const h = KINDS[obj.kind].h;
+        const releaseY = Math.max(stationWallTop(bin) + DROP_CLEAR + h - ARM.grip, top - ARM.grip);
+        moveJ({ x, y: Math.max(safeY(), releaseY), z, yaw: 0 });
+        moveL({ x, y: releaseY, z, yaw: 0 }, true);
+        const from: [number, number, number] = [x, heldCentreY(releaseY, h), z];
+        const flight = Math.sqrt((2 * Math.max(0, from[1] - y)) / G);
+        segments.push({ kind: "throw", object: obj.id, from, to: [x, y, z], rest: [x, y, z], apex: from[1], flight, spin: 0, yaw: 0, landing: { location: s.location, ...target }, duration: flight, step });
+        commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
+        state.move(obj.id, s.location, target.slot, target.layer);
+        holding = null;
+        return;
+      }
       moveJ({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 });
+      // Down at approach speed to just above the surface, then the force-limited crawl for the rest.
+      moveL({ x, y: top - ARM.grip + TOUCH_FROM, z, yaw: 0 }, true);
       moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true, [], { object: obj.id, limit: touchLimit(Boolean(obj.fragile)) });
       segments.push({ kind: "release", object: obj.id, location: s.location, ...target, duration: GRIP_TIME, step });
-      commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, { kind: "payload", kg: 0 });
+      commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
       state.move(obj.id, s.location, target.slot, target.layer);
       holding = null;
       // The fingers start around the box they just let go of.
