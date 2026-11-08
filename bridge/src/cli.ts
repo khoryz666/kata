@@ -9,7 +9,8 @@
 // The host defaults to $ROBOT_HOST, then the robot's saved host (serve), then 127.0.0.1 (URSim).
 
 import { readFileSync } from "node:fs";
-import { CONFIG_PATH, loadConfig, pair, serve } from "./agent.ts";
+import { createInterface } from "node:readline";
+import { CONFIG_PATH, loadConfig, pair, serve, type Confirm } from "./agent.ts";
 import { Robot, type RobotState } from "./robot.ts";
 import { verify } from "./verify.ts";
 
@@ -26,6 +27,32 @@ const describe = (s: RobotState) =>
   `tcp     ${s.tcp.slice(0, 3).map((v) => (v * 1000).toFixed(1)).join("  ")} mm\n` +
   `force   ${s.force.slice(0, 3).map((v) => v.toFixed(1)).join("  ")} N · torque ${s.force.slice(3).map((v) => v.toFixed(2)).join("  ")} Nm`;
 
+/**
+ * The start confirmation at this PC: the operator types START. Without a console (a service
+ * or a redirected input) nobody can answer, so every run is refused.
+ */
+const confirmAtConsole: Confirm = (question, until, signal) =>
+  new Promise((resolve) => {
+    if (!process.stdin.isTTY) {
+      console.log(`${stamp()} No console to confirm at: refusing. Run the bridge in a terminal at the cell.`);
+      return resolve(false);
+    }
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const finish = (ok: boolean, why?: string) => {
+      clearTimeout(timer);
+      rl.close();
+      if (why) console.log(`${stamp()} ${why}`);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false, "Approval expired before anyone confirmed."), Math.max(0, until.getTime() - Date.now()));
+    signal.addEventListener("abort", () => finish(false, "Cancelled: a stop was sent."), { once: true });
+    rl.question(`
+${question}
+Type START and press Enter to run, anything else to refuse: `, (answer) =>
+      finish(answer.trim() === "START", answer.trim() === "START" ? undefined : "Refused at the bridge PC."),
+    );
+  });
+
 async function main(): Promise<void> {
   if (!cmd || !COMMANDS.includes(cmd)) {
     const usage = readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(0, 9);
@@ -41,7 +68,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "serve") {
-    const shutdown = await serve(loadConfig(), hostArg ?? process.env.ROBOT_HOST, (m) => console.log(`${stamp()} ${m}`));
+    const shutdown = await serve(loadConfig(), hostArg ?? process.env.ROBOT_HOST, (m) => console.log(`${stamp()} ${m}`), confirmAtConsole);
     const quit = async () => {
       console.log(`${stamp()} Going offline`);
       await shutdown();
