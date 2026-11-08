@@ -4,6 +4,8 @@
 
 import { randomUUID } from "node:crypto";
 import { APPROVAL_TTL_MS, sha256, signApproval } from "../src/shared/approval.js";
+import { SAFEGUARDING, safeguardingOf, type CellDefinition } from "../src/studio/cell.js";
+import { maxLinearSpeed } from "../src/studio/urscript.js";
 import { json, readJson } from "./_lib/http.js";
 import { UUID, admin, caller, roleIn, supabaseConfigured } from "./_lib/supabase.js";
 
@@ -38,6 +40,11 @@ export async function POST(req: Request): Promise<Response> {
   const { data: cell } = program.cell_id ? await db.from("cells").select("definition").eq("id", program.cell_id).maybeSingle() : { data: null };
   const arm = (cell?.definition as { arm?: string } | null)?.arm ?? "UR10e";
   if (robot.model !== arm) return json({ error: "wrong_arm", detail: `This program was planned for a ${arm}; the robot is a ${robot.model}.` }, 409);
+  // Belt and braces: the script itself must keep to the cell's safeguarding speed limit.
+  const guarding = SAFEGUARDING[safeguardingOf((cell?.definition ?? {}) as CellDefinition)];
+  if (maxLinearSpeed(program.script) > guarding.maxSpeed + 0.5) {
+    return json({ error: "over_speed", detail: `This program moves faster than ${guarding.maxSpeed} mm/s, the limit for this cell's safeguarding.` }, 422);
+  }
 
   const { count } = await db
     .from("runs")
