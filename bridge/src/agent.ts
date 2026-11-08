@@ -16,10 +16,15 @@ import { join } from "node:path";
 import { createClient, type RealtimeChannel, type SupabaseClient } from "@supabase/supabase-js";
 import { checkApproval } from "../../src/shared/approval.ts";
 import { Robot, type RobotState } from "./robot.ts";
+import { protect, unprotect, type StoredToken } from "./secrets.ts";
+import { isLoopback } from "../../src/shared/hosts.ts";
 
 export interface BridgeConfig {
   robot: { id: string; name: string; model: string; host: string; orgId: string };
-  login: { email: string; password: string };
+  /** The bridge user's refresh token (rotates on every refresh; saved again each time). */
+  session?: StoredToken;
+  /** Bridges paired before tokens kept a password; it's swapped for a token on the next start. */
+  login?: { email: string; password: string };
   supabaseUrl: string;
   publishableKey: string;
   approvalPublicKey: string;
@@ -40,10 +45,15 @@ export async function pair(code: string, server: string): Promise<BridgeConfig> 
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error === "invalid_code" ? "That pairing code is wrong, used or expired" : `Pairing failed (${body.error ?? res.status})`);
-  const config = body as BridgeConfig;
+  const { refreshToken, ...rest } = body as BridgeConfig & { refreshToken: string };
+  const config: BridgeConfig = { ...rest, session: protect(refreshToken) };
+  saveConfig(config);
+  return config;
+}
+
+function saveConfig(config: BridgeConfig): void {
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), { mode: 0o600 });
-  return config;
 }
 
 export function loadConfig(): BridgeConfig {
@@ -61,17 +71,35 @@ export function loadConfig(): BridgeConfig {
  */
 export type Confirm = (question: string, until: Date, signal: AbortSignal) => Promise<boolean>;
 
-export async function serve(config: BridgeConfig, hostOverride: string | undefined, log: (m: string) => void, confirm: Confirm): Promise<() => Promise<void>> {
+/** persist: save rotated tokens to the config file (off for test harnesses with their own config). */
+export async function serve(config: BridgeConfig, hostOverride: string | undefined, log: (m: string) => void, confirm: Confirm, { persist = true } = {}): Promise<() => Promise<void>> {
   const robotId = config.robot.id;
   const db: SupabaseClient = createClient(config.supabaseUrl, config.publishableKey, {
     auth: { persistSession: false, autoRefreshToken: true },
   });
-  const { error: signInError } = await db.auth.signInWithPassword(config.login);
-  if (signInError) throw new Error(`Sign-in failed (${signInError.message}). Pair the bridge again.`);
-  const session = (await db.auth.getSession()).data.session!;
-  await db.realtime.setAuth(session.access_token);
+  // Sign in with the saved refresh token; an old config's password is used once, then dropped.
+  const signedIn = config.session
+    ? await db.auth.refreshSession({ refresh_token: unprotect(config.session) })
+    : config.login
+      ? await db.auth.signInWithPassword(config.login)
+      : null;
+  if (!signedIn || signedIn.error || !signedIn.data.session) {
+    throw new Error(`Sign-in failed (${signedIn?.error?.message ?? "no saved sign-in"}). Pair the bridge again.`);
+  }
+  // Every refresh rotates the token: keep the newest, encrypted, and never the password.
+  let savedToken = "";
+  const keep = (refreshToken: string) => {
+    if (refreshToken === savedToken || !persist) return;
+    savedToken = refreshToken;
+    const { login: _old, ...rest } = config;
+    saveConfig({ ...rest, session: protect(refreshToken) });
+  };
+  keep(signedIn.data.session.refresh_token);
+  await db.realtime.setAuth(signedIn.data.session.access_token);
   db.auth.onAuthStateChange((_e, s) => {
-    if (s) void db.realtime.setAuth(s.access_token);
+    if (!s) return;
+    void db.realtime.setAuth(s.access_token);
+    keep(s.refresh_token);
   });
 
   // The address set in the app wins over the one saved at pairing.
