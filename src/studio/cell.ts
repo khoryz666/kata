@@ -329,7 +329,9 @@ export class CellState {
     let best: number | null = null;
     for (let s = 0; s < loc.slots; s++) {
       if (height(s) >= loc.max_layers || this.top(location, s)?.fragile) continue;
-      if (best === null || height(s) < height(best)) best = s;
+      // Lowest stack first; between equal stacks, the one farthest from the robot, so the arm
+      // never reaches down past a taller stack nearer to it (pallets are built back to front).
+      if (best === null || height(s) < height(best) || (height(s) === height(best) && reachOut(location, s) > reachOut(location, best))) best = s;
     }
     return best === null ? null : { slot: best, layer: height(best) };
   }
