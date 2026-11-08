@@ -1,13 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BENCH_CELL,
   CellState,
   DEFAULT_CELL,
   FIXTURES,
   LOCATIONS,
   LOCATION_BY_ID,
   loadCell,
+  machineParts,
   stationSlots,
+  stationWallTop,
   type CellDefinition,
 } from "../src/studio/cell.ts";
 import { validatePlan } from "../src/shared/plan.ts";
@@ -21,6 +24,8 @@ test("the demo cell's generated collision geometry equals the original hand-writ
   const F = -0.6;
   const slab = (cx: number, cz: number, sx: number, sz: number, y0: number, y1: number) =>
     [cx - sx / 2, y0, cz - sz / 2, cx + sx / 2, y1, cz + sz / 2].map(round);
+  const box = (x: number, y: number, z: number, hx: number, hy: number, hz: number) =>
+    [x - hx, y - hy, z - hz, x + hx, y + hy, z + hz].map(round);
   const W = 0.03;
   const expected = [
     slab(0.75, -0.72, 3.4, 0.46, F, 0.15),
@@ -32,11 +37,17 @@ test("the demo cell's generated collision geometry equals the original hand-writ
     slab(-0.33, 0.8, W, 0.34, F, -0.12),
     slab(0.33, 0.8, W, 0.34, F, -0.12),
     slab(0.8, -0.2, 0.44, 0.44, F, -0.15),
-    slab(-0.86, -0.2, 0.56, 0.52, F, -0.1),
-    slab(-0.86, -0.2 - 0.26, 0.56, W, -0.1, 0.2),
-    slab(-0.86, -0.2 + 0.26, 0.56, W, -0.1, 0.2),
-    slab(-0.86 - 0.28, -0.2, W, 0.52, -0.1, 0.2),
-    slab(-0.86 + 0.28, -0.2, W, 0.52, -0.1, 0.2),
+    // The CNC: 0.46 m deep, centred at z −0.23.
+    slab(-0.86, -0.23, 0.56, 0.46, F, -0.1),
+    slab(-0.86, -0.23 - 0.23, 0.56, W, -0.1, 0.2),
+    slab(-0.86, -0.23 + 0.23, 0.56, W, -0.1, 0.2),
+    slab(-0.86 - 0.28, -0.23, W, 0.46, -0.1, 0.2),
+    slab(-0.86 + 0.28, -0.23, W, 0.46, -0.1, 0.2),
+    // The CNC's column, spindle head, parked spindle and status light (k = 1, s = 1)
+    box(-0.86 - 0.28 - 0.07, -0.1 + 0.375, -0.23, 0.07, 0.475, 0.46 * 0.35),
+    box(Math.min(-0.86 - 0.07, -0.86 - 0.28 + 0.05) - 0.12, -0.1 + 0.8, -0.23, 0.12, 0.04, 0.05),
+    box(Math.min(-0.86 - 0.07, -0.86 - 0.28 + 0.05) - 0.12 + 0.08, -0.1 + 0.8 - 0.13, -0.23, 0.03, 0.09, 0.03),
+    [-0.86 + 0.28 - 0.012 - 0.022, 0.2 + 0.012, -0.23 - 0.23 + 0.012 - 0.022, -0.86 + 0.28 - 0.012 + 0.022, 0.2 + 0.012 + 0.08, -0.23 - 0.23 + 0.012 + 0.022].map(round),
     slab(0, 0, 0.36, 0.36, F, 0),
   ];
   assert.deepEqual(boxes(), expected);
@@ -44,6 +55,19 @@ test("the demo cell's generated collision geometry equals the original hand-writ
     LOCATIONS.map((l) => [l.id, l.slots, l.max_layers]),
     [["conveyor", 6, 1], ["pallet_a", 4, 4], ["pallet_b", 4, 4], ["reject_bin", 2, 2], ["parts_table", 6, 1], ["cnc", 1, 1]],
   );
+});
+
+test("no machine part reaches into the vise area, so the gripper can drop straight in", () => {
+  for (const cell of [DEFAULT_CELL, BENCH_CELL]) {
+    for (const st of cell.stations.filter((s) => s.kind === "machine")) {
+      const [cx, cz] = st.center;
+      const vise = { min: [cx - 0.06, st.surface, cz - 0.06], max: [cx + 0.06, stationWallTop(st), cz + 0.06] };
+      for (const [name, part] of Object.entries(machineParts(st))) {
+        const overlaps = [0, 1, 2].every((i) => part.min[i] < vise.max[i] && part.max[i] > vise.min[i]);
+        assert.ok(!overlaps, `${cell.name}: ${st.id} ${name} overlaps the vise area`);
+      }
+    }
+  }
 });
 
 test("grid slots spread evenly over a station's footprint", () => {
