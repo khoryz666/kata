@@ -72,11 +72,46 @@ export interface StationDef {
   io?: ConveyorIO;
 }
 
+/**
+ * How the cell keeps people away from the moving arm (ISO 10218-2): fixed guards with
+ * interlocked doors, a safety scanner doing speed-and-separation monitoring, or a
+ * collaborative cell where people work beside the arm (ISO/TS 15066). It's the
+ * integrator's statement, which Kata can't see; Kata applies its speed limit.
+ */
+export type Safeguarding = "fenced" | "scanner" | "collaborative";
+
+export const SAFEGUARDING: Record<Safeguarding, { label: string; maxSpeed: number; help: string }> = {
+  fenced: {
+    label: "Fenced: guards and interlocked doors",
+    maxSpeed: 1000,
+    help: "Nobody can reach the arm while it runs; opening a door stops it.",
+  },
+  scanner: {
+    label: "Safety scanner: slows and stops as people approach",
+    maxSpeed: 1000,
+    help: "A scanner wired to the controller's safety inputs switches it to reduced speed, then stops it.",
+  },
+  collaborative: {
+    label: "Collaborative: people work beside the arm",
+    maxSpeed: 250,
+    help: "Contact is possible, so programs are capped at 250 mm/s and the force limits of the risk assessment apply (ISO/TS 15066).",
+  },
+};
+
+export const SAFEGUARDING_KINDS = Object.keys(SAFEGUARDING) as Safeguarding[];
+
+/** A cell's safeguarding; cells saved before it existed are treated as fenced. */
+export function safeguardingOf(def: CellDefinition): Safeguarding {
+  return def.safeguarding ?? "fenced";
+}
+
 export interface CellDefinition {
   v: 1;
   name: string;
   /** The arm this cell is laid out for (UR10e when not given). */
   arm?: ArmModel;
+  /** How people are kept safe from the arm (fenced when not given). */
+  safeguarding?: Safeguarding;
   /** One or two sentences the planner reads about the layout. */
   description: string;
   stations: StationDef[];
@@ -145,6 +180,8 @@ export const DEFAULT_CELL: CellDefinition = {
   name: "Cell 1",
   description: DEMO_DESCRIPTION,
   demo: true,
+  // The Studio models its scanner zones: reduced speed, then a protective stop.
+  safeguarding: "scanner",
   stations: [
     {
       id: "conveyor", kind: "conveyor", label: "Conveyor", labelMs: "Konveyor", labelZh: "传送带",
@@ -189,6 +226,7 @@ export const BENCH_CELL: CellDefinition = {
   v: 1,
   name: "Bench cell (UR3e)",
   arm: "UR3e",
+  safeguarding: "collaborative",
   description:
     "Bench cell: a UR3e on a riser. A tray of raw aluminium billets back-right, a tray for finished parts front-right, " +
     "a small CNC machine back-left and a reject bin front-left.",
@@ -537,6 +575,7 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
   if (typeof def.name !== "string" || !def.name.trim() || def.name.length > 80) errors.push("Give the cell a name (up to 80 characters).");
   if (typeof def.description !== "string" || def.description.length > 400) errors.push("The description must be at most 400 characters.");
   if (def.arm !== undefined && !isArmModel(def.arm)) errors.push("Choose the arm: UR3e or UR10e.");
+  if (def.safeguarding !== undefined && !SAFEGUARDING_KINDS.includes(def.safeguarding)) errors.push("Choose how the cell is safeguarded: fenced, scanner or collaborative.");
   const stations = Array.isArray(def.stations) ? def.stations : [];
   if (!stations.length || stations.length > 12) errors.push("A cell needs 1 to 12 stations.");
   const slotsOf = new Map<string, { slots: number; layers: number; accepts: ObjectKind[] }>();
