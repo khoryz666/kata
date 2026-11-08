@@ -80,7 +80,7 @@ test("the UR3e refuses a box over its payload", () => {
   };
   withCell(withBox, () => {
     const start = CellState.initial();
-    assert.equal(start.describe().robot.payload_kg, 2.5);
+    assert.equal(start.describe().robot.payload_kg, 2.1); // 3 kg rated, less the 0.9 kg gripper
     assert.match(start.describe().robot.name, /UR3e/);
     const plan = validatePlan(
       { reply: "", language: "en", question: null, max_speed_mm_s: 250, steps: [{ op: "pick", object: "box_1" }, { op: "place", location: "done_tray" }, { op: "home" }] },
