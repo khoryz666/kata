@@ -95,10 +95,12 @@ test("a custom cell plans and simulates with its own stations", () => {
     assert.ok(LOCATION_BY_ID.has("pallet_1") && !LOCATION_BY_ID.has("conveyor"));
     const start = CellState.initial();
     assert.match(start.describe().cell, /Infeed|table of boxes/);
+    // The first box goes where the pallet fills first (its farthest slot); the second is stacked on it by slot.
+    const first = start.chooseSlot("pallet_1")!.slot;
     const plan = validatePlan(
       { reply: "", language: "en", question: null, max_speed_mm_s: 500, steps: [
         { op: "pick", object: "box_1" }, { op: "place", location: "pallet_1" },
-        { op: "pick", object: "box_2" }, { op: "place", location: "pallet_1", slot: 0 },
+        { op: "pick", object: "box_2" }, { op: "place", location: "pallet_1", slot: first },
         { op: "home" },
       ] },
       start.describe(),
