@@ -244,6 +244,7 @@ async function send(instruction: string): Promise<void> {
     state = program.final;
     startPlayer();
     if (result.source === "ai" && program.notes.includes("fragile_slow")) addBot(UI[lang].fragileSlow);
+    if (program.notes.includes("speed_capped")) addBot(UI[lang].speedCapped);
   }
 
   busy = false;
