@@ -15,6 +15,7 @@ export async function POST(req: Request): Promise<Response> {
   if (!supabaseConfigured() || !process.env.APPROVAL_SIGNING_KEY) return json({ error: "unconfigured" }, 503);
   const user = await caller(req);
   if (!user) return json({ error: "sign_in" }, 401);
+  if (!(await allow("approve", `${user.id}:${clientIp(req)}`, 20, 600))) return json({ error: "rate_limited" }, 429);
 
   let body: { programId?: unknown; robotId?: unknown };
   try {
