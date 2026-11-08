@@ -152,9 +152,10 @@ test("sorting by colour gives each colour its own stack and bins the damaged box
   const program = buildProgram(offline("Sort the boxes by colour.", start), start);
   assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
   const f = program.final;
-  for (const id of ["box_r1", "box_r2", "box_r3"]) assert.deepEqual(where(f, id).slice(0, 2), ["pallet_a", 0]);
+  // Red and blue on their pallets' far corners, yellow at the far end of pallet A's front row.
+  for (const id of ["box_r1", "box_r2", "box_r3"]) assert.deepEqual(where(f, id).slice(0, 2), ["pallet_a", 3]);
   assert.deepEqual(where(f, "box_y1").slice(0, 2), ["pallet_a", 1]);
-  assert.deepEqual(where(f, "box_b1").slice(0, 2), ["pallet_b", 0]);
+  assert.deepEqual(where(f, "box_b1").slice(0, 2), ["pallet_b", 3]);
   assert.equal(f.get("box_b2")!.location, "reject_bin");
 });
 
@@ -163,8 +164,8 @@ test("sorting untangles a mixed stack through the conveyor", () => {
   state = buildProgram(offline("Move all the boxes to pallet A, four high.", state), state).final;
   const program = buildProgram(offline("按颜色分拣箱子。", state), state);
   assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
-  for (const id of ["box_r1", "box_r2", "box_r3"]) assert.deepEqual(where(program.final, id).slice(0, 2), ["pallet_a", 0]);
-  assert.deepEqual(where(program.final, "box_b1").slice(0, 2), ["pallet_b", 0]);
+  for (const id of ["box_r1", "box_r2", "box_r3"]) assert.deepEqual(where(program.final, id).slice(0, 2), ["pallet_a", 3]);
+  assert.deepEqual(where(program.final, "box_b1").slice(0, 2), ["pallet_b", 3]);
 });
 
 test("the crate is over the payload: the planner explains and the simulator refuses", () => {
