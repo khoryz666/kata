@@ -58,7 +58,8 @@ try {
   orgId = org.data as string;
   check("owner creates a workspace", !org.error && Boolean(orgId), org.error?.message);
 
-  const robot = await owner.from("robots").insert({ org_id: orgId, name: "URSim cell", host: "127.0.0.1" }).select("id").single();
+  // URSim: no arm to hurt anyone, so runs need no cell safety validation (api/approve.ts).
+  const robot = await owner.from("robots").insert({ org_id: orgId, name: "URSim cell", host: "127.0.0.1", simulated: true }).select("id").single();
   const robotId = robot.data!.id as string;
   check("owner adds a robot", !robot.error);
 
