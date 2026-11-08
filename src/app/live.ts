@@ -19,7 +19,8 @@ export interface LiveState {
 
 export interface RunEvent {
   runId: string;
-  status: "running" | "finished" | "stopped" | "faulted" | "refused";
+  /** waiting: approved and verified, held until someone at the bridge PC confirms the start. */
+  status: "waiting" | "running" | "finished" | "stopped" | "faulted" | "refused";
   seconds?: number;
   detail?: string;
 }
