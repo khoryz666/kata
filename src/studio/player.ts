@@ -1,7 +1,8 @@
 import { CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
 import { currentArm, forward, heldCentreY, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
-import { CONTACT_FROM, wrenchAt, type Wrench } from "./forces.ts";
+import { SETTLE, wrenchAt, type Wrench } from "./forces.ts";
+import { progress } from "./profile.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
 import type { CellScene } from "./scene.ts";
 
@@ -180,14 +181,15 @@ export class Player {
 
   private jointsAt(seg: Segment, index: number, p: number): Joints {
     const before = this.jointsBefore[index];
-    if (seg.kind === "movej") return lerpJoints(seg.from, seg.to, ease(p));
+    if (seg.kind === "movej") return lerpJoints(seg.from, seg.to, shaped(seg, p));
     if (seg.kind === "touchdown") {
-      // Straight down at a steady crawl, then stopped against the surface.
-      const e = Math.min(1, p / CONTACT_FROM);
+      // Straight down at a steady crawl, then held against the surface for the settle.
+      const move = { duration: seg.duration - SETTLE, ramp: seg.ramp };
+      const e = progress(move, Math.min(p * seg.duration, move.duration));
       return solveIK(lerpPose(seg.from, seg.to, e)) ?? before;
     }
     if (seg.kind === "movel") {
-      const e = ease(p);
+      const e = shaped(seg, p);
       const pose = {
         x: seg.from.x + (seg.to.x - seg.from.x) * e,
         y: seg.from.y + (seg.to.y - seg.from.y) * e,
@@ -219,6 +221,11 @@ function flightAt(seg: Extract<Segment, { kind: "throw" }>, t: number): { pos: [
     yaw: seg.yaw,
     pitch: (1 - b) * 0.6,
   };
+}
+
+/** How far along a move is at fraction p of its time: the real speed-up and slow-down, or a smooth ease for scripted swings. */
+function shaped(seg: { duration: number; ramp: number }, p: number): number {
+  return seg.ramp > 0 ? progress(seg, p * seg.duration) : ease(p);
 }
 
 function lerpPose(a: Pose, b: Pose, t: number): Pose {
