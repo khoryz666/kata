@@ -1,3 +1,4 @@
+import { SAFEGUARDING, currentCell, safeguardingOf } from "./cell.ts";
 import { ARM, currentArm } from "./kinematics.ts";
 import type { Joints, Pose } from "./kinematics.ts";
 import { HOME_JOINTS, TOUCH_OVERSHOOT, WEIGH_TOLERANCE, payloadCommand, type Command, type Program } from "./motion.ts";
@@ -51,6 +52,13 @@ function pickedObject(commands: Command[], i: number): string {
   return "part";
 }
 
+/** The fastest straight-line move in a script, mm/s (0 if it has none): the approve API's speed check. */
+export function maxLinearSpeed(script: string): number {
+  let max = 0;
+  for (const m of script.matchAll(/^\s*movel\(.*,\s*v=([0-9.]+)\)/gm)) max = Math.max(max, Number(m[1]) * 1000);
+  return max;
+}
+
 export function toURScript(program: Program, meta: ScriptMeta): string {
   const { kind, partInput } = currentArm().gripper;
   const vacuum = kind === "vacuum";
@@ -59,6 +67,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     `# Generated ${meta.generatedAt.toISOString()} from:`,
     `#   "${meta.instruction.replace(/\s+/g, " ").slice(0, 200)}"`,
     `# Simulated cycle time ${program.cycleTime.toFixed(1)} s, TCP speed capped at ${program.speed} mm/s.`,
+    `# Safeguarding: ${SAFEGUARDING[safeguardingOf(currentCell())].label}.`,
     "# Review in simulation on the teach pendant before running on the arm.",
     "",
     "def seventh_axis_program():",
