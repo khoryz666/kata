@@ -1109,3 +1109,90 @@ code {
 .keys__edit input {
   width: min(320px, 100%);
 }
+
+/* Cell safety validation (cell editor and /admin) */
+.validation {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.validation__body,
+.validation__form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.validation__status {
+  font-weight: 600;
+}
+
+.validation__status--approved {
+  color: var(--ok, #2f8f5b);
+}
+
+.validation__status--rejected {
+  color: #ffb3a1;
+}
+
+.validation__status--submitted {
+  color: #f2d48a;
+}
+
+.validation__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 14px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.validation__facts dt {
+  color: var(--steel-light);
+}
+
+.validation__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.validation-row {
+  align-items: flex-start;
+}
+
+.mfa {
+  flex-basis: 100%;
+}
+
+.mfa:empty {
+  display: none;
+}
+
+.mfa__form,
+.mfa__setup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--signal, #f26a1b);
+  border-radius: 10px;
+}
+
+.mfa__setup {
+  padding: 0;
+  border: 0;
+}
+
+.mfa__setup img {
+  background: #fff;
+  border-radius: 6px;
+}
+
+.mfa__form input {
+  width: 10ch;
+  letter-spacing: 0.2em;
+}
