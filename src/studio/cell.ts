@@ -1,6 +1,7 @@
 import type { Color, ObjectKind, SceneDescription, SceneLocation } from "../shared/plan.ts";
 import { isArmModel, type ArmModel } from "./arms.ts";
 import { REACH, currentArm, loadArm } from "./kinematics.ts";
+import { SCANNER_LIMITS, type ScannerSettings } from "./safety.ts";
 export { PAYLOAD_KG } from "./kinematics.ts";
 
 // Palletising and machine-tending cell 1. Units are metres in the robot base
@@ -112,6 +113,8 @@ export interface CellDefinition {
   arm?: ArmModel;
   /** How people are kept safe from the arm (fenced when not given). */
   safeguarding?: Safeguarding;
+  /** Scanner cells: the figures its ISO 13855 zones are sized from (safety.ts); missing ones use stated assumptions. */
+  scanner?: Partial<ScannerSettings>;
   /** One or two sentences the planner reads about the layout. */
   description: string;
   stations: StationDef[];
@@ -576,6 +579,14 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
   if (typeof def.description !== "string" || def.description.length > 400) errors.push("The description must be at most 400 characters.");
   if (def.arm !== undefined && !isArmModel(def.arm)) errors.push("Choose the arm: UR3e or UR10e.");
   if (def.safeguarding !== undefined && !SAFEGUARDING_KINDS.includes(def.safeguarding)) errors.push("Choose how the cell is safeguarded: fenced, scanner or collaborative.");
+  if (def.scanner !== undefined) {
+    if (!def.scanner || typeof def.scanner !== "object") errors.push("The scanner settings are malformed.");
+    else
+      for (const [key, [lo, hi]] of Object.entries(SCANNER_LIMITS)) {
+        const v = (def.scanner as Record<string, unknown>)[key];
+        if (v !== undefined && !finite(v, lo, hi)) errors.push(`Scanner: ${key} must be between ${lo} and ${hi}.`);
+      }
+  }
   const stations = Array.isArray(def.stations) ? def.stations : [];
   if (!stations.length || stations.length > 12) errors.push("A cell needs 1 to 12 stations.");
   const slotsOf = new Map<string, { slots: number; layers: number; accepts: ObjectKind[] }>();
