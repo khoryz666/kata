@@ -40,3 +40,26 @@ export async function roleIn(orgId: string, userId: string): Promise<Role | null
 }
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The authenticator assurance level of the request's session: "aal2" once the user has
+ * passed a second factor (TOTP) in this session. Read from the access token, which
+ * caller() has already verified with Supabase.
+ */
+export function assurance(req: Request): string | null {
+  const token = req.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const payload = token?.split(".")[1];
+  if (!payload) return null;
+  try {
+    return (JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { aal?: string }).aal ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether this email is a Seventh Axis admin (set in SQL only, migration 0008). */
+export async function isStaff(email: string | undefined): Promise<boolean> {
+  if (!email) return false;
+  const { data } = await admin().from("allowed_emails").select("admin").eq("email", email.toLowerCase()).maybeSingle();
+  return Boolean(data?.admin);
+}
