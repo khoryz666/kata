@@ -69,10 +69,12 @@ const BM_WORDS =
   /\b(kotak|susun|ambil|letak|atas|semua|pindah|pindahkan|masuk|tingkat|perlahan|palet|dari|dan|berapa|apa|ada|rosak|asingkan|ikut|warna|mesin|proses|bilet|peti|boleh|angkat|buang|tolong|kosongkan|meja|mana)\b/i;
 
 const PAYLOAD = 10;
+// Each colour's stack: the pallet's far corner and the far end of its front row, so the arm never
+// reaches down past one colour's stack to get to the other's.
 const SORT_SLOTS: Record<Color, [string, number]> = {
-  red: ["pallet_a", 0],
+  red: ["pallet_a", 3],
   yellow: ["pallet_a", 1],
-  blue: ["pallet_b", 0],
+  blue: ["pallet_b", 3],
   green: ["pallet_b", 1],
 };
 
