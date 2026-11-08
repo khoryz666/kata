@@ -47,3 +47,25 @@ above the surface (`TOUCH_FROM`), then crawls at `TOUCH_SPEED` under force contr
 
 The force checks and the part-present check stop the program on a real arm. On URSim the bridge
 sets input register 65 and they only log. Neither has run on URSim or a controller yet.
+
+## Safety and security gates (Nov 2026)
+
+What a program passes before a real arm moves, and where each gate lives. SAFETY.md is the
+customer-facing version; keep both true to the code.
+
+| Gate | Where |
+|---|---|
+| Clean simulation (whole arm, gripper, machine parts) | `motion.ts`, `api/approve.ts` (issues must be empty) |
+| Safeguarding speed cap (collaborative 250 mm/s) | `cell.ts` `SAFEGUARDING`, `motion.ts`, `api/approve.ts` (`maxLinearSpeed` of the script) |
+| Cell safety validation, signed off by a Seventh Axis admin with TOTP (aal2) | `api/validations.ts`, migration 0011, `api/approve.ts` (bound to `cellHash` of the definition) |
+| URSim exemption only at a loopback address | `src/shared/hosts.ts`, `api/approve.ts`, `bridge/src/agent.ts` |
+| Signed, single-use, 5-minute approval | `src/shared/approval.ts`, `api/approve.ts`, bridge re-verifies |
+| Start confirmed at the bridge PC (type START at its console) | `bridge/src/agent.ts` (`Confirm`), `bridge/src/cli.ts` |
+| Controller safety mode Normal/Reduced | `bridge/src/robot.ts` |
+
+Other pieces: scanner fields from ISO 13855 (`safety.ts`); security headers in `vercel.json`
+(the dev server reads them too); the bridge stores a DPAPI-encrypted refresh token
+(`bridge/src/secrets.ts`), never a password; removing or unpairing a robot deletes its bridge
+user (migration 0013); every change is in the append-only `audit_events` (migration 0012).
+Migrations 0011–0013 must be applied before the code that uses them is deployed.
+Not done yet: comparing the controller's live safety checksum with the validated one.
