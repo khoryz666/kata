@@ -71,7 +71,8 @@ try {
   const again = await fetch(`${API}/api/pair`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code.data }) });
   check("the same code can't pair a second bridge", again.status === 404);
 
-  stopBridge = await serve(config, "127.0.0.1", (m) => console.log(`      [bridge] ${m}`));
+  // This harness stands in for the person at the bridge PC and confirms every run.
+  stopBridge = await serve(config, "127.0.0.1", (m) => console.log(`      [bridge] ${m}`), async () => true);
   check("bridge comes online", true);
 
   // The owner opens the robot: join its channel, which also raises the bridge's rate.
