@@ -48,6 +48,7 @@ const els = {
   safety: $("safety"),
   follow: $<HTMLButtonElement>("tool-follow"),
   vision: $<HTMLButtonElement>("tool-vision"),
+  labels: $<HTMLButtonElement>("tool-labels"),
   person: $<HTMLButtonElement>("tool-person"),
   stats: {
     reach: $("stat-reach"),
@@ -695,6 +696,26 @@ toggle(els.follow, (on) => {
   else if (!on) scene.stopFollow();
 });
 toggle(els.vision, (on) => scene.setVision(on));
+
+// Station names on or off, remembered in this browser; status tags always show.
+const LABELS_KEY = "kata.labels";
+const showLabels = (on: boolean) => {
+  els.labels.setAttribute("aria-pressed", String(on));
+  document.querySelector(".cell-labels")?.classList.toggle("no-names", !on);
+};
+toggle(els.labels, (on) => {
+  showLabels(on);
+  try {
+    localStorage.setItem(LABELS_KEY, on ? "1" : "0");
+  } catch {
+    // Storage blocked: the choice lasts until the page reloads.
+  }
+});
+try {
+  if (localStorage.getItem(LABELS_KEY) === "0") showLabels(false);
+} catch {
+  // Storage blocked: labels start on.
+}
 toggle(els.person, (on) => {
   scene.setPerson(on);
   els.person.textContent = on ? "Remove person" : "Add a person";
