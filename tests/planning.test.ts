@@ -137,7 +137,8 @@ test("tending the CNC machines every billet and returns it to its nest", () => {
   }
   const script = toURScript(program, { instruction: "tend", generatedAt: new Date(0) });
   assert.match(script, /CNC cycle start/);
-  assert.match(script, /set_payload\(1\.2\)/);
+  // The vacuum gripper (1.4 kg, 70 mm out) plus a 1.2 kg billet held by its top, 230 mm out at its centre.
+  assert.match(script, /set_payload\(2\.60, \[0\.000, 0\.000, 0\.144\]\)/);
 });
 
 test("tending two parts in BM machines just two", () => {
