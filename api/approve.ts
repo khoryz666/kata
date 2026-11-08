@@ -6,7 +6,9 @@ import { randomUUID } from "node:crypto";
 import { APPROVAL_TTL_MS, sha256, signApproval } from "../src/shared/approval.js";
 import { SAFEGUARDING, safeguardingOf, type CellDefinition } from "../src/studio/cell.js";
 import { maxLinearSpeed } from "../src/studio/urscript.js";
-import { json, readJson } from "./_lib/http.js";
+import { cellHash } from "./_lib/cells.js";
+import { clientIp, json, readJson } from "./_lib/http.js";
+import { allow } from "./_lib/ratelimit.js";
 import { UUID, admin, caller, roleIn, supabaseConfigured } from "./_lib/supabase.js";
 
 export async function POST(req: Request): Promise<Response> {
@@ -33,13 +35,31 @@ export async function POST(req: Request): Promise<Response> {
   if ((program.issues as unknown[]).length) return json({ error: "not_simulated_clean", detail: "The simulator found problems with this program." }, 422);
   if (sha256(program.script) !== program.script_sha256) return json({ error: "integrity" }, 500);
 
-  const { data: robot } = await db.from("robots").select("id, org_id, model, bridge_user").eq("id", robotId).maybeSingle();
+  const { data: robot } = await db.from("robots").select("id, org_id, model, bridge_user, simulated").eq("id", robotId).maybeSingle();
   if (!robot || robot.org_id !== program.org_id) return json({ error: "not_found" }, 404);
   if (!robot.bridge_user) return json({ error: "no_bridge", detail: "Pair a bridge with this robot first." }, 409);
   // The program's reach and payload were checked for its cell's arm (cell 1 when it has none).
   const { data: cell } = program.cell_id ? await db.from("cells").select("definition").eq("id", program.cell_id).maybeSingle() : { data: null };
   const arm = (cell?.definition as { arm?: string } | null)?.arm ?? "UR10e";
   if (robot.model !== arm) return json({ error: "wrong_arm", detail: `This program was planned for a ${arm}; the robot is a ${robot.model}.` }, 409);
+  // A real arm only runs in a cell whose safety validation Seventh Axis has signed off, for
+  // the cell exactly as it is now. URSim has no arm to hurt anyone, so it needs none.
+  if (!robot.simulated) {
+    if (!program.cell_id || !cell) {
+      return json({ error: "not_validated", detail: "Programs for a real robot need a saved cell with an approved safety validation." }, 409);
+    }
+    const { data: signedOff } = await db
+      .from("cell_validations")
+      .select("id")
+      .eq("cell_id", program.cell_id)
+      .eq("status", "approved")
+      .eq("definition_sha256", cellHash(cell.definition))
+      .limit(1)
+      .maybeSingle();
+    if (!signedOff) {
+      return json({ error: "not_validated", detail: "This cell has no approved safety validation for its current layout. Record one and wait for Seventh Axis to sign it off." }, 409);
+    }
+  }
   // Belt and braces: the script itself must keep to the cell's safeguarding speed limit.
   const guarding = SAFEGUARDING[safeguardingOf((cell?.definition ?? {}) as CellDefinition)];
   if (maxLinearSpeed(program.script) > guarding.maxSpeed + 0.5) {
