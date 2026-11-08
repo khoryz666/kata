@@ -1,5 +1,5 @@
 import type { Lang, ObjectKind, Plan, ThrowStyle } from "../shared/plan.ts";
-import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, compactConveyor, currentCell, isGrabbable, stationWallTop, type Aabb, type ConveyorIO } from "./cell.ts";
+import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO } from "./cell.ts";
 import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, currentArm, forward, heldCentreY, jointDistance, lerpJoints, orientedOverlaps, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { gripperBoxes } from "./gripper.ts";
 import { APPROACH_SPEED, FRAGILE_SPEED, JOINT_ACCEL, JOINT_SPEED, JOINT_SPEED_SLOW, LIN_ACCEL, TOUCH_SPEED, trapezoid } from "./profile.ts";
@@ -115,7 +115,7 @@ export interface Issue {
   detail: string;
 }
 
-export type Note = "fragile_slow";
+export type Note = "fragile_slow" | "speed_capped";
 
 export interface Program {
   segments: Segment[];
@@ -136,7 +136,10 @@ export function buildProgram(plan: Plan, start: CellState): Program {
   const issues: Issue[] = [];
   const notes = new Set<Note>();
   const path: [number, number, number][] = [];
-  const planSpeed = plan.max_speed_mm_s / 1000;
+  // The cell's safeguarding caps the speed whatever the plan asks for.
+  const speedCap = SAFEGUARDING[safeguardingOf(currentCell())].maxSpeed;
+  const planSpeed = Math.min(plan.max_speed_mm_s, speedCap) / 1000;
+  if (plan.max_speed_mm_s > speedCap && plan.steps.length) notes.add("speed_capped");
   const collided = new Set<string>();
 
   let pose: Pose = HOME;
@@ -458,7 +461,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     notes: [...notes],
     collisions: issues.filter((i) => i.kind === "collision").length,
     cycleTime: segments.reduce((t, s) => t + s.duration, 0),
-    speed: plan.max_speed_mm_s,
+    speed: Math.min(plan.max_speed_mm_s, speedCap),
     path,
     final: state,
   };
