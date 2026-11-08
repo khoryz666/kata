@@ -1,7 +1,8 @@
-import type { Lang, Plan, ThrowStyle } from "../shared/plan.ts";
-import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, compactConveyor, isGrabbable, type Aabb, type ConveyorIO } from "./cell.ts";
-import { ARM, HOME, HOME_JOINTS, REACH, currentArm, forward, heldCentreY, jointDistance, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import type { Lang, ObjectKind, Plan, ThrowStyle } from "../shared/plan.ts";
+import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, aabbAt, compactConveyor, currentCell, isGrabbable, stationWallTop, type Aabb, type ConveyorIO } from "./cell.ts";
+import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, currentArm, forward, heldCentreY, jointDistance, lerpJoints, orientedOverlaps, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { gripperBoxes } from "./gripper.ts";
+import { APPROACH_SPEED, FRAGILE_SPEED, JOINT_ACCEL, JOINT_SPEED, JOINT_SPEED_SLOW, LIN_ACCEL, TOUCH_SPEED, trapezoid } from "./profile.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
 // Turns a validated plan into timed robot motion, checking reach, clearance,
@@ -11,8 +12,6 @@ import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 // Home belongs to the arm in use (arms.ts); re-exported so the bindings follow loadArm().
 export { HOME, HOME_JOINTS } from "./kinematics.ts";
 
-const APPROACH_SPEED = 0.15; // m/s for the last few centimetres
-const FRAGILE_SPEED = 0.25; // m/s cap while carrying something fragile
 const GRIP_TIME = 0.4;
 /** Conveyor belt speed, m/s, for timing feeds. */
 const BELT_SPEED = 0.45;
@@ -55,11 +54,12 @@ const THROWS: Record<ThrowStyle, { dir: number; dist: number; apex: number; spin
 };
 
 export type Segment =
-  | { kind: "movej"; from: Joints; to: Joints; duration: number; step: number }
-  | { kind: "movel"; from: Pose; to: Pose; duration: number; step: number }
+  /** ramp: seconds spent speeding up (and again slowing down) in a trapezoidal move (profile.ts); 0 for a scripted swing. */
+  | { kind: "movej"; from: Joints; to: Joints; duration: number; ramp: number; step: number }
+  | { kind: "movel"; from: Pose; to: Pose; duration: number; ramp: number; step: number }
   | { kind: "grip"; object: string; duration: number; step: number }
   /** The last few centimetres of a place, ended by contact force. */
-  | { kind: "touchdown"; from: Pose; to: Pose; object: string; limit: number; duration: number; step: number }
+  | { kind: "touchdown"; from: Pose; to: Pose; object: string; limit: number; duration: number; ramp: number; step: number }
   /** Held still after a pick while the flange sensor weighs the part. */
   | { kind: "weigh"; object: string; kg: number; duration: number; step: number }
   | { kind: "release"; object: string; location: string; slot: number; layer: number; duration: number; step: number }
@@ -88,11 +88,14 @@ export type Segment =
 export type Command =
   | { kind: "comment"; text: string }
   /** joints: the exact solution the Studio checked, sent as-is so the controller can't pick another arm configuration. */
-  | { kind: "movej"; pose: Pose; joints: Joints; slow: boolean }
-  | { kind: "movel"; pose: Pose; slow: boolean }
+  /** v: joint speed, rad/s (acceleration JOINT_ACCEL). */
+  | { kind: "movej"; pose: Pose; joints: Joints; v: number }
+  /** v: TCP speed, m/s (acceleration LIN_ACCEL). */
+  | { kind: "movel"; pose: Pose; v: number }
   | { kind: "gripper"; close: boolean }
   | { kind: "sleep"; seconds: number }
-  | { kind: "payload"; kg: number }
+  /** Everything on the flange: kg is gripper + part, part is the part alone, cog is their centre of gravity in the flange frame, m. */
+  | { kind: "payload"; kg: number; part: number; cog: [number, number, number] }
   /** Zero the flange force/torque sensor. */
   | { kind: "ft_zero" }
   /** Weigh what the gripper holds and stop the run if it isn't kg within tolerance. */
@@ -176,14 +179,16 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       if (i % 3 === 0 || i === samples) path.push([p.x, p.y, p.z]);
     }
     if (gentle()) notes.add("fragile_slow");
-    const v = slow ? Math.min(speed(), APPROACH_SPEED) : speed();
     if (contact) {
-      // Slower still, so the force check can stop the arm within a few millimetres.
-      segments.push({ kind: "touchdown", from: pose, to, ...contact, duration: dist / (v / 2) + 0.25, step });
+      // A crawl, so the force check can stop the arm within a few millimetres; then a moment to read the force.
+      const prof = trapezoid(dist, TOUCH_SPEED, LIN_ACCEL);
+      segments.push({ kind: "touchdown", from: pose, to, ...contact, duration: prof.duration + 0.25, ramp: prof.ramp, step });
       commands.push({ kind: "touchdown", pose: to, ...contact });
     } else {
-      segments.push({ kind: "movel", from: pose, to, duration: dist / v + 0.1, step });
-      commands.push({ kind: "movel", pose: to, slow: slow || gentle() });
+      const v = slow ? Math.min(speed(), APPROACH_SPEED) : speed();
+      const prof = trapezoid(dist, v, LIN_ACCEL);
+      segments.push({ kind: "movel", from: pose, to, duration: prof.duration, ramp: prof.ramp, step });
+      commands.push({ kind: "movel", pose: to, v });
     }
     pose = to;
     joints = solveIK(to)!;
@@ -204,9 +209,12 @@ export function buildProgram(plan: Plan, start: CellState): Program {
       if (i % 2 === 0 || i === samples) path.push([p.x, p.y, p.z]);
     }
     if (gentle()) notes.add("fragile_slow");
-    const jointSpeed = Math.min(2, Math.max(0.4, speed() * 2));
-    segments.push({ kind: "movej", from: joints, to: target, duration: dq / jointSpeed + 0.2, step });
-    commands.push({ kind: "movej", pose: to, joints: target, slow: gentle() });
+    // movej sets joint speed, not TCP speed. With the tool about 70% of the reach out, this keeps the
+    // tool near the plan's speed limit; fragile loads get UR's slower joint speed on top.
+    const v = Math.min(gentle() ? JOINT_SPEED_SLOW : JOINT_SPEED, speed() / (0.7 * REACH));
+    const prof = trapezoid(dq, v, JOINT_ACCEL);
+    segments.push({ kind: "movej", from: joints, to: target, duration: prof.duration, ramp: prof.ramp, step });
+    commands.push({ kind: "movej", pose: to, joints: target, v });
     pose = to;
     joints = target;
   };
@@ -272,7 +280,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
         segments.push({ kind: "weigh", object: s.object, kg, duration: WEIGH_TIME, step });
         commands.push({ kind: "weigh", object: s.object, kg });
       }
-      commands.push({ kind: "payload", kg });
+      commands.push(payloadCommand(obj.kind));
       rise();
     } else if (s.op === "place") {
       const loc = LOCATION_BY_ID.get(s.location)!;
@@ -346,7 +354,7 @@ export function buildProgram(plan: Plan, start: CellState): Program {
         issues.push({ step, kind: "reach", detail: "out of reach" });
         return;
       }
-      segments.push({ kind: "movej", from: joints, to: swingTo, duration: style.swing, step });
+      segments.push({ kind: "movej", from: joints, to: swingTo, duration: style.swing, ramp: 0, step });
       pose = release;
       joints = swingTo;
       const from: [number, number, number] = [release.x, heldCentreY(release.y, k.h), release.z];
@@ -481,6 +489,21 @@ function pad(i: number): string {
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
+
+/**
+ * set_payload for the arm in use: its gripper plus, when holding one, a part of this kind. The part's
+ * centre hangs ARM.tool − ARM.grip + h/2 below the flange (the gripper takes it by the top).
+ */
+export function payloadCommand(kind: ObjectKind | null): Extract<Command, { kind: "payload" }> {
+  const g = currentArm().gripper;
+  const part = kind ? KINDS[kind].kg : 0;
+  const partZ = kind ? ARM.tool - ARM.grip + KINDS[kind].h / 2 : 0;
+  const kg = g.kg + part;
+  const cogZ = (g.kg * g.cogZ + part * partZ) / kg;
+  return { kind: "payload", kg: round3(kg), part, cog: [0, 0, round3(cogZ)] };
+}
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
 /** Whether a straight move stays in reach, sampled as moveL samples it. */
 function lineInReach(from: Pose, to: Pose): boolean {
