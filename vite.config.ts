@@ -1,5 +1,5 @@
 import { defineConfig, loadEnv, type Plugin } from "vite";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IncomingMessage } from "node:http";
 
@@ -86,6 +86,28 @@ function localApi(): Plugin {
   };
 }
 
+// The security headers live in vercel.json; the dev server and preview send the same ones.
+// Dev only: localhost is http, so drop HSTS and upgrade-insecure-requests, and let hot reload connect.
+function securityHeaders(dev: boolean): Record<string, string> {
+  const config = JSON.parse(readFileSync(resolve(process.cwd(), "vercel.json"), "utf8")) as {
+    headers?: { source: string; headers: { key: string; value: string }[] }[];
+  };
+  const headers: Record<string, string> = {};
+  for (const { key, value } of config.headers?.find((h) => h.source === "/(.*)")?.headers ?? []) {
+    headers[key] = value;
+  }
+  if (!dev) return headers;
+
+  delete headers["Strict-Transport-Security"];
+  headers["Content-Security-Policy"] = headers["Content-Security-Policy"]
+    .split(";")
+    .map((d) => d.trim())
+    .filter((d) => d && d !== "upgrade-insecure-requests")
+    .map((d) => (d.startsWith("connect-src ") ? `${d} ws://localhost:*` : d))
+    .join("; ");
+  return headers;
+}
+
 function readBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((ok, fail) => {
     const chunks: Buffer[] = [];
@@ -101,8 +123,8 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [demoRoute(), localApi(), renderSaver()],
-    server: { port: 4318 },
-    preview: { port: 4318 },
+    server: { port: 4318, headers: securityHeaders(true) },
+    preview: { port: 4318, headers: securityHeaders(true) },
     build: {
       // three.js makes the Studio bundle large; it loads only on /studio.
       chunkSizeWarningLimit: 800,
