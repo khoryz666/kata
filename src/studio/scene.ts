@@ -17,6 +17,7 @@ import {
   PALLET_SIZE,
   PARTS_TABLE,
   PEDESTAL_HEIGHT,
+  currentCell,
   loadCell,
   machineParts,
   stationSlots,
@@ -28,6 +29,7 @@ import {
 } from "./cell.ts";
 import { REACH, currentArm, type Joints } from "./kinematics.ts";
 import { RobotModel } from "./robot.ts";
+import { separation, type Separation } from "./safety.ts";
 
 const BOX_COLORS: Record<Color, number> = {
   red: 0xd6452b,
@@ -101,6 +103,8 @@ export class CellScene {
   // A person the viewer can drag into the cell, and the safety zones around the arm
   private readonly person = new THREE.Group();
   private readonly zones: { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial }[] = [];
+  /** The scanner fields for this cell and arm, ISO 13855 (safety.ts). */
+  separation: Separation = separation(DEFAULT_CELL, currentArm());
   private dragging = false;
   private readonly raycaster = new THREE.Raycaster();
   private readonly floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -240,6 +244,7 @@ export class CellScene {
     loadCell(def);
     if (currentArm().model !== this.robot.arm.model) this.swapArm();
     this.buildCell(def);
+    this.layZones();
     this.syncObjects(state);
   }
 
@@ -775,19 +780,7 @@ export class CellScene {
     this.person.visible = false;
     this.scene.add(this.person);
 
-    // Floor zones: reduced speed inside 2.0 m, protective stop inside 1.3 m
-    for (const [inner, outer, colour] of [
-      [1.3, 2.0, 0xe8b53a],
-      [0.3, 1.3, 0xd6452b],
-    ] as const) {
-      const material = new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.08, depthWrite: false });
-      const mesh = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 96), material);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.y = 0.006;
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.zones.push({ mesh, material });
-    }
+    this.layZones();
 
     const canvas = this.renderer.domElement;
     const pointer = (e: PointerEvent) => {
@@ -828,17 +821,46 @@ export class CellScene {
     canvas.addEventListener("pointercancel", drop);
   }
 
+  /**
+   * The scanner's floor fields, sized for this cell and arm with ISO 13855 (safety.ts):
+   * protective stop out to S beyond the arm's reach and tool, then reduced speed.
+   */
+  private layZones(): void {
+    for (const z of this.zones) {
+      this.scene.remove(z.mesh);
+      z.mesh.geometry.dispose();
+      z.material.dispose();
+    }
+    this.zones.length = 0;
+    this.separation = separation(currentCell(), currentArm());
+    const { stop, slow } = this.separation;
+    for (const [inner, outer, colour] of [
+      [stop, slow, 0xe8b53a],
+      [0.3, stop, 0xd6452b],
+    ] as const) {
+      const material = new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.08, depthWrite: false });
+      const mesh = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 128), material);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.006;
+      mesh.visible = this.person?.visible ?? false;
+      this.scene.add(mesh);
+      this.zones.push({ mesh, material });
+    }
+  }
+
   setPerson(on: boolean): void {
     this.person.visible = on;
     for (const z of this.zones) z.mesh.visible = on;
-    if (on) this.person.position.set(1.9, 0, -1.9);
+    // Start them just outside the slow field, where the arm runs at full speed.
+    const r = this.separation.slow + 0.4;
+    if (on) this.person.position.set(r * Math.SQRT1_2, 0, -r * Math.SQRT1_2);
   }
 
   /** Speed-and-separation monitoring: full speed, reduced, or protective stop. */
   private updateSafety(dt: number): void {
     const present = this.person.visible;
     const distance = present ? Math.hypot(this.person.position.x, this.person.position.z) : Infinity;
-    const zone = distance < 1.3 ? "stop" : distance < 2.0 ? "slow" : "clear";
+    const zone = distance < this.separation.stop ? "stop" : distance < this.separation.slow ? "slow" : "clear";
     const target = zone === "stop" ? 0 : zone === "slow" ? 0.35 : 1;
     const factor = this.safety.factor + (target - this.safety.factor) * Math.min(1, dt * 6);
     this.safety = { present, distance, factor: Math.abs(factor - target) < 0.01 ? target : factor, zone };
