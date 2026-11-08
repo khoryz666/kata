@@ -3,6 +3,7 @@
 // so row-level security limits it to that workspace like any other member.
 
 import { randomBytes } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import { clientIp, json, readJson } from "./_lib/http.js";
 import { allow } from "./_lib/ratelimit.js";
 import { admin, supabaseConfigured } from "./_lib/supabase.js";
@@ -51,9 +52,15 @@ export async function POST(req: Request): Promise<Response> {
   await db.from("members").insert({ org_id: robot.org_id, user_id: created.user.id, role: "bridge" });
   await db.from("robots").update({ bridge_user: created.user.id, last_seen: new Date().toISOString() }).eq("id", robot.id);
 
+  // The bridge gets a refresh token, never the password, which is forgotten here: nothing
+  // on the bridge PC can sign in as this user once the token is revoked (unpairing deletes the user).
+  const signIn = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_PUBLISHABLE_KEY!, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data: session, error: signInError } = await signIn.auth.signInWithPassword({ email, password });
+  if (signInError || !session.session) return json({ error: "pair_failed" }, 500);
+
   return json({
     robot: { id: robot.id, name: robot.name, model: robot.model, host: robot.host, orgId: robot.org_id },
-    login: { email, password },
+    refreshToken: session.session.refresh_token,
     supabaseUrl: process.env.SUPABASE_URL,
     publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY,
     approvalPublicKey: process.env.APPROVAL_PUBLIC_KEY,
