@@ -4,7 +4,7 @@
 
 import type { Color, ObjectKind } from "../../shared/plan.ts";
 import { ARM_MODELS, ARMS, type ArmModel } from "../../studio/arms.ts";
-import { DEFAULT_CELL, FLOOR_Y, KINDS, stationSlots, validateCell, type CellDefinition, type ObjectState, type StationDef, type StationKind } from "../../studio/cell.ts";
+import { DEFAULT_CELL, FLOOR_Y, KINDS, SAFEGUARDING, SAFEGUARDING_KINDS, safeguardingOf, stationSlots, validateCell, type CellDefinition, type Safeguarding, type ObjectState, type StationDef, type StationKind } from "../../studio/cell.ts";
 import { forward, solveIK, type Joints } from "../../studio/kinematics.ts";
 import { busy, field, h, toast, when } from "../dom.ts";
 import { fresh, live, watch } from "../live.ts";
@@ -90,6 +90,12 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
   arm.addEventListener("change", () => {
     def.arm = arm.value as ArmModel;
     refresh();
+  });
+  const guarding = h("select", { disabled: !editable }, ...SAFEGUARDING_KINDS.map((g) => h("option", { value: g, selected: safeguardingOf(def) === g }, SAFEGUARDING[g].label)));
+  const guardingField = field("Safeguarding", guarding, SAFEGUARDING[safeguardingOf(def)].help);
+  guarding.addEventListener("change", () => {
+    def.safeguarding = guarding.value as Safeguarding;
+    guardingField.querySelector(".field__hint")!.textContent = SAFEGUARDING[def.safeguarding].help;
   });
   const saveBtn = h("button", { type: "button", class: "btn btn--small btn--signal" }, existing ? "Save changes" : "Save cell");
   const robotPick = h("select", { "aria-label": "Robot to measure with" });
@@ -347,6 +353,7 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
         field("Cell name", name),
         field("Description for the planner", description, "One or two sentences about the layout."),
         field("Arm", arm, "Reach and payload are checked against this arm, and its programs only run on robots of the same model."),
+        guardingField,
         h("div", { class: "measure" }, h("span", {}, "Measure with"), robotPick),
         stationsBox,
         editable ? add : null,
