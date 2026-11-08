@@ -42,7 +42,8 @@ const conveyorSlots: [number, number][] = [-0.7, -0.42, -0.14, 0.14, 0.42, 0.7].
 export const BIN = { center: [0, 0.8] as [number, number], size: [0.66, 0.34], wallTop: -0.12 };
 export const PALLET_SIZE = [0.62, 0.5] as const;
 export const PARTS_TABLE = { center: [0.8, -0.2] as [number, number], size: [0.44, 0.44] };
-export const CNC = { center: [-0.86, -0.2] as [number, number], size: [0.56, 0.52], wallTop: 0.2 };
+// 0.46 m deep, so its front guard stays clear of the forearm reaching to pallet B's far corner.
+export const CNC = { center: [-0.86, -0.23] as [number, number], size: [0.56, 0.46], wallTop: 0.2 };
 
 // A cell is a list of stations around the robot plus what starts on them. -------
 
@@ -174,7 +175,7 @@ export const DEFAULT_CELL: CellDefinition = {
     {
       id: "cnc", kind: "machine", label: "CNC machine", labelMs: "Mesin CNC", labelZh: "数控机床",
       center: CNC.center, size: [CNC.size[0], CNC.size[1]], surface: -0.1, wallTop: CNC.wallTop, maxLayers: 1, accepts: ["billet"],
-      slots: [[-0.86, -0.2]],
+      slots: [CNC.center],
     },
   ],
   objects: INITIAL,
@@ -267,6 +268,14 @@ export function loadCell(def: CellDefinition): void {
 export interface Aabb {
   min: [number, number, number];
   max: [number, number, number];
+  /** Stands beside the arm's path (a machine's column and spindle head): it blocks moves but doesn't set the carry height. */
+  beside?: boolean;
+}
+
+/** How far a slot is from the robot's base axis, m. */
+function reachOut(location: string, slot: number): number {
+  const [x, z] = LOCATION_BY_ID.get(location)!.slotXZ[slot];
+  return Math.hypot(x, z);
 }
 
 export class CellState {
@@ -367,7 +376,7 @@ export class CellState {
   }
 
   highestTop(except: string[] = []): number {
-    return Math.max(FLOOR_Y, ...this.obstacles(except).map((a) => a.max[1]));
+    return Math.max(FLOOR_Y, ...this.obstacles(except).filter((a) => !a.beside).map((a) => a.max[1]));
   }
 
   describe(): SceneDescription {
@@ -419,6 +428,53 @@ function slab(cx: number, cz: number, sx: number, sz: number, y0: number, y1: nu
 
 const WALL = 0.03;
 
+/** Where a machine sits: centre, footprint, bed height and the top of its guarding. */
+export interface MachineSite {
+  cx: number;
+  cz: number;
+  w: number;
+  d: number;
+  bed: number;
+  wallTop: number;
+}
+
+export function machineSite(st: StationDef): MachineSite {
+  return { cx: st.center[0], cz: st.center[1], w: st.size[0], d: st.size[1], bed: st.surface, wallTop: stationWallTop(st) };
+}
+
+/**
+ * The machine's column, spindle head, parked spindle and status light as world boxes.
+ * The scene draws them from these same boxes. Takes a machine station or its site.
+ */
+export function machineParts(at: StationDef | MachineSite): { column: Aabb; head: Aabb; spindle: Aabb; light: Aabb } {
+  const { cx, cz, w, d, bed, wallTop } = "center" in at ? machineSite(at) : at;
+  // Column, head and spindle are drawn for a 0.56 m machine and scale with smaller ones.
+  const k = Math.min(1, w / 0.56);
+  const box = (x: number, y: number, z: number, hx: number, hy: number, hz: number): Aabb => ({
+    min: [x - hx, y - hy, z - hz],
+    max: [x + hx, y + hy, z + hz],
+  });
+  // Parked high at the column, like a machining centre's head with the table out for loading: its front
+  // stays over the back wall (spindle just inside the guard) and at least 70 mm behind the vise, so the
+  // gripper drops straight in and loads swinging past the machine clear it.
+  const headX = Math.min(cx - 0.07, cx - w / 2 + 0.05) - 0.12 * k;
+  const headY = bed + 0.8 * k;
+  // The status light sits on the front corner post, sized to the machine.
+  const s = Math.max(k, 0.5);
+  const postX = cx + w / 2 - 0.012;
+  const postZ = cz - d / 2 + 0.012;
+  const lightBase = wallTop + 0.012;
+  return {
+    column: { ...box(cx - w / 2 - 0.07 * k, bed + (0.475 - 0.1) * k, cz, 0.07 * k, 0.475 * k, (d * 0.7) / 2), beside: true },
+    head: { ...box(headX, headY, cz, 0.12 * k, 0.04 * k, 0.05 * k), beside: true },
+    spindle: { ...box(headX + 0.08 * k, headY - 0.13 * k, cz, 0.03 * k, 0.09 * k, 0.03 * k), beside: true },
+    light: {
+      min: [postX - 0.022 * s, lightBase, postZ - 0.022 * s],
+      max: [postX + 0.022 * s, lightBase + 0.08 * s, postZ + 0.022 * s],
+    },
+  };
+}
+
 /** Collision boxes for one station: its body up to the surface, plus walls for bins and machines. */
 export function stationFixtures(st: StationDef): Aabb[] {
   const [cx, cz] = st.center;
@@ -428,13 +484,18 @@ export function stationFixtures(st: StationDef): Aabb[] {
   // Bin walls stand on the floor; machine guarding stands on the bed.
   const y0 = st.kind === "bin" ? FLOOR_Y : st.surface;
   const top = stationWallTop(st);
-  return [
+  const boxes = [
     body,
     slab(cx, cz - d / 2, w, WALL, y0, top),
     slab(cx, cz + d / 2, w, WALL, y0, top),
     slab(cx - w / 2, cz, WALL, d, y0, top),
     slab(cx + w / 2, cz, WALL, d, y0, top),
   ];
+  if (st.kind === "machine") {
+    const parts = machineParts(st);
+    boxes.push(parts.column, parts.head, parts.spindle, parts.light);
+  }
+  return boxes;
 }
 
 loadCell(DEFAULT_CELL);
