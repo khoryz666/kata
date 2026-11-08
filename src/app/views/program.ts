@@ -61,7 +61,13 @@ export async function programView(root: HTMLElement): Promise<void> {
   const scene = stage(canvasBox);
   const chip = h("span", { class: "chip" });
   const viewToggle = h("button", { type: "button", class: "chip chip--button" });
-  const stopBtn = h("button", { type: "button", class: "stop", "aria-label": "Stop the robot" }, "STOP");
+  // Stops the program over the network. Not an emergency stop: that's the hardware e-stop at the cell.
+  const stopBtn = h(
+    "button",
+    { type: "button", class: "stop", "aria-label": "Stop the program. Not an emergency stop." },
+    h("span", { class: "stop__label" }, "Stop program"),
+    h("span", { class: "stop__note" }, "Not an emergency stop"),
+  );
   canvasBox.append(h("div", { class: "workspace__overlay" }, chip, viewToggle), stopBtn);
 
   const cellSelect = h("select", { "aria-label": "Cell" });
@@ -190,7 +196,7 @@ export async function programView(root: HTMLElement): Promise<void> {
 
   stopBtn.addEventListener("click", async () => {
     await sendStop();
-    toast("Stop sent to the robot");
+    toast("Program stop sent. In an emergency, use the e-stop at the cell.");
   });
 
   // ---- Planning and simulation ---------------------------------------------------
