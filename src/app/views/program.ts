@@ -295,42 +295,48 @@ export async function programView(root: HTMLElement): Promise<void> {
     });
   }
 
+  /** Whether the bridge has said anything about the active run yet. */
+  let answered = false;
+
   async function approveAndRun(button: HTMLButtonElement) {
     const r = app.robots.find((x) => x.id === robotId);
     if (!saved || !r) return;
     const ok = confirm(
-      `Run "${saved.instruction}" on ${r.name}?\n\nYou are approving this exact program, as simulated. Check the cell is clear of people and the e-stop is in reach.`,
+      `Run "${saved.instruction}" on ${r.name}?\n\nYou are approving this exact program, as simulated. It starts only when someone at the bridge PC, at the cell, confirms it there.`,
     );
     if (!ok) return;
     await busy(button, "Approving…", async () => {
       const { run } = await api<{ run: { id: string } }>("approve", { programId: saved!.id, robotId });
       activeRun = run.id;
+      answered = false;
       await sendRun(run.id);
       setView("live");
-      toast("Approved and sent to the robot");
-      renderResult("Waiting for the bridge to start the run…");
-      // If the bridge never answers, say so instead of waiting forever.
+      toast("Approved. Confirm the start at the bridge PC.");
+      renderResult("Waiting for the bridge…");
+      // If the bridge never answers (not even to say it's waiting for confirmation), say so.
       setTimeout(() => {
-        if (activeRun === run.id && !live.state?.playing) renderResult("The bridge hasn't started the run. Is it online? The approval expires after 5 minutes.");
+        if (activeRun === run.id && !answered && !live.state?.playing) renderResult("The bridge hasn't answered. Is it online? The approval expires after 5 minutes.");
       }, 12_000);
     });
   }
 
   function onRunEvent(e: RunEvent) {
     if (e.runId !== activeRun) return;
+    answered = true;
     const text: Record<RunEvent["status"], string> = {
+      waiting: "Approved. Waiting for someone at the bridge PC to check the cell and confirm the start.",
       running: "Running on the robot…",
       finished: `Finished in ${e.seconds?.toFixed(1)} s.`,
       stopped: `Stopped after ${e.seconds?.toFixed(1)} s.`,
       faulted: `The robot stopped: ${e.detail ?? "fault"}.`,
       refused: `The bridge refused the run: ${e.detail}.`,
     };
-    if (e.status !== "running") activeRun = null;
+    if (e.status !== "running" && e.status !== "waiting") activeRun = null;
     // The robot did the whole program: the cell now looks like its end state.
     if (e.status === "finished") keepResult();
     if (e.status === "stopped" || e.status === "faulted") text[e.status] += " Check the cell, then Reset or feed as needed.";
     if (e.status === "faulted" || e.status === "refused") toast(text[e.status], "bad");
-    else if (e.status !== "running") toast(text[e.status]);
+    else if (e.status !== "running" && e.status !== "waiting") toast(text[e.status]);
     renderResult(text[e.status]);
   }
 
