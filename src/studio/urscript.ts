@@ -1,6 +1,7 @@
 import { ARM, currentArm } from "./kinematics.ts";
 import type { Joints, Pose } from "./kinematics.ts";
-import { HOME_JOINTS, TOUCH_OVERSHOOT, WEIGH_TOLERANCE, type Program } from "./motion.ts";
+import { HOME_JOINTS, TOUCH_OVERSHOOT, WEIGH_TOLERANCE, payloadCommand, type Command, type Program } from "./motion.ts";
+import { JOINT_ACCEL, JOINT_SPEED, LIN_ACCEL, TOUCH_SPEED } from "./profile.ts";
 
 /**
  * The bridge sets this input register before a run when the controller is URSim, which
@@ -36,8 +37,23 @@ export interface ScriptMeta {
   generatedAt: Date;
 }
 
+function payloadLine(c: Extract<Command, { kind: "payload" }>): string {
+  return `set_payload(${c.kg.toFixed(2)}, [${c.cog.map((v) => v.toFixed(3)).join(", ")}])`;
+}
+
+/** The object named by the PICK comment just before command i, or a generic name. */
+function pickedObject(commands: Command[], i: number): string {
+  for (let j = i - 1; j >= 0; j--) {
+    const c = commands[j];
+    if (c.kind !== "comment") continue;
+    return /^\d+ PICK (\S+)/.exec(c.text)?.[1] ?? "part";
+  }
+  return "part";
+}
+
 export function toURScript(program: Program, meta: ScriptMeta): string {
-  const v = (program.speed / 1000).toFixed(3);
+  const { kind, partInput } = currentArm().gripper;
+  const vacuum = kind === "vacuum";
   const lines = [
     "# Seventh Axis program",
     `# Generated ${meta.generatedAt.toISOString()} from:`,
@@ -47,14 +63,11 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "",
     "def seventh_axis_program():",
     `  set_tcp(p[0, 0, ${fmt(ARM.tool)}, 0, 0, 0])`,
-    "  set_payload(0.0)",
+    `  ${payloadLine(payloadCommand(null))}  # the gripper alone`,
     `  home = ${urJoints(HOME_JOINTS)}`,
-    `  v_move = ${v}  # m/s`,
-    "  v_slow = 0.150  # m/s, approach and retreat",
-    "  a_lin = 0.8",
-    "  a_joint = 1.2",
-    "  v_joint = 1.05",
-    "  v_joint_slow = 0.5  # rad/s, carrying something fragile",
+    `  a_lin = ${LIN_ACCEL}  # m/s^2`,
+    `  a_joint = ${JOINT_ACCEL}  # rad/s^2`,
+    `  v_joint = ${JOINT_SPEED}  # rad/s`,
     "",
     "",
     `  # Force/torque: the ${currentArm().model}'s built-in flange sensor. Strict on a real arm; on URSim`,
@@ -63,7 +76,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "  global td_goal = p[0, 0, 0, 0, 0, 0]",
     "  global td_done = False",
     "  thread td_move():",
-    "    movel(td_goal, a=0.5, v=0.02)",
+    `    movel(td_goal, a=a_lin, v=${TOUCH_SPEED.toFixed(3)})`,
     "    td_done = True",
     "  end",
     "  def ft_fail(msg):",
@@ -73,7 +86,13 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "      halt",
     "    end",
     "  end",
-    "  # Move towards goal at 20 mm/s and stop at the first contact over limit newtons, measured",
+    `  # Stop if the gripper closed on nothing: input ${partInput} reads true with a part held.`,
+    "  def part_check(name):",
+    `    if not get_standard_digital_in(${partInput}):`,
+    "      ft_fail(str_cat(name, \": no part sensed after the grip. Missed pick?\"))",
+    "    end",
+    "  end",
+    `  # Move towards goal at ${TOUCH_SPEED * 1000} mm/s and stop at the first contact over limit newtons, measured`,
     "  # as a change from the force before the descent. False if nothing was touched.",
     "  def touch_down(goal, limit):",
     "    td_goal = goal",
@@ -98,29 +117,40 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "    return norm([f[0], f[1], f[2]]) / 9.81",
     "  end",
     "",
-    "  set_digital_out(0, False)  # gripper open",
+    `  set_digital_out(0, False)  # ${vacuum ? "vacuum off" : "gripper open"}`,
     "  movej(home, a=a_joint, v=v_joint)",
   ];
 
-  for (const c of program.commands) {
+  for (let i = 0; i < program.commands.length; i++) {
+    const c = program.commands[i];
     switch (c.kind) {
       case "comment":
         lines.push("", `  # ${c.text}`);
         break;
       case "movej":
-        lines.push(`  movej(${urJoints(c.joints)}, a=a_joint, v=${c.slow ? "v_joint_slow" : "v_joint"})`);
+        lines.push(`  movej(${urJoints(c.joints)}, a=a_joint, v=${c.v.toFixed(3)})`);
         break;
       case "movel":
-        lines.push(`  movel(${urPose(c.pose)}, a=a_lin, v=${c.slow ? "v_slow" : "v_move"})`);
+        lines.push(`  movel(${urPose(c.pose)}, a=a_lin, v=${c.v.toFixed(3)})`);
         break;
-      case "gripper":
-        lines.push(`  set_digital_out(0, ${c.close ? "True" : "False"})  # gripper ${c.close ? "close" : "open"}`);
+      case "gripper": {
+        const what = vacuum ? (c.close ? "vacuum on" : "vacuum off") : c.close ? "gripper close" : "gripper open";
+        lines.push(`  set_digital_out(0, ${c.close ? "True" : "False"})  # ${what}`);
+        if (!c.close) break;
+        // Give the grip its time to settle, then check something is in it.
+        const next = program.commands[i + 1];
+        if (next?.kind === "sleep") {
+          lines.push(`  sleep(${next.seconds.toFixed(2)})`);
+          i++;
+        }
+        lines.push(`  part_check("${pickedObject(program.commands, i)}")`);
         break;
+      }
       case "sleep":
         lines.push(`  sleep(${c.seconds.toFixed(2)})`);
         break;
       case "payload":
-        lines.push(`  set_payload(${c.kg.toFixed(1)})`);
+        lines.push(`  ${payloadLine(c)}`);
         break;
       case "ft_zero":
         lines.push("  sleep(0.1)", "  zero_ftsensor()  # fingers around the part, nothing lifted yet");
