@@ -18,8 +18,10 @@ import {
   PARTS_TABLE,
   PEDESTAL_HEIGHT,
   loadCell,
+  machineParts,
   stationSlots,
   stationWallTop,
+  type Aabb,
   type CellDefinition,
   type ObjectState,
   type StationDef,
@@ -470,13 +472,21 @@ export class CellScene {
     }
 
     // Column and spindle head at the back of the machine
-    add(slab(0.14 * k, 0.95 * k, d * 0.7, body), cx - w / 2 - 0.07 * k, bed + (0.475 - 0.1) * k, cz);
+    // All four boxes come from machineParts(), the same ones the arm collides with.
+    const parts = machineParts(at);
+    const size = (b: Aabb) => [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]] as const;
+    const centre = (b: Aabb) => [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2] as const;
+    const [colW, colH, colD] = size(parts.column);
+    add(slab(colW, colH, colD, body), ...centre(parts.column));
     // Parked high and to the back so the gripper can drop straight into the vise. The head
     // shrinks with the machine but the gripper doesn't, so its front stays 70 mm behind the vise.
-    const headX = Math.min(cx - w / 2 + 0.07 * k, cx - 0.07 - 0.12 * k);
-    const arm = add(slab(0.24 * k, 0.08 * k, 0.1 * k, body), headX, bed + 0.8 * k, cz);
-    const spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.03 * k, 0.02 * k, 0.18 * k, 24), trim);
-    spindle.position.set(0.08 * k, -0.13 * k, 0);
+    const [headW, headH, headD] = size(parts.head);
+    const headC = centre(parts.head);
+    const arm = add(slab(headW, headH, headD, body), ...headC);
+    const [spW, spH] = size(parts.spindle);
+    const spC = centre(parts.spindle);
+    const spindle = new THREE.Mesh(new THREE.CylinderGeometry(spW / 2, (spW / 2) * (2 / 3), spH, 24), trim);
+    spindle.position.set(spC[0] - headC[0], spC[1] - headC[1], spC[2] - headC[2]);
     arm.add(spindle);
     this.spindle = spindle;
 
@@ -485,12 +495,13 @@ export class CellScene {
     this.hatch.castShadow = false;
 
     // Status beacon on a base atop the front corner post, sized to the machine, and the glow of the cut
-    const s = Math.max(k, 0.5);
-    const postX = cx + w / 2 - 0.012;
-    const postZ = cz - d / 2 + 0.012;
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.02 * s, 0.022 * s, 0.02 * s, 20), trim), postX, wallTop + 0.012 + 0.01 * s, postZ);
+    // The light box holds base (bottom quarter) and lamp together; its height is 0.08·s.
+    const [lx, , lz] = centre(parts.light);
+    const lightBottom = parts.light.min[1];
+    const s = (parts.light.max[1] - lightBottom) / 0.08;
+    add(new THREE.Mesh(new THREE.CylinderGeometry(0.02 * s, 0.022 * s, 0.02 * s, 20), trim), lx, lightBottom + 0.01 * s, lz);
     this.beacon = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.8 });
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.018 * s, 0.018 * s, 0.06 * s, 20), this.beacon), postX, wallTop + 0.012 + 0.05 * s, postZ);
+    add(new THREE.Mesh(new THREE.CylinderGeometry(0.018 * s, 0.018 * s, 0.06 * s, 20), this.beacon), lx, lightBottom + 0.05 * s, lz);
     this.cutLight = new THREE.PointLight(0xffb27a, 0, 0.9, 2);
     this.cutLight.position.set(cx, bed + 0.12, cz);
     this.fixtures.add(this.cutLight);
