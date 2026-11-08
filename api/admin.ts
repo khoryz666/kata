@@ -6,6 +6,7 @@
 // checks a key with its provider and stores it, "clear_key" removes it.
 
 import { json, readJson } from "./_lib/http.js";
+import { audit } from "./_lib/audit.js";
 import { forgetSecrets } from "./_lib/secrets.js";
 import { admin, caller, supabaseConfigured } from "./_lib/supabase.js";
 
@@ -78,6 +79,7 @@ export async function POST(req: Request): Promise<Response> {
       const { error } = await db.rpc("clear_app_secret", { secret_name: key.name });
       if (error) return json({ error: "save_failed", detail: error.message }, 500);
       forgetSecrets();
+      await audit({ actor: user.id, actorEmail: me, action: "admin.key_cleared", target: key.name });
       return json({ ok: true });
     }
     const value = typeof body.value === "string" ? body.value.trim() : "";
@@ -91,6 +93,7 @@ export async function POST(req: Request): Promise<Response> {
     const { error } = await db.rpc("set_app_secret", { secret_name: key.name, secret_value: value, changed_by: me });
     if (error) return json({ error: "save_failed", detail: error.message }, 500);
     forgetSecrets();
+    await audit({ actor: user.id, actorEmail: me, action: "admin.key_set", target: key.name });
     return json({ ok: true });
   }
 
@@ -101,6 +104,7 @@ export async function POST(req: Request): Promise<Response> {
   if (body.action === "remove") {
     const { error } = await db.from("allowed_emails").delete().eq("email", email);
     if (error) return json({ error: "save_failed", detail: error.message }, 500);
+    await audit({ actor: user.id, actorEmail: me, action: "admin.access_removed", target: email });
     return json({ ok: true });
   }
 
@@ -110,6 +114,7 @@ export async function POST(req: Request): Promise<Response> {
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 200) || null : null;
     const { error } = await db.from("allowed_emails").upsert({ email, products, note }, { onConflict: "email" });
     if (error) return json({ error: "save_failed", detail: error.message }, 500);
+    await audit({ actor: user.id, actorEmail: me, action: "admin.access_saved", target: email, detail: { products } });
 
     let invited = false;
     if (body.invite === true && !(await hasAccount(email))) {
