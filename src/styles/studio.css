@@ -153,6 +153,11 @@ body.studio {
   pointer-events: none;
 }
 
+/* Labels off: station names hide, status tags (fragile, damaged, weight) stay. */
+.cell-labels.no-names .cell-label {
+  visibility: hidden;
+}
+
 .cell-label {
   padding: 4px 8px;
   border-radius: 6px;
