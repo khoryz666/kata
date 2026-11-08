@@ -69,7 +69,17 @@ function robotCard(r: RobotRow, refresh: () => void): HTMLElement {
         refresh();
       }
     });
-    actions.append(pair, h("span", { class: "card__inline" }, host, save), remove);
+    // Unpairing deletes the bridge's sign-in (migration 0013), so a copied token stops working.
+    const unpair = h("button", { type: "button", class: "linklike danger", hidden: !r.bridge_user }, "Unpair bridge");
+    unpair.addEventListener("click", async () => {
+      if (!confirm(`Unpair the bridge from ${r.name}? Its sign-in is revoked at once; pair again to reconnect.`)) return;
+      const { error } = await db.from("robots").update({ bridge_user: null }).eq("id", r.id);
+      if (error) return toast(error.message, "bad");
+      toast("Bridge unpaired and its sign-in revoked.");
+      await loadRobots();
+      refresh();
+    });
+    actions.append(pair, h("span", { class: "card__inline" }, host, save), unpair, remove);
   }
   return h(
     "article",
