@@ -8,8 +8,8 @@ import { DEFAULT_CELL, FLOOR_Y, KINDS, SAFEGUARDING, SAFEGUARDING_KINDS, safegua
 import { forward, solveIK, type Joints } from "../../studio/kinematics.ts";
 import { busy, field, h, toast, when } from "../dom.ts";
 import { fresh, live, watch } from "../live.ts";
-import { app, canOperate, isOwner, loadCells, loadRobots, online } from "../state.ts";
-import { db } from "../supabase.ts";
+import { app, canOperate, isOwner, loadCells, loadRobots, online, type CellRow } from "../state.ts";
+import { api, db } from "../supabase.ts";
 import { animate, showCell, stage } from "../stage.ts";
 
 const KIND_LABELS: Record<StationKind, string> = { conveyor: "Conveyor", pallet: "Pallet", bin: "Bin", table: "Table", machine: "Machine (CNC)" };
@@ -64,6 +64,122 @@ export async function cellsView(root: HTMLElement, editId?: string): Promise<voi
         : h("p", { class: "muted" }, "Viewers can look but not edit cells."),
     ),
   );
+}
+
+interface Validation {
+  id: string;
+  status: "submitted" | "approved" | "rejected";
+  safeguarding: Safeguarding;
+  risk_assessment_ref: string;
+  integrator: string;
+  validated_on: string;
+  safety_checksum: string;
+  submitted_at: string;
+  reviewed_at: string | null;
+  review_note: string | null;
+}
+
+const day = (iso: string) => new Date(iso.length === 10 ? `${iso}T00:00:00` : iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
+/** The cell's on-site safety validation: its status, and (for owners) a form to record a new one. */
+function validationSection(cell: CellRow, owner: boolean): HTMLElement {
+  const body = h("div", { class: "validation__body" }, h("p", { class: "muted" }, "Loading…"));
+
+  async function load() {
+    const { data, error } = await db
+      .from("cell_validations")
+      .select("id, status, safeguarding, risk_assessment_ref, integrator, validated_on, safety_checksum, submitted_at, reviewed_at, review_note")
+      .eq("cell_id", cell.id)
+      .order("submitted_at", { ascending: false });
+    if (error) {
+      body.replaceChildren(h("p", { class: "muted" }, `Couldn't load the validation: ${error.message}`));
+      return;
+    }
+    const rows = (data ?? []) as Validation[];
+    const latest = rows[0];
+    const approved = rows.find((v) => v.status === "approved");
+    // The cell's last save is the only edit time the client has, so a sign-off older than it counts as out of date.
+    const current = Boolean(approved?.reviewed_at && new Date(approved.reviewed_at) >= new Date(cell.updated_at));
+
+    const parts: HTMLElement[] = [];
+    if (!latest) {
+      parts.push(h("p", { class: "validation__status" }, "Not validated yet. Runs on a real robot need Seventh Axis's approval of an on-site validation."));
+    } else {
+      const status =
+        latest.status === "approved"
+          ? `Approved by Seventh Axis on ${day(latest.reviewed_at ?? latest.submitted_at)}`
+          : latest.status === "rejected"
+            ? `Rejected: ${latest.review_note ?? "no reason given"}`
+            : "Submitted, waiting for Seventh Axis";
+      parts.push(
+        h("p", { class: `validation__status validation__status--${latest.status}` }, status),
+        h(
+          "dl",
+          { class: "validation__facts" },
+          h("dt", {}, "Risk assessment"),
+          h("dd", {}, latest.risk_assessment_ref),
+          h("dt", {}, "Validated by"),
+          h("dd", {}, latest.integrator),
+          h("dt", {}, "Validated on"),
+          h("dd", {}, day(latest.validated_on)),
+          h("dt", {}, "Safeguarding"),
+          h("dd", {}, SAFEGUARDING[latest.safeguarding]?.label ?? latest.safeguarding),
+          h("dt", {}, "Safety checksum"),
+          h("dd", {}, latest.safety_checksum),
+        ),
+      );
+    }
+    if (!current) {
+      parts.push(
+        h("div", { class: "warn" }, approved ? "This cell was edited after its last sign-off. A new validation is needed before runs on a real robot." : "A real-robot run needs an approved validation of the cell as it is now."),
+      );
+    }
+    if (owner) parts.push(form());
+    else parts.push(h("p", { class: "muted" }, "Workspace owners record the validation."));
+    body.replaceChildren(...parts);
+  }
+
+  function form(): HTMLElement {
+    const ref = h("input", { type: "text", maxlength: 200, required: true, placeholder: "e.g. RA-2026-014 rev B" });
+    const integrator = h("input", { type: "text", maxlength: 120, required: true, placeholder: "Name and company" });
+    const today = new Date();
+    const local = new Date(today.getTime() - today.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+    const date = h("input", { type: "date", required: true, value: local, max: local });
+    const checksum = h("input", { type: "text", maxlength: 64, required: true, autocomplete: "off", spellcheck: "false", placeholder: "Letters and digits" });
+    const sure = h("input", { type: "checkbox", required: true });
+    const send = h("button", { type: "submit", class: "btn btn--small btn--outline" }, "Submit for review");
+    return h(
+      "form",
+      {
+        class: "validation__form",
+        onsubmit: async (e: Event) => {
+          e.preventDefault();
+          await busy(send, "Submitting…", async () => {
+            await api("validations", {
+              action: "submit",
+              cellId: cell.id,
+              riskAssessmentRef: ref.value,
+              integrator: integrator.value,
+              validatedOn: date.value,
+              safetyChecksum: checksum.value,
+            });
+            toast("Validation submitted to Seventh Axis");
+            await load();
+          });
+        },
+      },
+      h("strong", {}, "Record a validation"),
+      field("Risk assessment reference", ref),
+      field("Validated on site by", integrator, "The integrator who checked the cell"),
+      field("Date validated", date),
+      field("Controller safety checksum", checksum, "Settings → Safety on the teach pendant shows it"),
+      h("label", { class: "check" }, sure, `The cell was validated on site against its risk assessment, with the safeguarding above (${SAFEGUARDING[safeguardingOf(cell.definition)].label})`),
+      send,
+    );
+  }
+
+  void load();
+  return h("section", { class: "validation" }, h("h2", { class: "side-title" }, "Safety validation"), h("p", { class: "muted" }, "Kata doesn't certify your cell. This records who validated it, and Seventh Axis checks the record."), body);
 }
 
 async function editor(root: HTMLElement, id: string | null): Promise<void> {
@@ -360,6 +476,8 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
         warnBox,
         errorsBox,
         editable ? h("div", { class: "row" }, saveBtn, del) : null,
+        existing ? h("p", { class: "muted" }, "Editing the cell after sign-off needs a new validation.") : null,
+        existing ? validationSection(existing, isOwner()) : null,
       ),
     ),
   );
