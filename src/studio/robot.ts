@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ArmSpec } from "./arms.ts";
-import { BODY_Z, FINGER_T, FINGER_Z, fingerOffset, gripperSize } from "./gripper.ts";
+import { BODY_Z, CUP_R, CUP_Z, FINGER_T, FINGER_Z, PLATE_Z, VACUUM_BODY, fingerOffset, gripperSize } from "./gripper.ts";
 import { ARM, BASE_YAW, TOOL0_RPY, currentArm, type Joints } from "./kinematics.ts";
 
 // A Universal Robots e-Series arm (meshes from UR's ROS 2 description,
@@ -96,10 +96,10 @@ export class RobotModel {
   }
 
   /**
-   * A parallel two-finger gripper sized to the arm: a coupling plate the size of
-   * the tool flange, a short adapter, and a body as wide as the finger stroke so
-   * the fingers always ride on it. Fingers open along tool x; the fingertip stays
-   * ARM.tool past the flange on every arm.
+   * The arm's gripper (gripper.ts), on a coupling plate the size of the tool flange
+   * and a short adapter. Vacuum: a generator block, a plate and four suction cups.
+   * Fingers: a body as wide as the finger stroke so the fingers always ride on it,
+   * opening along tool x. Either way the fingertips or cups end ARM.tool past the flange.
    */
   private buildGripper(tool0: THREE.Object3D): void {
     const r = this.arm.gripper.flangeRadius;
@@ -107,6 +107,17 @@ export class RobotModel {
     const mid = (z: [number, number]) => (z[0] + z[1]) / 2;
     tool0.add(part(new THREE.CylinderGeometry(r, r, 0.012, 40).rotateX(Math.PI / 2), ACCENT, [0, 0, 0.006]));
     tool0.add(part(new THREE.CylinderGeometry(r, r * 0.85, BODY_Z[0] - 0.012, 40).rotateX(Math.PI / 2), GRIPPER, [0, 0, (0.012 + BODY_Z[0]) / 2]));
+    if (this.arm.gripper.kind === "vacuum") {
+      // Vacuum generator block, the plate, and a suction cup near each corner.
+      const [along, across] = this.arm.gripper.plate!;
+      const body: [number, number] = [BODY_Z[0], PLATE_Z[0]];
+      tool0.add(part(new THREE.BoxGeometry(VACUUM_BODY[0], VACUUM_BODY[1], body[1] - body[0]), GRIPPER, [0, 0, mid(body)]));
+      tool0.add(part(new THREE.BoxGeometry(along, across, PLATE_Z[1] - PLATE_Z[0]), ACCENT, [0, 0, mid(PLATE_Z)]));
+      const cup = new THREE.CylinderGeometry(CUP_R * 0.8, CUP_R, CUP_Z[1] - CUP_Z[0], 24).rotateX(Math.PI / 2);
+      for (const sx of [-1, 1])
+        for (const sy of [-1, 1]) tool0.add(part(cup, PAD, [sx * (along / 2 - CUP_R - 0.008), sy * (across / 2 - CUP_R - 0.008), mid(CUP_Z)]));
+      return;
+    }
     tool0.add(part(new THREE.BoxGeometry(width, depth, BODY_Z[1] - BODY_Z[0]), GRIPPER, [0, 0, mid(BODY_Z)]));
     for (const side of [-1, 1]) {
       const finger = new THREE.Group();
