@@ -106,6 +106,10 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
   const { data: row } = await db.from("robots").select("host, name, simulated").eq("id", robotId).maybeSingle();
   if (!row) throw new Error("This robot was removed from the workspace. Pair the bridge with another robot.");
   const host = hostOverride ?? row.host ?? config.robot.host;
+  // A robot marked URSim skips the cell sign-off and only logs its force checks, so it must really be URSim.
+  if (row.simulated && !isLoopback(host)) {
+    throw new Error(`This robot is marked as URSim but its address is ${host}. URSim runs on this PC (127.0.0.1); unmark it in the app if it's a real arm.`);
+  }
   const robot = new Robot(host, { simulator: Boolean(row.simulated) });
   await robot.connect();
   log(`Robot ${config.robot.name} at ${host}, controller ${robot.version}${row.simulated ? " (URSim: force checks log only)" : ""}`);
