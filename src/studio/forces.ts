@@ -9,8 +9,8 @@ import type { Program } from "./motion.ts";
 
 const G = 9.81;
 
-/** A touchdown spends its last part pressed on the surface while contact force builds. */
-export const CONTACT_FROM = 0.8;
+/** A touchdown ends with this long, s, held on the surface while the force is read and contact builds (motion.ts). */
+export const SETTLE = 0.25;
 
 /** What the flange sensor reads at a moment of the program. */
 export interface Wrench {
@@ -41,7 +41,9 @@ export function wrenchAt(program: Program, start: CellState, t: number): Wrench 
       note = `Weighing ${seg.object}: ${seg.kg} kg expected`;
     } else if (seg.kind === "touchdown") {
       if (!weight) weight = kgOf(seg.object) * G;
-      const contact = p < CONTACT_FROM ? 0 : seg.limit * ease((p - CONTACT_FROM) / (1 - CONTACT_FROM));
+      // The cups or fingers meet the surface as the arm stops, over the final settle.
+      const settled = Math.max(0, (p * seg.duration - (seg.duration - SETTLE)) / SETTLE);
+      const contact = seg.limit * ease(Math.min(1, settled));
       force = weight - contact;
       if (contact > 0) note = `Contact: ${contact.toFixed(0)} of ${seg.limit} N`;
       continue;
