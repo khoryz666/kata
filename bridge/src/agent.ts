@@ -2,9 +2,13 @@
 //
 // It signs in as the bridge's own user, streams the robot's state on the private
 // channel "robot:<id>", and listens there for two messages:
-//   run  { runId }  fetch the signed run, verify it, run it, report the result
-//   stop {}         stop now (no approval needed: stopping is always allowed)
-// It never runs a script whose approval signature, hash or expiry doesn't check out.
+//   run  { runId }  fetch the signed run, verify it, wait for someone at this PC to
+//                   confirm the start, run it, report the result
+//   stop {}         stop now (no approval needed: stopping is always allowed); also
+//                   cancels a run waiting for confirmation
+// It never runs a script whose approval signature, hash or expiry doesn't check out,
+// and never starts the arm from a web approval alone: the start is confirmed at the
+// bridge PC, which must be at the cell with a view of the robot (SAFETY.md).
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -50,9 +54,14 @@ export function loadConfig(): BridgeConfig {
   }
 }
 
-type Runtime = { label: string; info: (m: string) => void };
+/**
+ * Asks the person at the bridge PC to confirm an approved run. Resolves true only on an
+ * explicit yes before `until`; false when refused, timed out, cancelled (signal) or when
+ * nobody can answer (no console).
+ */
+export type Confirm = (question: string, until: Date, signal: AbortSignal) => Promise<boolean>;
 
-export async function serve(config: BridgeConfig, hostOverride: string | undefined, log: Runtime["info"]): Promise<() => Promise<void>> {
+export async function serve(config: BridgeConfig, hostOverride: string | undefined, log: (m: string) => void, confirm: Confirm): Promise<() => Promise<void>> {
   const robotId = config.robot.id;
   const db: SupabaseClient = createClient(config.supabaseUrl, config.publishableKey, {
     auth: { persistSession: false, autoRefreshToken: true },
@@ -74,6 +83,8 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
   log(`Robot ${config.robot.name} at ${host}, controller ${robot.version}${row.simulated ? " (URSim: force checks log only)" : ""}`);
 
   let busy: string | null = null;
+  /** Cancels the confirmation prompt of a run waiting to start. */
+  let waiting: AbortController | null = null;
   let online = false;
   let viewers = 0;
   let lastSent = 0;
@@ -115,11 +126,11 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
     try {
       const { data: r, error } = await db
         .from("runs")
-        .select("id, program_id, robot_id, status, signature, expires_at, programs(script, script_sha256)")
+        .select("id, program_id, robot_id, status, signature, expires_at, programs(instruction, script, script_sha256)")
         .eq("id", runId)
         .single();
       if (error || !r) throw new Error("run not found");
-      const program = r.programs as unknown as { script: string; script_sha256: string };
+      const program = r.programs as unknown as { instruction: string; script: string; script_sha256: string };
       // Signed for another robot: not ours to record, just refuse.
       if (r.robot_id !== robotId) throw new Error("run is for another robot");
       if (r.status !== "approved") throw new Error(`run is already ${r.status}`);
@@ -134,6 +145,19 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
         await db.rpc("report_run", { run: runId, new_status: status, run_detail: check.reason });
         throw new Error(check.reason);
       }
+      // Nothing moves until someone here confirms: the approval may have come from anywhere.
+      send("run", { runId, status: "waiting" });
+      log(`Run ${runId} approved: waiting for confirmation at this PC`);
+      waiting = new AbortController();
+      const ok = await confirm(
+        `Approved run for ${config.robot.name}: "${program.instruction.slice(0, 120)}"
+` +
+          `Check the cell is clear and its safeguards are in place. Start it now?`,
+        new Date(r.expires_at),
+        waiting.signal,
+      );
+      waiting = null;
+      if (!ok) throw new Error("not confirmed at the bridge PC");
       // Claim the run: the database allows approved -> running exactly once.
       const claim = await db.rpc("report_run", { run: runId, new_status: "running" });
       if (claim.error) throw new Error(claim.error.message);
@@ -166,6 +190,7 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
     })
     .on("broadcast", { event: "stop" }, () => {
       log("Stop requested");
+      waiting?.abort();
       void robot.stop();
     })
     .on("presence", { event: "sync" }, () => {
