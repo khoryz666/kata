@@ -8,12 +8,15 @@
 // always points straight down; a pose is the fingertip position plus the
 // gripper's yaw about +y.
 
-import { ARMS, type ArmModel, type ArmSpec } from "./arms.ts";
+import { ARMS, type ArmLink, type ArmModel, type ArmSpec } from "./arms.ts";
 
 export const ARM = {
-  tool: 0.16, // flange (tool0) to fingertip, the TCP
-  grip: 0.04, // how far the fingers close down over the top of an object
-} as const;
+  tool: 0.16, // flange (tool0) to fingertip (or the vacuum cups' face), the TCP
+  /** How far the arm in use's gripper reaches down over the top of a part: 40 mm for fingers, 0 for vacuum. */
+  get grip(): number {
+    return spec.gripper.grip;
+  },
+};
 
 /** Centre height of a held object of height h: the fingers wrap its top ARM.grip. */
 export const heldCentreY = (tipY: number, h: number): number => tipY + ARM.grip - h / 2;
@@ -117,6 +120,57 @@ function frame(q: Joints): Frame {
 
 export function wrap(angle: number): number {
   return Math.atan2(Math.sin(angle), Math.cos(angle));
+}
+
+type V3 = [number, number, number];
+
+/** A box turned to some orientation: centre, three unit axes, and half sizes along them (Studio frame). */
+export interface OrientedBox {
+  link: ArmLink;
+  c: V3;
+  axes: [V3, V3, V3];
+  half: V3;
+}
+
+/** Each moving link of the arm at joints q, as the box around its mesh (arms.ts `links`). */
+export function armBoxes(q: Joints): OrientedBox[] {
+  const out: OrientedBox[] = [];
+  let t = BASE;
+  for (let i = 0; i < 6; i++) {
+    t = mul(mul(t, JOINT_ORIGINS[i]), rotZ(q[i]));
+    const link = LINK_ORDER[i];
+    if (!link) continue;
+    const [lo, hi] = spec.links[link];
+    const mid = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2);
+    const p = [0, 1, 2].map((r) => t[r * 4] * mid[0] + t[r * 4 + 1] * mid[1] + t[r * 4 + 2] * mid[2] + t[r * 4 + 3]);
+    const axis = (k: number) => toStudio(t[k], t[4 + k], t[8 + k]);
+    out.push({ link, c: toStudio(p[0], p[1], p[2]), axes: [axis(0), axis(1), axis(2)], half: [0, 1, 2].map((k) => (hi[k] - lo[k]) / 2) as V3 });
+  }
+  return out;
+}
+
+/** Joint i turns this link (the shoulder, joint 0's, is left out: it sits on the pedestal). */
+const LINK_ORDER: (ArmLink | null)[] = [null, "upperarm", "forearm", "wrist1", "wrist2", "wrist3"];
+
+/** Whether an oriented box and an axis-aligned box overlap by more than eps (separating axis test). */
+export function orientedOverlaps(o: OrientedBox, min: V3, max: V3, eps = 0): boolean {
+  const c2: V3 = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  const h2: V3 = [(max[0] - min[0]) / 2, (max[1] - min[1]) / 2, (max[2] - min[2]) / 2];
+  const world: [V3, V3, V3] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const d: V3 = [c2[0] - o.c[0], c2[1] - o.c[1], c2[2] - o.c[2]];
+  const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const separates = (axis: V3) => {
+    const len = Math.hypot(...axis);
+    if (len < 1e-9) return false;
+    const n: V3 = [axis[0] / len, axis[1] / len, axis[2] / len];
+    const r1 = o.half[0] * Math.abs(dot(o.axes[0], n)) + o.half[1] * Math.abs(dot(o.axes[1], n)) + o.half[2] * Math.abs(dot(o.axes[2], n));
+    const r2 = h2[0] * Math.abs(n[0]) + h2[1] * Math.abs(n[1]) + h2[2] * Math.abs(n[2]);
+    return Math.abs(dot(d, n)) >= r1 + r2 - eps;
+  };
+  for (const a of [...o.axes, ...world]) if (separates(a)) return false;
+  for (const a of o.axes) for (const b of world) if (separates(cross(a, b))) return false;
+  return true;
 }
 
 export function forward(q: Joints): Pose {
