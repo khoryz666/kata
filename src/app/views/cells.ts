@@ -6,6 +6,7 @@ import type { Color, ObjectKind } from "../../shared/plan.ts";
 import { ARM_MODELS, ARMS, type ArmModel } from "../../studio/arms.ts";
 import { DEFAULT_CELL, FLOOR_Y, KINDS, SAFEGUARDING, SAFEGUARDING_KINDS, safeguardingOf, stationSlots, validateCell, type CellDefinition, type Safeguarding, type ObjectState, type StationDef, type StationKind } from "../../studio/cell.ts";
 import { forward, solveIK, type Joints } from "../../studio/kinematics.ts";
+import { SCANNER_DEFAULTS, SCANNER_LIMITS, scannerSettings, separation, type ScannerSettings } from "../../studio/safety.ts";
 import { busy, field, h, toast, when } from "../dom.ts";
 import { fresh, live, watch } from "../live.ts";
 import { app, canOperate, isOwner, loadCells, loadRobots, online, type CellRow } from "../state.ts";
@@ -209,10 +210,45 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
   });
   const guarding = h("select", { disabled: !editable }, ...SAFEGUARDING_KINDS.map((g) => h("option", { value: g, selected: safeguardingOf(def) === g }, SAFEGUARDING[g].label)));
   const guardingField = field("Safeguarding", guarding, SAFEGUARDING[safeguardingOf(def)].help);
+  // Scanner cells: the figures ISO 13855 sizes the fields from, and the worked result.
+  const scannerBox = h("div", { class: "scanner" });
+  const scannerInputs: [keyof ScannerSettings, string, string][] = [
+    ["stopTimeMs", "Robot stopping time (ms)", "The stopping-time limit in the controller's safety configuration."],
+    ["responseMs", "Scanner response time (ms)", "From the scanner's datasheet."],
+    ["planeHeightMm", "Scanning plane height (mm)", "Above the floor, 0 to 1000."],
+    ["slowMarginMm", "Reduced-speed field beyond it (mm)", "How much earlier the arm slows down."],
+  ];
+  function renderScanner() {
+    if (safeguardingOf(def) !== "scanner") return scannerBox.replaceChildren();
+    const s = scannerSettings(def);
+    const sep = separation(def, ARMS[def.arm ?? "UR10e"]);
+    const fields = scannerInputs.map(([key, label, hint]) => {
+      const [lo, hi] = SCANNER_LIMITS[key];
+      const input = h("input", { type: "number", min: lo, max: hi, step: 1, value: s[key], disabled: !editable });
+      input.addEventListener("change", () => {
+        const v = Number(input.value);
+        def.scanner = { ...def.scanner, [key]: Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : SCANNER_DEFAULTS[key] };
+        renderScanner();
+      });
+      return field(label, input, def.scanner?.[key] === undefined ? `${hint} Assumed: replace it with this cell's value.` : hint);
+    });
+    scannerBox.replaceChildren(
+      ...fields,
+      h(
+        "p",
+        { class: "scanner__result" },
+        `ISO 13855: S = 1600 mm/s × ${sep.T.toFixed(2)} s + ${(sep.C * 1000).toFixed(0)} mm = ${(sep.S * 1000).toFixed(0)} mm beyond the arm's reach and tool. ` +
+          `Protective stop field to ${sep.stop.toFixed(2)} m from the base, reduced speed to ${sep.slow.toFixed(2)} m.`,
+      ),
+      sep.assumed ? h("div", { class: "warn" }, "Some figures are assumptions. Use the cell's own before relying on these distances.") : h("span", {}),
+    );
+  }
   guarding.addEventListener("change", () => {
     def.safeguarding = guarding.value as Safeguarding;
     guardingField.querySelector(".field__hint")!.textContent = SAFEGUARDING[def.safeguarding].help;
+    renderScanner();
   });
+  renderScanner();
   const saveBtn = h("button", { type: "button", class: "btn btn--small btn--signal" }, existing ? "Save changes" : "Save cell");
   const robotPick = h("select", { "aria-label": "Robot to measure with" });
 
@@ -470,6 +506,7 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
         field("Description for the planner", description, "One or two sentences about the layout."),
         field("Arm", arm, "Reach and payload are checked against this arm, and its programs only run on robots of the same model."),
         guardingField,
+        scannerBox,
         h("div", { class: "measure" }, h("span", {}, "Measure with"), robotPick),
         stationsBox,
         editable ? add : null,
