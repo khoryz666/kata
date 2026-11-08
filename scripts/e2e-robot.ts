@@ -66,13 +66,15 @@ try {
   check("owner gets an 8-character pairing code", typeof code.data === "string" && code.data.length === 8);
 
   const paired = await fetch(`${API}/api/pair`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code.data }) });
-  const config = (await paired.json()) as BridgeConfig;
+  const { refreshToken, ...pairedConfig } = (await paired.json()) as BridgeConfig & { refreshToken: string };
+  const config: BridgeConfig = { ...pairedConfig, session: { plain: refreshToken } };
   check("bridge pairs with the code", paired.status === 200 && config.robot?.id === robotId);
+  check("pairing hands over a refresh token, never a password", typeof refreshToken === "string" && !("login" in pairedConfig));
   const again = await fetch(`${API}/api/pair`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code.data }) });
   check("the same code can't pair a second bridge", again.status === 404);
 
   // This harness stands in for the person at the bridge PC and confirms every run.
-  stopBridge = await serve(config, "127.0.0.1", (m) => console.log(`      [bridge] ${m}`), async () => true);
+  stopBridge = await serve(config, "127.0.0.1", (m) => console.log(`      [bridge] ${m}`), async () => true, { persist: false });
   check("bridge comes online", true);
 
   // The owner opens the robot: join its channel, which also raises the bridge's rate.
