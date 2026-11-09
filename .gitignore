@@ -13,3 +13,6 @@ bookings-*.csv
 .bookings-dev.jsonl
 tools/renders/
 .agents/
+
+# Supabase CLI cache
+supabase/.temp/
