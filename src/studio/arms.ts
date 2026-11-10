@@ -2,8 +2,10 @@
 // Robots' own description files (Universal_Robots_ROS2_Description, config/<model>/
 // default_kinematics.yaml and visual_parameters.yaml); reach, payload and the
 // force/torque sensor figures are from UR's e-Series spec sheets.
+// The UR5e, UR16e, UR20 and UR30 use UR's nominal kinematics and are drawn without mesh
+// files; check them on URSim before driving a real arm.
 
-export type ArmModel = "UR3e" | "UR10e";
+export type ArmModel = "UR3e" | "UR5e" | "UR10e" | "UR16e" | "UR20" | "UR30";
 /** Links checked for collisions; the shoulder turns on top of the pedestal and is left out. */
 export type ArmLink = "upperarm" | "forearm" | "wrist1" | "wrist2" | "wrist3";
 
@@ -48,9 +50,9 @@ export interface ArmSpec {
   home: [number, number];
   /** Joint origins, parent to child, as xyz + roll/pitch/yaw (URDF convention). */
   joints: { xyz: Xyz; rpy: Xyz }[];
-  /** Mesh offsets per link: [x, y, z], [roll, pitch, yaw]. */
-  visual: Record<string, [Xyz, Xyz]>;
-  mesh: string;
+  /** Mesh offsets per link: [x, y, z], [roll, pitch, yaw]. Absent with `mesh`: robot.ts draws the arm from `links`. */
+  visual?: Record<string, [Xyz, Xyz]>;
+  mesh?: string;
   /** Each moving link's mesh bounds in its own joint frame, [min, max] (measured from the GLB with the visual offsets). */
   links: Record<ArmLink, [Xyz, Xyz]>;
   /** The gripper Kata fits to this arm (see Gripper). */
@@ -91,6 +93,18 @@ function visual(shoulderOffset: number, elbowOffset: number, wrist1: number, wri
     wrist3: [wrist3, [HALF, 0, 0]],
   };
 }
+
+// Wrist envelopes shared by the new arms: the UR10e's for the UR16e, the UR20's for the UR30.
+const WRISTS_UR10E: Pick<Record<ArmLink, [Xyz, Xyz]>, "wrist1" | "wrist2" | "wrist3"> = {
+  wrist1: [[-0.047, -0.067, -0.068], [0.047, 0.057, 0.047]],
+  wrist2: [[-0.047, -0.057, -0.053], [0.047, 0.068, 0.046]],
+  wrist3: [[-0.045, -0.051, -0.049], [0.045, 0.045, 0]],
+};
+const WRISTS_UR20: Pick<Record<ArmLink, [Xyz, Xyz]>, "wrist1" | "wrist2" | "wrist3"> = {
+  wrist1: [[-0.06, -0.085, -0.085], [0.06, 0.07, 0.06]],
+  wrist2: [[-0.06, -0.07, -0.065], [0.06, 0.085, 0.06]],
+  wrist3: [[-0.055, -0.065, -0.06], [0.055, 0.055, 0]],
+};
 
 export const ARMS: Record<ArmModel, ArmSpec> = {
   UR10e: {
@@ -137,7 +151,91 @@ export const ARMS: Record<ArmModel, ArmSpec> = {
     gripper: { kind: "fingers", open: 0.12, grip: 0.04, flangeRadius: 0.0313, kg: 0.9, cogZ: 0.06, partInput: 0 },
     ft: { forceRange: 30, forceAccuracy: 3.5, torqueRange: 10, torqueAccuracy: 0.1 },
   },
+  // The link envelopes of the four arms below are estimates, not measured from a mesh.
+  UR5e: {
+    model: "UR5e",
+    reach: 0.85,
+    ratedPayload: 5,
+    payload: 5 - 1.0,
+    minRadius: 0.2,
+    pedestal: 0.25,
+    home: [0.35, 0.3],
+    joints: chain(0.1625, 0.425, 0.3922, 0.1333, 0.0997, 0.0996),
+    links: {
+      upperarm: [[-0.485, -0.06, 0.075], [0.06, 0.06, 0.2]],
+      forearm: [[-0.437, -0.045, -0.02], [0.047, 0.045, 0.085]],
+      wrist1: [[-0.038, -0.055, -0.06], [0.038, 0.05, 0.038]],
+      wrist2: [[-0.038, -0.05, -0.045], [0.038, 0.055, 0.038]],
+      wrist3: [[-0.037, -0.042, -0.045], [0.037, 0.037, 0]],
+    },
+    gripper: { kind: "fingers", open: 0.14, grip: 0.04, flangeRadius: 0.0315, kg: 1.0, cogZ: 0.06, partInput: 0 },
+    ft: { forceRange: 50, forceAccuracy: 4, torqueRange: 10, torqueAccuracy: 0.3 },
+  },
+  UR16e: {
+    model: "UR16e",
+    reach: 0.9,
+    ratedPayload: 16,
+    payload: 16 - 1.4,
+    minRadius: 0.25,
+    pedestal: 0.36,
+    home: [0.4, 0.4],
+    joints: chain(0.1807, 0.4784, 0.36, 0.17415, 0.11985, 0.11655),
+    links: {
+      upperarm: [[-0.538, -0.076, 0.095], [0.077, 0.076, 0.269]],
+      forearm: [[-0.407, -0.058, -0.019], [0.059, 0.058, 0.106]],
+      ...WRISTS_UR10E,
+    },
+    gripper: { kind: "vacuum", open: 0, plate: [0.16, 0.22], grip: 0, flangeRadius: 0.0448, kg: 1.4, cogZ: 0.07, partInput: 0 },
+    ft: { forceRange: 160, forceAccuracy: 5, torqueRange: 10, torqueAccuracy: 0.2 },
+  },
+  UR20: {
+    model: "UR20",
+    reach: 1.75,
+    ratedPayload: 20,
+    payload: 20 - 2.5,
+    minRadius: 0.35,
+    pedestal: 0.45,
+    home: [0.6, 0.6],
+    joints: chain(0.2363, 0.862, 0.7287, 0.201, 0.1593, 0.1543),
+    links: {
+      upperarm: [[-0.95, -0.095, 0.11], [0.095, 0.095, 0.33]],
+      forearm: [[-0.79, -0.07, -0.02], [0.07, 0.07, 0.13]],
+      ...WRISTS_UR20,
+    },
+    gripper: { kind: "vacuum", open: 0, plate: [0.2, 0.26], grip: 0, flangeRadius: 0.05, kg: 2.5, cogZ: 0.08, partInput: 0 },
+    ft: { forceRange: 200, forceAccuracy: 5.5, torqueRange: 20, torqueAccuracy: 0.5 },
+  },
+  UR30: {
+    model: "UR30",
+    reach: 1.3,
+    ratedPayload: 30,
+    payload: 30 - 2.5,
+    minRadius: 0.3,
+    pedestal: 0.45,
+    home: [0.5, 0.5],
+    joints: chain(0.2363, 0.637, 0.5037, 0.201, 0.1593, 0.1543),
+    links: {
+      upperarm: [[-0.725, -0.095, 0.11], [0.095, 0.095, 0.33]],
+      forearm: [[-0.565, -0.07, -0.02], [0.07, 0.07, 0.13]],
+      ...WRISTS_UR20,
+    },
+    gripper: { kind: "vacuum", open: 0, plate: [0.2, 0.26], grip: 0, flangeRadius: 0.05, kg: 2.5, cogZ: 0.08, partInput: 0 },
+    ft: { forceRange: 200, forceAccuracy: 5.5, torqueRange: 20, torqueAccuracy: 0.5 },
+  },
 };
+
+/**
+ * The other end effector for an arm: a vacuum plate or parallel fingers sized to it, with the
+ * same mass as the one it usually carries, so the payload figure holds.
+ */
+export function gripperFor(arm: ArmSpec, kind: Gripper["kind"]): Gripper {
+  if (arm.gripper.kind === kind) return arm.gripper;
+  const { flangeRadius, kg, partInput } = arm.gripper;
+  const small = arm.reach < 0.7;
+  return kind === "vacuum"
+    ? { kind, open: 0, plate: small ? [0.07, 0.07] : [0.16, 0.22], grip: 0, flangeRadius, kg, cogZ: 0.07, partInput }
+    : { kind, open: small ? 0.12 : 0.28, grip: 0.04, flangeRadius, kg, cogZ: 0.06, partInput };
+}
 
 export const ARM_MODELS = Object.keys(ARMS) as ArmModel[];
 
