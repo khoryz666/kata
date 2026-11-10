@@ -69,3 +69,49 @@ Other pieces: scanner fields from ISO 13855 (`safety.ts`); security headers in `
 user (migration 0013); every change is in the append-only `audit_events` (migration 0012).
 Migrations 0011–0013 must be applied before the code that uses them is deployed.
 Not done yet: comparing the controller's live safety checksum with the validated one.
+
+## The program language and its interpreter (Nov 2026, v2)
+
+Read this before changing `shared/plan.ts`, `motion.ts`, `urscript.ts` or `celledit.ts`.
+
+| Thing | Defined in | Notes |
+|---|---|---|
+| Steps, conditions, selectors, cell edits, the JSON schema, `validatePlan` | `src/shared/plan.ts` | Nothing is dropped silently: refusals go in `Plan.refused`. |
+| Part kinds, signals, waypoints, sources, machines' I/O | `cell.ts` (`CellDefinition`) | `KINDS` is refilled by `loadCell()`: the three built-ins plus the cell's `parts`. |
+| Running a plan | `motion.ts` `buildProgram` | An interpreter: selectors and conditions are resolved against the simulated cell as it goes. |
+| Route search | `motion.ts` `carryTo`, `heightOver` | See below. |
+| Loops and conditions in the export | `urscript.ts` | Block commands (`loop`, `if`, `else`, `end`) indent what is inside them. |
+| Applying cell edits, auto-layout | `celledit.ts` | Pure: never calls `loadCell`. |
+| Plan, apply edits, simulate, ask again | `planner.ts` `planChecked` | Up to two retries with the simulator's findings, AI plans only. |
+| Endless programs in the Studio | `production.ts`, `main.ts` `playPass` | Played one pass at a time with `buildProgram(..., { passes: 1, from })`. |
+
+### What is decided where
+
+- **In simulation:** selectors, `count` / `full` / `empty` / `held` / `counter` conditions, `repeat times`
+  and `repeat until <those>`. They are unrolled in the export, and the program carries the note
+  `sim_decided`.
+- **On the controller:** `input` conditions. `if` exports as a real `if`; simulation follows the
+  "then" side and dry-runs the other from a snapshot (`branch_unchecked` if that side moves things).
+- **Loops with no fixed count** (`forever`, `until <input>`): simulated pass after pass until the
+  cell's `signature()` plus the arm's pose repeats. The commands between the two matching points
+  become a real `while` loop. With no repeat inside `MAX_LOOPS` passes the export holds the passes
+  simulated and the note `loop_unrolled`. Routing by what a part *is* inside an exported loop needs
+  run-time pose tables; that is not built yet.
+
+A loop only repeats if every station that fills is emptied again: that is what `swap` is for.
+`signature()` ignores object ids and (unless the body tests them) counters.
+
+### Routes
+
+`carryTo` tries, in order: over at the height this route needs (`heightOver` looks only at what is
+under the tool's track), over at the cell's full clearance height, 15 cm higher, pulled in close to
+the base and turned, and by way of home. The first route `check` finds clean is used. If none is,
+it takes one that is at least reachable, so the issue reported is the collision. `home()` does the
+same with three routes. The checker (`touches`) is the only judge of what collides; the routes are
+just candidates.
+
+### Arms
+
+UR5e, UR16e, UR20 and UR30 use UR's nominal kinematics with estimated link envelopes and are drawn
+procedurally (`robot.ts`). Check each on URSim before a real arm. Migration 0016 must be applied
+before a robot of those models can be registered.
