@@ -26,4 +26,6 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
+The UR20 and UR30 meshes in ur20.glb and ur30.glb are derived from the same repository's meshes/ur20 and meshes/ur30 (thinned, and their texture reduced to 1024 px). They are © 2023 Universal Robots A/S, and their use is subject to Universal Robots A/S' Terms and Conditions for Use of Graphical Documentation, copied in full in UR_GRAPHICAL_DOCUMENTATION_TERMS.txt. The latest version is at https://www.universal-robots.com/legal/terms-and-conditions/terms_and_conditions_for_use_of_graphical_documentation.txt
+
 box.glb, crate.glb and shop.hdr are from Poly Haven (https://polyhaven.com), CC0 1.0 public domain.
