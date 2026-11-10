@@ -138,6 +138,8 @@ body.studio {
 .canvas {
   position: absolute;
   inset: 0;
+  /* Clear of the transport bar and the view buttons */
+  --model-notice-bottom: 104px;
 }
 
 .canvas canvas {
@@ -612,6 +614,11 @@ button:disabled {
 
 /* Narrow screens: cell on top, conversation below */
 @media (max-width: 860px) {
+  /* The checks sit along the bottom here, so the notice goes under the chips instead. */
+  .canvas {
+    --model-notice-bottom: calc(100% - 108px);
+  }
+
   body.studio {
     height: auto;
     min-height: 100dvh;
