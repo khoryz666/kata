@@ -68,12 +68,12 @@ test("add_objects with more than fit adds only what fits and says so", () => {
   const r = applyCellEdits(DEFAULT_CELL, [
     start,
     { edit: "add_station", id: "pallet_a", kind: "pallet", where: "right" },
-    { edit: "add_objects", kind: "box", at: "pallet_a", count: 30 },
+    { edit: "add_objects", kind: "box", at: "pallet_a", count: 150 },
   ]);
   const st = r.cell.stations[0];
   const fits = (st.grid?.[0] ?? 1) * (st.grid?.[1] ?? 1) * st.maxLayers;
   assert.equal(r.cell.objects.length, fits);
-  assert.ok(fits < 30);
+  assert.ok(fits < 150);
   assert.match(r.applied[r.applied.length - 1], new RegExp(`only ${fits} fit`));
   assert.deepEqual(validateCell(r.cell).errors, []);
 });
