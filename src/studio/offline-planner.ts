@@ -118,6 +118,16 @@ const ARM = /\bUR\s?(3e|5e|10e|16e|20|30)\b/i;
 const USE_ARM = /\b(use|switch to|change to|guna(kan)?)\b|使用|换成|换|用/i;
 const VACUUM = /\b(vacuum|suction|vakum|sedutan)\b|真空|吸盘/i;
 const FINGERS = /\b(fingers?|two-finger|jari)\b|手指|夹爪|二指|两指/i;
+/** "a table", "two pallets", "another bin": a station to build, as opposed to "the table" already there. */
+const NEW_STATION = new RegExp(
+  `\\b(?:(a|an|another|one more)|${NUM})\\s+(?:(?:new|more|extra|second|third|big|small|empty)\\s+)*(conveyor|belt|pallets?|bins?|tables?|trays?|machines?|cnc)\\b`,
+  "gi",
+);
+/** "with 4 red billets", "holding six boxes": what a new station starts with. */
+const LOADED_WITH = new RegExp(`\\b(?:with|holding|carrying|of)\\s+${NUM}\\s+(?:(red|blue|yellow|green)\\s+)?[a-z_ ]+`, "i");
+/** "them", "those": whatever the last sentence was about, which here is whatever is not where it should go. */
+const THEM = /\b(them|those|these|the lot|the rest)\b|它们|semuanya\b/i;
+const IT = /\b(it|that one|this one)\b|它(?!们)/i;
 const NEW_CELL = /\b(new|blank|empty|fresh)\s+cell\b|\bsel\s+(baharu|baru|kosong)\b|新建|空白(的)?(工作)?单元|新的?(工作)?单元/i;
 
 // Playground: simulation-only stunts
@@ -403,7 +413,83 @@ const ASK_TEXT: Text = {
   zh: "要我做什么？例如：“把蓝色箱子放到B号托盘”、“给机床上下料”或“传送带上有几个箱子？”",
 };
 
+/** "…, then …", "… and after that …": one request made of jobs to do in turn. */
+const IN_TURN = /\s*[,;.，；。]?\s*(?:\band then\b|\bthen\b|\bafter that\b|\bafterwards\b|\bnext,|\bkemudian\b|\b(?:se)?lepas itu\b|然后|接着|之后|再把)\s*[,，]?\s*/giu;
+
+/**
+ * The cell as a list of plain picks, places and machine cycles leaves it, so the next job in a
+ * "then" request is planned against what the last one did. Null when the steps choose their
+ * parts as they run (loops, palletizing, conditions): what they leave isn't known here.
+ */
+function after(scene: SceneDescription, steps: Step[]): SceneDescription | null {
+  const objects = scene.objects.map((o) => ({ ...o }));
+  let holding: SceneObject | undefined;
+  for (const step of steps) {
+    if (step.op === "pick") {
+      if (!step.object) return null;
+      holding = objects.find((o) => o.id === step.object);
+    } else if (step.op === "place") {
+      if (!holding) return null;
+      const here = objects.filter((o) => o !== holding && o.at === step.location);
+      const slots = scene.locations.find((l) => l.id === step.location)?.slots ?? 1;
+      const height = (s: number) => here.filter((o) => (o.slot ?? 0) === s).length;
+      const slot = step.slot ?? Array.from({ length: slots }, (_, s) => s).sort((x, y) => height(x) - height(y))[0] ?? 0;
+      Object.assign(holding, { at: step.location, slot, layer: height(slot) });
+      holding = undefined;
+    } else if (step.op === "machine") {
+      const station = step.station ?? scene.locations.find((l) => l.kind === "machine")?.id;
+      for (const o of objects) if (o.at === station) o.state = "finished";
+    } else if (!["home", "wait", "move", "set_speed", "set_output", "pulse_output", "wait_input", "message", "counter", "trace"].includes(step.op)) return null;
+  }
+  const locations = scene.locations.map((l) => ({ ...l, fill: Array.from({ length: l.slots }, (_, s) => objects.filter((o) => o.at === l.id && (o.slot ?? 0) === s).length) }));
+  return { ...scene, objects, locations };
+}
+
 export function planOffline(instruction: string, scene: SceneDescription): Result {
+  const jobs = instruction.split(IN_TURN).map((j) => j.trim()).filter(Boolean);
+  if (jobs.length < 2) return planOne(instruction, scene);
+  // A signal sequence ("turn the lamp on, wait for the door, then start") is one job with its own "then".
+  const whole = planOne(instruction, scene);
+  if (whole.steps.some((st) => st.op === "set_output" || st.op === "pulse_output" || st.op === "wait_input")) return whole;
+
+  // Each job is planned against the cell as the one before leaves it.
+  const first = planOne(jobs[0], scene);
+  const lang = first.language;
+  const later: Text = {
+    en: "Say the rest once that is done.",
+    ms: "Beritahu yang selebihnya selepas itu siap.",
+    zh: "这一步完成后，再告诉我后面的。",
+  };
+  // A question, an answer, a change to the cell or a stunt stands alone.
+  if (first.question || first.steps.length === 0 || first.cell_edits?.length || first.playground) {
+    return first.question ? first : { ...first, reply: `${first.reply} ${later[lang]}`.trim() };
+  }
+  const steps: Step[] = [];
+  const replies: string[] = [];
+  let speed = first.max_speed_mm_s;
+  let now: SceneDescription | null = scene;
+  let left = "";
+  for (const [i, job] of jobs.entries()) {
+    const r: Result = i === 0 ? first : planOne(job, now!);
+    if (r.question || r.steps.length === 0 || r.cell_edits?.length || r.playground) {
+      left = r.question ?? later[lang];
+      break;
+    }
+    const body = r.steps.at(-1)?.op === "home" ? r.steps.slice(0, -1) : r.steps;
+    steps.push(...body);
+    replies.push(r.reply);
+    speed = Math.min(speed, r.max_speed_mm_s);
+    now = after(now!, body);
+    if (!now && i < jobs.length - 1) {
+      left = later[lang];
+      break;
+    }
+  }
+  const then = { en: " Then: ", ms: " Kemudian: ", zh: " 然后：" }[lang];
+  return { reply: `${replies.join(then)}${left ? ` ${left}` : ""}`, language: lang, question: null, steps: [...steps, { op: "home" }], max_speed_mm_s: speed };
+}
+
+function planOne(instruction: string, scene: SceneDescription): Result {
   const text = instruction.trim();
   const lang = detectLang(text);
   const speed = speedFor(text);
@@ -563,10 +649,12 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
         zh: "这个工作单元里没有机床可以上下料。",
       });
     }
-    // The raw parts wait on the first table that holds any the machine accepts.
+    // The raw parts wait on the first table that holds any the machine accepts, or failing a
+    // table, wherever else they are.
     const tables = scene.locations.filter((l) => l.kind === "table");
-    const isRaw = (o: SceneObject, at: string) => o.state === "raw" && o.at === at && machine.accepts.includes(o.kind);
-    const table = tables.find((t) => objects.some((o) => isRaw(o, t.id))) ?? tables[0];
+    const others = scene.locations.filter((l) => l.kind !== "table" && l.kind !== "machine");
+    const isRaw = (o: SceneObject, at: string) => o.state !== "finished" && o.at === at && machine.accepts.includes(o.kind);
+    const table = [...tables, ...others].find((t) => objects.some((o) => isRaw(o, t.id))) ?? tables[0] ?? others[0];
     if (!table) {
       return ask(lang, {
         en: "There's no table of raw parts for the machine in this cell.",
@@ -574,7 +662,8 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
         zh: "这个工作单元里没有给机床供料的零件台。",
       });
     }
-    const raw = objects.filter((o) => isRaw(o, table.id));
+    // From the top of a stack down, where they are stacked.
+    const raw = objects.filter((o) => isRaw(o, table.id)).sort((x, y) => (y.layer ?? 0) - (x.layer ?? 0));
     const countMatch = text.match(COUNT);
     const n = countMatch ? toNumber(countMatch[1]) : SINGLE.test(text) ? 1 : raw.length;
     const steps: Step[] = [];
@@ -588,18 +677,38 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
         sim.move(inMachine.id, table.id, slot);
       }
     }
-    const batch = raw.slice(0, n);
-    for (const b of batch) {
-      // Each part goes back to the nest it came from.
-      const nest = sim.where(b.id).slot;
+    // Stacked raw parts can't go back where they came from: a finished one would sit on the next
+    // raw one. They go to another station that takes them.
+    const stacked = raw.some((o) => (o.layer ?? 0) > 0);
+    const outfeed = stacked
+      ? scene.locations.find((l) => l.id !== table.id && l.kind !== "machine" && l.kind !== "bin" && raw.every((o) => l.accepts.includes(o.kind)) && sim.freeSlot(l.id) !== null)
+      : undefined;
+    if (stacked && !outfeed) {
+      return ask(lang, {
+        en: `The raw parts on ${pname(table.id, "en")} are stacked, so finished ones can't go back there. Add a table or pallet for the finished parts first.`,
+        ms: `Komponen mentah di ${pname(table.id, "ms")} bertindih, jadi yang siap tidak boleh diletak semula di situ. Tambah meja atau palet untuk komponen siap dahulu.`,
+        zh: `${pname(table.id, "zh")}上的毛坯是叠放的，加工好的零件不能放回去。请先添加一个放成品的台子或托盘。`,
+      });
+    }
+    const batch: SceneObject[] = [];
+    for (const b of raw.slice(0, n)) {
+      // Each part goes back to the nest it came from, unless they are stacked.
+      const slot = outfeed ? sim.freeSlot(outfeed.id) : sim.where(b.id).slot;
+      if (slot === null) break;
+      const to = outfeed?.id ?? table.id;
       steps.push(
         { op: "pick", object: b.id },
         { op: "place", location: machine.id },
         cycle(),
         { op: "pick", object: b.id },
-        { op: "place", location: table.id, slot: nest },
+        { op: "place", location: to, slot },
       );
+      if (outfeed) sim.move(b.id, to, slot);
+      batch.push(b);
     }
+    const back: Text = outfeed
+      ? { en: `put each finished part on ${pname(outfeed.id, "en")}`, ms: `letak setiap komponen siap di ${pname(outfeed.id, "ms")}`, zh: `再把加工好的零件放到${pname(outfeed.id, "zh")}` }
+      : { en: "put each finished part back in its nest", ms: "letak semula setiap komponen siap di tempatnya", zh: "再把加工好的零件放回原位" };
     const m = batch.length + (inMachine?.state === "raw" ? 1 : 0);
     const partKind = (batch[0] ?? inMachine)?.kind ?? "billet";
     if (m === 0) {
@@ -614,9 +723,9 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     return done(
       lang,
       {
-        en: `Tending ${mname.en}: I'll load ${m === 1 ? `a ${kindName(partKind, 1, "en")}` : `${m} ${kindName(partKind, m, "en")}`} one at a time, run a ${MACHINE_SECONDS.default}-second cycle with the hatch shut, and put each finished part back in its nest.`,
-        ms: `Mengendalikan ${mname.ms}: saya muatkan ${m} ${kindName(partKind, m, "ms")} satu demi satu, jalankan kitaran ${MACHINE_SECONDS.default} saat dengan penutup tertutup, dan letak semula setiap komponen siap di tempatnya.`,
-        zh: `开始给${mname.zh}上下料：我会逐个装入${m}${unit}${kindName(partKind, m, "zh")}，关门加工${MACHINE_SECONDS.default}秒，再把加工好的零件放回原位。`,
+        en: `Tending ${mname.en}: I'll load ${m === 1 ? `a ${kindName(partKind, 1, "en")}` : `${m} ${kindName(partKind, m, "en")}`} one at a time, run a ${MACHINE_SECONDS.default}-second cycle with the hatch shut, and ${back.en}.`,
+        ms: `Mengendalikan ${mname.ms}: saya muatkan ${m} ${kindName(partKind, m, "ms")} satu demi satu, jalankan kitaran ${MACHINE_SECONDS.default} saat dengan penutup tertutup, dan ${back.ms}.`,
+        zh: `开始给${mname.zh}上下料：我会逐个装入${m}${unit}${kindName(partKind, m, "zh")}，关门加工${MACHINE_SECONDS.default}秒，${back.zh}。`,
       },
       steps,
       speed,
@@ -707,8 +816,10 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   const from = source ?? (clearing ? targets[0] : undefined);
   const dest = clearing && !source && targets.length === 1 ? scene.locations.find((l) => l.kind === "conveyor")?.id ?? "conveyor" : target === from ? undefined : target;
   const countMatch = text.match(COUNT);
-  const wantsAll = ALL.test(text) || clearing;
-  const single = !countMatch && SINGLE.test(text);
+  const wantsAll = ALL.test(text) || clearing || THEM.test(text);
+  // "The red box" is one box; "the red boxes" is all of them.
+  const oneNamed = /\bthe\s+(?:\w+\s+){0,2}(box|crate|billet|part|carton)\b/i.test(text) && !/\b(boxes|crates|billets|parts|cartons)\b/i.test(text);
+  const single = !countMatch && !wantsAll && (SINGLE.test(text) || oneNamed || (IT.test(text) && kinds.length === 0 && colours.length === 0));
   const heightMatch = text.match(STACK_HEIGHT);
   const stackHeight = heightMatch ? toNumber(heightMatch[1]) : STACK_WORD.test(text) ? 4 : 0;
 
@@ -1117,9 +1228,12 @@ function directions(text: string): string[] {
 const sideText = (dirs: string[], lang: Lang): string =>
   lang === "en" ? dirs.join("-") : dirs.map((d) => SIDES[d][lang]).join(lang === "ms" ? " " : "");
 
+/** "in front", "at the back", "on the left", "at the back-right". */
+const whereText = (dirs: string[]): string =>
+  dirs.length === 1 && dirs[0] === "front" ? "in front" : dirs.length === 1 && (dirs[0] === "left" || dirs[0] === "right") ? `on the ${dirs[0]}` : `at the ${dirs.join("-")}`;
+
 /** The id for a new station: its name as written, or the next free <kind>_<n> (pallet_c after pallet_a, pallet_b). */
-function newStationId(kind: StationKind, name: string | undefined, scene: SceneDescription): string {
-  const taken = new Set(scene.locations.map((l) => l.id));
+function newStationId(kind: StationKind, name: string | undefined, taken: Set<string>): string {
   const given = name?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
   if (given && ID.test(given) && !taken.has(given)) return given;
   if (kind === "pallet") {
@@ -1129,6 +1243,51 @@ function newStationId(kind: StationKind, name: string | undefined, scene: SceneD
   while (taken.has(`${kind}_${n}`)) n++;
   return `${kind}_${n}`;
 }
+
+const STATION_OF_WORD = (word: string): StationKind =>
+  /^(conveyor|belt)/i.test(word) ? "conveyor" : /^pallet/i.test(word) ? "pallet" : /^bin/i.test(word) ? "bin" : /^(table|tray)/i.test(word) ? "table" : "machine";
+
+/**
+ * Every station a sentence asks to have built, with what each starts with: "a table with 4 billets,
+ * two pallets on the left and a bin" is a table, its billets, two pallets and a bin.
+ */
+function stationsToBuild(text: string, taken: Set<string>, scene: SceneDescription): { edits: CellEdit[]; said: Text[] } {
+  const found = [...text.matchAll(NEW_STATION)].filter((m) => !/\b(to|on|onto|in|into|from|at)\s+$/i.test(text.slice(0, m.index)));
+  const edits: CellEdit[] = [];
+  const said: Text[] = [];
+  found.forEach((m, i) => {
+    const kind = STATION_OF_WORD(m[3]);
+    const many = m[2] ? Math.min(6, Math.max(1, toNumber(m[2]))) : 1;
+    const tail = text.slice((m.index ?? 0) + m[0].length, found[i + 1]?.index ?? text.length);
+    const dirs = directions(tail);
+    const named = many === 1 ? tail.match(NAMED) : null;
+    const load = tail.match(LOADED_WITH);
+    const part = load ? kindsIn(load[0], scene)[0] : undefined;
+    const count = load && part ? Math.min(200, Math.max(1, toNumber(load[1]))) : 0;
+    const colour = load?.[2]?.toLowerCase() as Color | undefined;
+    for (let k = 0; k < many; k++) {
+      const id = newStationId(kind, named?.[1], taken);
+      taken.add(id);
+      edits.push({ edit: "add_station", id, kind, ...(dirs.length ? { where: dirs.join("-") } : {}) });
+      if (part) edits.push({ edit: "add_objects", kind: part, at: id, count, ...(colour ? { color: colour } : {}) });
+    }
+    const label = STATION_LABELS[kind];
+    const n = many > 1 ? `${many} ` : "";
+    said.push({
+      en: `${many > 1 ? n : "a "}${label.en}${many > 1 ? "s" : ""}${part ? ` with ${countText(count, part, "en", colour)}` : ""}${dirs.length ? ` ${whereText(dirs)}` : ""}`,
+      ms: `${n}${label.ms}${part ? ` dengan ${countText(count, part, "ms", colour)}` : ""}${dirs.length ? ` di ${sideText(dirs, "ms")}` : ""}`,
+      zh: `${dirs.length ? `${sideText(dirs, "zh")}边` : ""}${many > 1 ? `${many}个` : "一个"}${label.zh}${part ? `（${countText(count, part, "zh", colour)}）` : ""}`,
+    });
+  });
+  return { edits, said };
+}
+
+const listed = (items: Text[], lang: Lang): string =>
+  lang === "zh"
+    ? items.map((t) => t.zh).join("、")
+    : items.length < 2
+      ? items.map((t) => t[lang]).join("")
+      : `${items.slice(0, -1).map((t) => t[lang]).join(", ")} ${lang === "ms" ? "dan" : "and"} ${items.at(-1)![lang]}`;
 
 /** Changes to the cell itself: stations, arm, gripper, parts, a fresh cell. Steps stay empty. */
 function editIntent(p: Parsed): Result | null {
@@ -1144,7 +1303,21 @@ function editIntent(p: Parsed): Result | null {
   const arm = armMatch ? `UR${armMatch[1].toLowerCase()}` : undefined;
 
   if (NEW_CELL.test(text)) {
-    return edit({ edit: "new_cell", ...(arm ? { arm } : {}) }, {
+    const gripper = VACUUM.test(text) ? "vacuum" : FINGERS.test(text) ? "fingers" : undefined;
+    const start: CellEdit = { edit: "new_cell", ...(arm ? { arm } : {}), ...(gripper ? { gripper } : {}) };
+    // The old cell's stations are gone, so nothing in the sentence names one of them.
+    const built = stationsToBuild(text, new Set(), { ...scene, locations: [], objects: [] });
+    if (built.edits.length) {
+      return {
+        ...answer(lang, {
+          en: `Starting a new cell${arm ? ` with a ${arm}` : ""}: ${listed(built.said, "en")}.`,
+          ms: `Memulakan sel baharu${arm ? ` dengan ${arm}` : ""}: ${listed(built.said, "ms")}.`,
+          zh: `新建工作单元${arm ? `，使用${arm}` : ""}：${listed(built.said, "zh")}。`,
+        }),
+        cell_edits: [start, ...built.edits],
+      };
+    }
+    return edit(start, {
       en: `Starting a blank cell${arm ? ` with a ${arm}` : ""}.`,
       ms: `Memulakan sel kosong${arm ? ` dengan ${arm}` : ""}.`,
       zh: `新建一个空白工作单元${arm ? `，使用${arm}` : ""}。`,
@@ -1161,6 +1334,14 @@ function editIntent(p: Parsed): Result | null {
   }
 
   if (ADD_WORD.test(text)) {
+    // More than one thing to build, or a station with something on it.
+    const built = stationsToBuild(text, new Set(scene.locations.map((l) => l.id)), scene);
+    if (built.edits.length >= 2) {
+      return {
+        ...answer(lang, { en: `Adding ${listed(built.said, "en")}.`, ms: `Menambah ${listed(built.said, "ms")}.`, zh: `添加${listed(built.said, "zh")}。` }),
+        cell_edits: built.edits,
+      };
+    }
     const at = targets.at(-1) ?? source;
     if (objectKinds.length > 0 && at) {
       const amount = plain.match(new RegExp(NUM, "i"));
@@ -1189,12 +1370,12 @@ function editIntent(p: Parsed): Result | null {
     const found = STATION_WORDS.map(([kind, re]) => ({ kind, at: after.search(re) })).filter((f) => f.at >= 0).sort((a, b) => a.at - b.at)[0];
     if (found && objectKinds.length === 0) {
       const dirs = directions(named ? plain.replace(named[0], " ") : plain);
-      const id = newStationId(found.kind, named?.[1] ?? named?.[2], scene);
+      const id = newStationId(found.kind, named?.[1] ?? named?.[2], new Set(scene.locations.map((l) => l.id)));
       const label = STATION_LABELS[found.kind];
       return edit(
         { edit: "add_station", id, kind: found.kind, ...(dirs.length ? { where: dirs.join("-") } : {}) },
         {
-          en: `Adding a ${label.en} called ${id}${dirs.length ? `, on the ${sideText(dirs, "en")}` : ""}.`,
+          en: `Adding a ${label.en} called ${id}${dirs.length ? `, ${whereText(dirs)}` : ""}.`,
           ms: `Menambah ${label.ms} ${id}${dirs.length ? ` di sebelah ${sideText(dirs, "ms")}` : ""}.`,
           zh: `添加一个${label.zh}“${id}”${dirs.length ? `，放在${sideText(dirs, "zh")}边` : ""}。`,
         },
