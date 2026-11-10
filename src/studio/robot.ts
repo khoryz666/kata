@@ -4,16 +4,15 @@ import type { ArmSpec } from "./arms.ts";
 import { BODY_Z, CUP_R, CUP_Z, FINGER_T, FINGER_Z, PLATE_Z, VACUUM_BODY, fingerOffset, gripperSize } from "./gripper.ts";
 import { ARM, BASE_YAW, TOOL0_RPY, currentArm, type Joints } from "./kinematics.ts";
 
-// A Universal Robots e-Series arm (meshes from UR's ROS 2 description,
-// BSD-3-Clause) on the exact joint chain in kinematics.ts, with a two-finger
-// gripper. The scene is y-up; the robot's own frames are z-up like its URDF.
+// A Universal Robots arm (UR's own link meshes, see public/models/LICENSES.txt)
+// on the exact joint chain in kinematics.ts, with its gripper. The scene is y-up; the robot's own frames are z-up like its URDF.
 
 const LINKS = ["shoulder", "upperarm", "forearm", "wrist1", "wrist2", "wrist3"];
 
 const GRIPPER = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.45, metalness: 0.6 });
 const PAD = new THREE.MeshStandardMaterial({ color: 0x0e1116, roughness: 0.9 });
 const ACCENT = new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.4, metalness: 0.4 });
-// UR's light grey shell and blue joint caps, for arms drawn without a mesh.
+// UR's light grey shell and blue joint caps, for an arm whose mesh file didn't load.
 const SHELL = new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.38, metalness: 0.15 });
 const CAP = new THREE.MeshStandardMaterial({ color: 0x6fb1e0, roughness: 0.38, metalness: 0.15 });
 
@@ -73,12 +72,7 @@ export class RobotModel {
     this.tip.position.z = ARM.tool;
     tool0.add(this.tip);
 
-    if (!arm.mesh) {
-      this.buildProcedural();
-      this.ready = Promise.resolve();
-      return;
-    }
-    const visual = arm.visual ?? {};
+    const visual = arm.visual;
     this.ready = new GLTFLoader()
       .loadAsync(arm.mesh)
       .then((gltf) => {
@@ -101,11 +95,11 @@ export class RobotModel {
           mount.add(link);
         }
       })
-      .catch(() => undefined);
+      .catch(() => this.buildProcedural());
   }
 
   /**
-   * An arm without a mesh, drawn from its link envelopes (arms.ts `links`) in UR's look: a base
+   * The stand-in when the mesh file can't be loaded: the arm drawn from its link envelopes (arms.ts `links`) in UR's look: a base
    * and shoulder housing, a cylinder with a blue-capped drum at each end for the two long links,
    * and a single blue-capped drum filling each wrist's envelope.
    */
