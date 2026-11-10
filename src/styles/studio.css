@@ -138,6 +138,8 @@ body.studio {
 .canvas {
   position: absolute;
   inset: 0;
+  /* Station labels carry their own z-index; keep them under the panels laid over the view. */
+  isolation: isolate;
   /* Clear of the transport bar and the view buttons */
   --model-notice-bottom: 104px;
 }
