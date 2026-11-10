@@ -8,7 +8,7 @@
 // always points straight down; a pose is the fingertip position plus the
 // gripper's yaw about +y.
 
-import { ARMS, type ArmLink, type ArmModel, type ArmSpec } from "./arms.ts";
+import { ARMS, gripperFor, type ArmLink, type ArmModel, type ArmSpec } from "./arms.ts";
 
 export const ARM = {
   tool: 0.16, // flange (tool0) to fingertip (or the vacuum cups' face), the TCP
@@ -249,8 +249,8 @@ let D5 = 0;
 let D6 = 0;
 
 /** Makes this arm the one every kinematic, planning and payload check uses. */
-export function loadArm(model: ArmModel): void {
-  spec = ARMS[model];
+export function loadArm(model: ArmModel, gripper?: "vacuum" | "fingers"): void {
+  spec = gripper && gripper !== ARMS[model].gripper.kind ? { ...ARMS[model], gripper: gripperFor(ARMS[model], gripper) } : ARMS[model];
   REACH = spec.reach;
   PAYLOAD_KG = spec.payload;
   JOINT_ORIGINS = spec.joints.map((j) => originMatrix(j.xyz, j.rpy));
