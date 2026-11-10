@@ -1,9 +1,12 @@
 // The contract between the Studio, the planner API and the offline planner.
-// The planner only decides *what* moves *where*; the Studio owns all geometry.
+// The planner decides *what* happens, in what order and under which conditions;
+// the Studio owns all geometry and checks every motion in simulation.
 
 export type Lang = "en" | "ms" | "zh";
 export type Color = "red" | "blue" | "yellow" | "green";
-export type ObjectKind = "box" | "crate" | "billet";
+/** "box", "crate" and "billet" are built in; a cell can define more (cell.ts `parts`). */
+export type ObjectKind = string;
+export type StationKind = "conveyor" | "pallet" | "bin" | "table" | "machine";
 
 export interface SceneObject {
   id: string;
@@ -28,7 +31,7 @@ export interface SceneObject {
 
 export interface SceneLocation {
   id: string;
-  kind: "conveyor" | "pallet" | "bin" | "table" | "machine";
+  kind: StationKind;
   label: string;
   slots: number;
   max_layers: number;
@@ -38,27 +41,135 @@ export interface SceneLocation {
   fill?: number[];
   /** A conveyor with a belt the robot runs and a box sensor: only the box in slot 0 can be picked; the belt brings the next. */
   fed?: boolean;
+  /** Parts keep arriving here: a pick by selector never runs dry. */
+  source?: ObjectKind;
 }
 
 export interface SceneDescription {
   cell: string;
-  robot: { name: string; reach_mm: number; payload_kg: number };
+  robot: { name: string; reach_mm: number; payload_kg: number; gripper?: string };
   locations: SceneLocation[];
   objects: SceneObject[];
+  /** Every part kind this cell knows, with its size and weight. */
+  parts?: Record<string, { size_mm: [number, number, number]; weight_kg: number }>;
+  /** Named digital signals the program may read or drive. */
+  signals?: { name: string; dir: "in" | "out" }[];
+  /** Named positions the arm can be sent to. */
+  waypoints?: string[];
+  counters?: Record<string, number>;
 }
+
+// Program language ----------------------------------------------------------
+
+/** Chooses an object when the step runs, from the cell as it is at that moment. */
+export interface Selector {
+  kind?: ObjectKind;
+  color?: Color;
+  /** Station id. */
+  at?: string;
+  fragile?: boolean;
+  condition?: "ok" | "damaged";
+  state?: "raw" | "finished";
+  /** Which match to take: the front of a belt / lowest slot (default), the highest in a stack, or by distance from the robot. */
+  order?: "front" | "top" | "nearest" | "farthest";
+}
+
+export type Cmp = "<" | "<=" | "==" | "!=" | ">=" | ">";
+export const CMPS: Cmp[] = ["<", "<=", "==", "!=", ">=", ">"];
+
+/**
+ * "input" is read from the controller when the program runs. Everything else is known to
+ * the simulator and decided there.
+ */
+export interface Condition {
+  type: "input" | "count" | "full" | "empty" | "counter" | "held";
+  /** input: the signal, and the value that makes the condition true (default true). */
+  signal?: string;
+  is?: boolean;
+  /** count: how many objects match; held: does the held object match. */
+  select?: Selector;
+  /** full / empty: the station. */
+  station?: string;
+  /** counter: its name. */
+  name?: string;
+  cmp?: Cmp;
+  value?: number;
+  not?: boolean;
+}
+
+export type TraceShape = "line" | "rectangle" | "circle" | "zigzag";
+export const TRACE_SHAPES: TraceShape[] = ["line", "rectangle", "circle", "zigzag"];
 
 export type Step =
   | { op: "home" }
-  | { op: "pick"; object: string }
-  | { op: "place"; location: string; slot?: number }
+  /** One object by id, or the one a selector finds when the step runs. */
+  | { op: "pick"; object?: string; select?: Selector }
+  /** yaw_deg turns the part about the vertical before it is set down. */
+  | { op: "place"; location: string; slot?: number; yaw_deg?: number }
   | { op: "wait"; seconds: number }
-  | { op: "machine"; seconds: number }
+  /** Runs one cycle of a machine (the cell's first machine when no station is given). */
+  | { op: "machine"; seconds: number; station?: string }
+  /** Sends the tool over a station slot, to a named waypoint, or to a point (mm: x right, y up from the robot's base, z towards the front). */
+  | { op: "move"; to?: string; slot?: number; xyz_mm?: [number, number, number]; above_mm?: number; linear?: boolean }
+  | { op: "set_speed"; mm_s: number }
+  | { op: "set_output"; signal: string; value: boolean }
+  | { op: "pulse_output"; signal: string; seconds: number }
+  | { op: "wait_input"; signal: string; value: boolean; timeout_s?: number }
+  | { op: "message"; text: string; popup?: boolean }
+  | { op: "counter"; name: string; set?: number; add?: number }
+  | { op: "repeat"; times?: number; until?: Condition; forever?: boolean; body: Step[] }
+  | { op: "if"; condition: Condition; then: Step[]; else?: Step[] }
+  /** Moves matching parts from one station to another, filling it layer by layer; interlock turns every other layer a quarter turn. */
+  | { op: "palletize"; from: string; to: string; select?: Selector; count?: number; layers?: number; interlock?: boolean }
+  /** Follows a path just above a station's surface (glue, sealant, inspection), optionally with an output on. */
+  | { op: "trace"; station: string; shape: TraceShape; size_mm?: [number, number]; height_mm?: number; speed_mm_s?: number; signal?: string; passes?: number }
+  /** A full pallet is exchanged for an empty one, or a tray reloaded: waits for the signal, or for the operator. */
+  | { op: "swap"; station: string; signal?: string }
   // Playground only: simulated, never exported to a real arm.
   | { op: "throw"; location?: string; style: ThrowStyle }
   | { op: "toss"; height: number };
 
 export type ThrowStyle = "baseball" | "lob" | "launch";
 export const THROW_STYLES: ThrowStyle[] = ["baseball", "lob", "launch"];
+
+// Cell edits: the planner changes the cell itself -----------------------------
+
+export type CellEdit =
+  | { edit: "new_cell"; name?: string; arm?: string; gripper?: "vacuum" | "fingers" }
+  | { edit: "rename"; name: string }
+  | { edit: "set_arm"; arm: string }
+  | { edit: "set_gripper"; gripper: "vacuum" | "fingers" }
+  | {
+      edit: "add_station";
+      id: string;
+      kind: StationKind;
+      label?: string;
+      /** Plain words: "left", "back-right", "front"… Right is +x, front is +z. */
+      where?: string;
+      distance_mm?: number;
+      /** Footprint (x, z) and the height of the surface above the floor. */
+      size_mm?: [number, number];
+      height_mm?: number;
+      cols?: number;
+      rows?: number;
+      layers?: number;
+      accepts?: ObjectKind[];
+      /** Parts of this kind keep arriving here. */
+      source?: ObjectKind;
+    }
+  | { edit: "move_station"; id: string; where?: string; distance_mm?: number; dx_mm?: number; dz_mm?: number }
+  | { edit: "resize_station"; id: string; size_mm?: [number, number]; height_mm?: number; cols?: number; rows?: number; layers?: number }
+  | { edit: "remove_station"; id: string }
+  | { edit: "define_part"; kind: string; size_mm: [number, number, number]; weight_kg: number; shape?: "box" | "cylinder"; color?: string }
+  | { edit: "add_objects"; kind: ObjectKind; at: string; count: number; color?: Color; fragile?: boolean; damaged?: boolean }
+  | { edit: "remove_objects"; select: Selector }
+  | { edit: "add_signal"; name: string; dir: "in" | "out"; pin?: number }
+  | { edit: "add_waypoint"; name: string; xyz_mm: [number, number, number] };
+
+export const EDIT_KINDS = [
+  "new_cell", "rename", "set_arm", "set_gripper", "add_station", "move_station", "resize_station", "remove_station",
+  "define_part", "add_objects", "remove_objects", "add_signal", "add_waypoint",
+] as const;
 
 export interface Plan {
   reply: string;
@@ -69,16 +180,147 @@ export interface Plan {
   source: "ai" | "offline";
   /** Simulation-only stunts: throws, juggling, towers above max_layers. Never exportable. */
   playground?: boolean;
+  /** Changes to the cell itself, applied before the steps run. */
+  cell_edits?: CellEdit[];
+  /** Steps the planner asked for that could not be kept, and why. */
+  refused?: string[];
 }
 
 export interface PlanRequest {
   instruction: string;
   scene: SceneDescription;
   history?: { role: "user" | "assistant"; text: string }[];
+  /** The program now on screen, so a follow-up can change it. */
+  program?: Step[];
+  /** What the simulator found wrong with the planner's last answer, for another try. */
+  issues?: string[];
 }
 
 export const SPEED_LIMITS = { min: 50, max: 1000, default: 500 } as const;
 export const MACHINE_SECONDS = { min: 1, max: 20, default: 4 } as const;
+/** How deep repeat / if may nest, and how many steps a plan may hold in all. */
+export const MAX_DEPTH = 5;
+export const MAX_STEPS = 400;
+export const ID = /^[a-z][a-z0-9_]{0,31}$/;
+
+const OPS = [
+  "home", "pick", "place", "wait", "machine", "move", "set_speed", "set_output", "pulse_output", "wait_input", "message",
+  "counter", "repeat", "if", "palletize", "trace", "swap", "throw", "toss",
+] as const;
+
+const SELECTOR_SCHEMA = {
+  type: "object",
+  description: "Chooses an object when the step runs. Give only the fields that matter.",
+  properties: {
+    kind: { type: "string" },
+    color: { type: "string", enum: ["red", "blue", "yellow", "green"] },
+    at: { type: "string", description: "Station id." },
+    fragile: { type: "boolean" },
+    condition: { type: "string", enum: ["ok", "damaged"] },
+    state: { type: "string", enum: ["raw", "finished"] },
+    order: { type: "string", enum: ["front", "top", "nearest", "farthest"] },
+  },
+};
+
+const CONDITION_SCHEMA = {
+  type: "object",
+  properties: {
+    type: { type: "string", enum: ["input", "count", "full", "empty", "counter", "held"] },
+    signal: { type: "string", description: "For input." },
+    is: { type: "boolean", description: "For input: the value that makes it true." },
+    select: SELECTOR_SCHEMA,
+    station: { type: "string", description: "For full and empty." },
+    name: { type: "string", description: "For counter." },
+    cmp: { type: "string", enum: CMPS },
+    value: { type: "number" },
+    not: { type: "boolean" },
+  },
+  required: ["type"],
+};
+
+/** Steps nest (repeat, if), so the schema is written out to MAX_DEPTH rather than referring to itself. */
+function stepSchema(depth: number): Record<string, unknown> {
+  const nested = depth > 1 ? { type: "array", items: stepSchema(depth - 1) } : undefined;
+  return {
+    type: "object",
+    properties: {
+      op: { type: "string", enum: depth > 1 ? OPS : OPS.filter((o) => o !== "repeat" && o !== "if") },
+      object: { type: "string", description: "Object id, for pick." },
+      select: SELECTOR_SCHEMA,
+      location: { type: "string", description: "Station id, for place and throw." },
+      slot: { type: "integer", minimum: 0, description: "Slot index for place or move. Objects placed in the same slot stack." },
+      yaw_deg: { type: "number", description: "For place: turn the part about the vertical." },
+      seconds: { type: "number", description: "For wait, machine and pulse_output." },
+      station: { type: "string", description: "Station id, for machine, trace and swap." },
+      to: { type: "string", description: "For move: a station id or waypoint name. For palletize: the destination station." },
+      from: { type: "string", description: "For palletize: the source station." },
+      xyz_mm: { type: "array", items: { type: "number" }, description: "For move: a point [x, y, z] in mm." },
+      above_mm: { type: "number", description: "For move to a station: height above whatever is there." },
+      linear: { type: "boolean", description: "For move: go in a straight line." },
+      mm_s: { type: "number", description: "For set_speed." },
+      signal: { type: "string", description: "Signal name, for set_output, pulse_output, wait_input, trace and swap." },
+      value: { type: "boolean", description: "For set_output and wait_input." },
+      timeout_s: { type: "number", description: "For wait_input." },
+      text: { type: "string", description: "For message." },
+      popup: { type: "boolean", description: "For message: show it on the pendant and wait for the operator." },
+      name: { type: "string", description: "Counter name." },
+      set: { type: "number" },
+      add: { type: "number" },
+      times: { type: "integer", minimum: 1, description: "For repeat." },
+      forever: { type: "boolean", description: "For repeat." },
+      until: CONDITION_SCHEMA,
+      condition: CONDITION_SCHEMA,
+      ...(nested ? { body: nested, then: nested, else: nested } : {}),
+      count: { type: "integer", minimum: 1, description: "For palletize." },
+      layers: { type: "integer", minimum: 1, description: "For palletize." },
+      interlock: { type: "boolean", description: "For palletize." },
+      shape: { type: "string", enum: TRACE_SHAPES },
+      size_mm: { type: "array", items: { type: "number" }, description: "For trace: [x, z] extent of the path." },
+      height_mm: { type: "number", description: "For trace: height above the surface." },
+      speed_mm_s: { type: "number", description: "For trace." },
+      passes: { type: "integer", minimum: 1 },
+      style: { type: "string", enum: THROW_STYLES, description: "For throw." },
+      height: { type: "number", description: "Toss height in metres, for toss." },
+    },
+    required: ["op"],
+  };
+}
+
+const EDIT_SCHEMA = {
+  type: "object",
+  properties: {
+    edit: { type: "string", enum: EDIT_KINDS },
+    id: { type: "string", description: "Station id: lower-case letters, digits and _." },
+    kind: { type: "string", description: "Station kind for add_station (conveyor, pallet, bin, table, machine); part kind for define_part and add_objects." },
+    name: { type: "string" },
+    label: { type: "string" },
+    arm: { type: "string" },
+    gripper: { type: "string", enum: ["vacuum", "fingers"] },
+    where: { type: "string", description: "left, right, front, back, front-left, back-right…" },
+    distance_mm: { type: "number" },
+    dx_mm: { type: "number" },
+    dz_mm: { type: "number" },
+    size_mm: { type: "array", items: { type: "number" } },
+    height_mm: { type: "number" },
+    cols: { type: "integer" },
+    rows: { type: "integer" },
+    layers: { type: "integer" },
+    accepts: { type: "array", items: { type: "string" } },
+    source: { type: "string" },
+    weight_kg: { type: "number" },
+    shape: { type: "string", enum: ["box", "cylinder"] },
+    color: { type: "string" },
+    at: { type: "string" },
+    count: { type: "integer" },
+    fragile: { type: "boolean" },
+    damaged: { type: "boolean" },
+    select: SELECTOR_SCHEMA,
+    dir: { type: "string", enum: ["in", "out"] },
+    pin: { type: "integer" },
+    xyz_mm: { type: "array", items: { type: "number" } },
+  },
+  required: ["edit"],
+};
 
 // JSON Schema handed to the model as its response format.
 export const PLAN_JSON_SCHEMA = {
@@ -90,90 +332,323 @@ export const PLAN_JSON_SCHEMA = {
       type: ["string", "null"],
       description: "A clarifying question when the instruction is ambiguous, unsafe or impossible; otherwise null.",
     },
-    steps: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          op: { type: "string", enum: ["home", "pick", "place", "wait", "machine", "throw", "toss"] },
-          style: { type: "string", enum: ["baseball", "lob", "launch"], description: "For throw." },
-          height: { type: "number", description: "Toss height in metres, for toss." },
-          object: { type: "string", description: "Object id, for pick." },
-          location: { type: "string", description: "Location id, for place." },
-          slot: {
-            type: "integer",
-            minimum: 0,
-            description: "Optional slot index for place. Objects placed in the same slot stack on top of each other.",
-          },
-          seconds: { type: "number", description: "Duration, for wait and machine." },
-        },
-        required: ["op"],
-      },
-    },
+    cell_edits: { type: "array", items: EDIT_SCHEMA, description: "Changes to the cell itself, applied before the steps." },
+    steps: { type: "array", items: stepSchema(MAX_DEPTH) },
     max_speed_mm_s: { type: "integer", minimum: SPEED_LIMITS.min, maximum: SPEED_LIMITS.max },
     playground: { type: "boolean", description: "True for simulation-only stunts (throw, toss, towers above max_layers)." },
   },
   required: ["reply", "language", "question", "steps", "max_speed_mm_s"],
 } as const;
 
+// Validation ----------------------------------------------------------------
+
+type Raw = Record<string, unknown>;
+const num = (v: unknown): number => (typeof v === "number" || typeof v === "string" ? Number(v) : NaN);
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const triple = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(num(n)));
+const pairOf = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(num(n)));
+
+interface Known {
+  objects: Set<string>;
+  locations: Map<string, { slots: number }>;
+  signals: Set<string>;
+  waypoints: Set<string>;
+  refused: string[];
+  left: number;
+}
+
+function cleanSelector(raw: unknown): Selector | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Raw;
+  const out: Selector = {};
+  if (typeof r.kind === "string" && r.kind) out.kind = r.kind;
+  if (r.color === "red" || r.color === "blue" || r.color === "yellow" || r.color === "green") out.color = r.color;
+  if (typeof r.at === "string" && r.at) out.at = r.at;
+  if (typeof r.fragile === "boolean") out.fragile = r.fragile;
+  if (r.condition === "ok" || r.condition === "damaged") out.condition = r.condition;
+  if (r.state === "raw" || r.state === "finished") out.state = r.state;
+  if (r.order === "front" || r.order === "top" || r.order === "nearest" || r.order === "farthest") out.order = r.order;
+  return out;
+}
+
+function cleanCondition(raw: unknown, known: Known): Condition | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Raw;
+  const not = r.not === true ? { not: true } : {};
+  const cmp = CMPS.includes(r.cmp as Cmp) ? (r.cmp as Cmp) : ">=";
+  const value = Number.isFinite(num(r.value)) ? num(r.value) : 1;
+  if (r.type === "input" && typeof r.signal === "string" && known.signals.has(r.signal)) return { type: "input", signal: r.signal, is: r.is !== false, ...not };
+  if (r.type === "count") return { type: "count", select: cleanSelector(r.select) ?? {}, cmp, value, ...not };
+  if ((r.type === "full" || r.type === "empty") && typeof r.station === "string" && known.locations.has(r.station)) return { type: r.type, station: r.station, ...not };
+  if (r.type === "counter" && typeof r.name === "string" && ID.test(r.name)) return { type: "counter", name: r.name, cmp, value, ...not };
+  if (r.type === "held") return { type: "held", select: cleanSelector(r.select) ?? {}, ...not };
+  return null;
+}
+
+/**
+ * Cleans a list of steps. `holding` is whether the gripper is full on the way in (null when a
+ * branch makes that unknowable; the simulator then decides); returns it on the way out.
+ */
+function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth: number): { steps: Step[]; holding: boolean | null } {
+  const steps: Step[] = [];
+  const refuse = (why: string) => {
+    if (known.refused.length < 12) known.refused.push(why);
+  };
+  for (const s of Array.isArray(list) ? list : []) {
+    if (known.left <= 0) break;
+    const step = (s ?? {}) as Raw;
+    const before = steps.length;
+    const op = step.op === "cycle" ? "machine" : step.op;
+    const station = typeof step.station === "string" && known.locations.has(step.station) ? step.station : null;
+    const signal = typeof step.signal === "string" && known.signals.has(step.signal) ? step.signal : null;
+
+    if (op === "home") {
+      if (holding !== true) steps.push({ op: "home" });
+    } else if (op === "pick") {
+      const select = cleanSelector(step.select);
+      if (holding === true) refuse("pick: the gripper is already holding something");
+      else if (typeof step.object === "string" && known.objects.has(step.object)) {
+        steps.push({ op: "pick", object: step.object });
+        holding = true;
+      } else if (select && (!select.at || known.locations.has(select.at))) {
+        steps.push({ op: "pick", select });
+        holding = true;
+      } else refuse(`pick: nothing called ${String(step.object ?? "that")} in the cell`);
+    } else if (op === "place") {
+      const loc = typeof step.location === "string" ? known.locations.get(step.location) : undefined;
+      if (!loc) refuse(`place: no station called ${String(step.location)}`);
+      else if (holding === false) refuse("place: the gripper is empty");
+      else {
+        const slot = num(step.slot);
+        const yaw = num(step.yaw_deg);
+        const place: Step = { op: "place", location: step.location as string };
+        if (Number.isInteger(slot) && slot >= 0 && slot < loc.slots) place.slot = slot;
+        if (Number.isFinite(yaw) && Math.abs(yaw) > 0.5) place.yaw_deg = clamp(yaw, -180, 180);
+        steps.push(place);
+        holding = false;
+      }
+    } else if (op === "wait") {
+      const seconds = num(step.seconds);
+      if (Number.isFinite(seconds) && seconds > 0) steps.push({ op: "wait", seconds: Math.min(seconds, 30) });
+    } else if (op === "throw") {
+      if (holding !== false) {
+        const style = THROW_STYLES.includes(step.style as ThrowStyle) ? (step.style as ThrowStyle) : "baseball";
+        const t: Step = { op: "throw", style };
+        if (typeof step.location === "string" && known.locations.has(step.location)) t.location = step.location;
+        steps.push(t);
+        holding = false;
+      }
+    } else if (op === "toss") {
+      if (holding !== false) {
+        const h = num(step.height);
+        steps.push({ op: "toss", height: Number.isFinite(h) ? clamp(h, 0.4, 2.5) : 1 });
+      }
+    } else if (op === "machine") {
+      if (holding !== true) {
+        const seconds = num(step.seconds);
+        steps.push({
+          op: "machine",
+          seconds: Number.isFinite(seconds) ? clamp(seconds, MACHINE_SECONDS.min, MACHINE_SECONDS.max) : MACHINE_SECONDS.default,
+          ...(station ? { station } : {}),
+        });
+      }
+    } else if (op === "move") {
+      const to = typeof step.to === "string" && (known.locations.has(step.to) || known.waypoints.has(step.to)) ? step.to : null;
+      const move: Step = { op: "move" };
+      if (to) {
+        move.to = to;
+        const slot = num(step.slot);
+        const loc = known.locations.get(to);
+        if (loc && Number.isInteger(slot) && slot >= 0 && slot < loc.slots) move.slot = slot;
+        const above = num(step.above_mm);
+        if (Number.isFinite(above)) move.above_mm = clamp(above, 0, 1500);
+      } else if (triple(step.xyz_mm)) move.xyz_mm = step.xyz_mm.map((v) => clamp(num(v), -3000, 3000)) as [number, number, number];
+      if (step.linear === true) move.linear = true;
+      if (move.to || move.xyz_mm) steps.push(move);
+      else refuse(`move: no station or waypoint called ${String(step.to)}`);
+    } else if (op === "set_speed") {
+      const v = num(step.mm_s);
+      if (Number.isFinite(v)) steps.push({ op: "set_speed", mm_s: Math.round(clamp(v, SPEED_LIMITS.min, SPEED_LIMITS.max)) });
+    } else if (op === "set_output" || op === "pulse_output" || op === "wait_input") {
+      if (!signal) refuse(`${op}: no signal called ${String(step.signal)}`);
+      else if (op === "set_output") steps.push({ op, signal, value: step.value !== false });
+      else if (op === "pulse_output") steps.push({ op, signal, seconds: clamp(Number.isFinite(num(step.seconds)) ? num(step.seconds) : 0.2, 0.05, 30) });
+      else {
+        const timeout = num(step.timeout_s);
+        steps.push({ op, signal, value: step.value !== false, ...(Number.isFinite(timeout) && timeout > 0 ? { timeout_s: Math.min(timeout, 3600) } : {}) });
+      }
+    } else if (op === "message") {
+      if (typeof step.text === "string" && step.text.trim()) {
+        steps.push({ op: "message", text: step.text.trim().replace(/["\\\r\n]/g, " ").slice(0, 120), ...(step.popup === true ? { popup: true } : {}) });
+      }
+    } else if (op === "counter") {
+      if (typeof step.name === "string" && ID.test(step.name)) {
+        const set = num(step.set);
+        const add = num(step.add);
+        if (Number.isFinite(set)) steps.push({ op: "counter", name: step.name, set: Math.round(set) });
+        else steps.push({ op: "counter", name: step.name, add: Number.isFinite(add) ? Math.round(add) : 1 });
+      } else refuse("counter: the name must be lower-case letters, digits or _");
+    } else if (op === "repeat") {
+      if (depth >= MAX_DEPTH) refuse("repeat: nested too deeply");
+      else {
+        const body = cleanSteps(step.body, known, holding, depth + 1);
+        const times = num(step.times);
+        const until = cleanCondition(step.until, known);
+        if (!body.steps.length) refuse("repeat: nothing to repeat");
+        else if (body.holding !== null && holding !== null && body.holding !== holding) refuse("repeat: the loop must end with the gripper as it started");
+        else if (step.forever === true) steps.push({ op: "repeat", forever: true, body: body.steps });
+        else if (until) steps.push({ op: "repeat", until, body: body.steps });
+        else steps.push({ op: "repeat", times: Number.isInteger(times) ? clamp(times, 1, 500) : 1, body: body.steps });
+      }
+    } else if (op === "if") {
+      const condition = cleanCondition(step.condition, known);
+      if (depth >= MAX_DEPTH) refuse("if: nested too deeply");
+      else if (!condition) refuse("if: the condition isn't one I can check");
+      else {
+        // "If the held part is…" is only ever true with something in the gripper.
+        const held = condition.type === "held" && !condition.not;
+        const then = cleanSteps(step.then, known, held ? true : holding, depth + 1);
+        const otherwise = cleanSteps(step.else, known, holding, depth + 1);
+        if (then.steps.length || otherwise.steps.length) {
+          steps.push({ op: "if", condition, then: then.steps, ...(otherwise.steps.length ? { else: otherwise.steps } : {}) });
+          // Which branch runs is decided in simulation, so the gripper is only known if both agree.
+          const after = otherwise.steps.length ? otherwise.holding : holding;
+          holding = then.holding === after ? after : null;
+        }
+      }
+    } else if (op === "palletize") {
+      const from = typeof step.from === "string" && known.locations.has(step.from) ? step.from : null;
+      const to = typeof step.to === "string" && known.locations.has(step.to) ? step.to : null;
+      if (holding === true) refuse("palletize: the gripper must be empty");
+      else if (!from || !to || from === to) refuse("palletize: needs a source and a destination station");
+      else {
+        const count = num(step.count);
+        const layers = num(step.layers);
+        const select = cleanSelector(step.select);
+        steps.push({
+          op: "palletize", from, to,
+          ...(select && Object.keys(select).length ? { select } : {}),
+          ...(Number.isInteger(count) && count > 0 ? { count: Math.min(count, 500) } : {}),
+          ...(Number.isInteger(layers) && layers > 0 ? { layers: Math.min(layers, 12) } : {}),
+          ...(step.interlock === true ? { interlock: true } : {}),
+        });
+      }
+    } else if (op === "trace") {
+      if (!station) refuse(`trace: no station called ${String(step.station)}`);
+      else {
+        const height = num(step.height_mm);
+        const speed = num(step.speed_mm_s);
+        const passes = num(step.passes);
+        steps.push({
+          op: "trace", station,
+          shape: TRACE_SHAPES.includes(step.shape as TraceShape) ? (step.shape as TraceShape) : "rectangle",
+          ...(pairOf(step.size_mm) ? { size_mm: step.size_mm.map((v) => clamp(num(v), 10, 3000)) as [number, number] } : {}),
+          ...(Number.isFinite(height) ? { height_mm: clamp(height, 0, 500) } : {}),
+          ...(Number.isFinite(speed) ? { speed_mm_s: clamp(speed, 5, SPEED_LIMITS.max) } : {}),
+          ...(signal ? { signal } : {}),
+          ...(Number.isInteger(passes) && passes > 1 ? { passes: Math.min(passes, 20) } : {}),
+        });
+      }
+    } else if (op === "swap") {
+      if (!station) refuse(`swap: no station called ${String(step.station)}`);
+      else if (holding !== true) steps.push({ op: "swap", station, ...(signal ? { signal } : {}) });
+    } else if (typeof op === "string") refuse(`${op}: not something I know how to do`);
+    known.left -= steps.length - before;
+  }
+  return { steps, holding };
+}
+
+function cleanEdits(raw: unknown): CellEdit[] {
+  const out: CellEdit[] = [];
+  for (const e of Array.isArray(raw) ? raw.slice(0, 40) : []) {
+    const r = (e ?? {}) as Raw;
+    const id = typeof r.id === "string" && ID.test(r.id) ? r.id : null;
+    const str = (v: unknown, max = 60) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+    const int = (v: unknown, lo: number, hi: number) => (Number.isInteger(num(v)) ? clamp(num(v), lo, hi) : undefined);
+    const mm = (v: unknown, lo: number, hi: number) => (Number.isFinite(num(v)) ? clamp(num(v), lo, hi) : undefined);
+    const size = pairOf(r.size_mm) ? (r.size_mm.map((v) => clamp(num(v), 100, 4000)) as [number, number]) : undefined;
+    const gripper = r.gripper === "vacuum" || r.gripper === "fingers" ? r.gripper : undefined;
+    const drop = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+    const grid = { cols: int(r.cols, 1, 12), rows: int(r.rows, 1, 12), layers: int(r.layers, 1, 12) };
+    const kind = str(r.kind, 32);
+
+    if (r.edit === "new_cell") out.push(drop({ edit: "new_cell" as const, name: str(r.name, 80), arm: str(r.arm, 12), gripper }));
+    else if (r.edit === "rename" && str(r.name)) out.push({ edit: "rename", name: str(r.name, 80)! });
+    else if (r.edit === "set_arm" && str(r.arm)) out.push({ edit: "set_arm", arm: str(r.arm, 12)! });
+    else if (r.edit === "set_gripper" && gripper) out.push({ edit: "set_gripper", gripper });
+    else if (r.edit === "add_station" && id && (kind === "conveyor" || kind === "pallet" || kind === "bin" || kind === "table" || kind === "machine")) {
+      out.push(drop({
+        edit: "add_station" as const, id, kind, label: str(r.label, 40), where: str(r.where, 40), distance_mm: mm(r.distance_mm, 100, 3000),
+        size_mm: size, height_mm: mm(r.height_mm, 0, 1800), ...grid,
+        accepts: Array.isArray(r.accepts) ? r.accepts.filter((k): k is string => typeof k === "string").slice(0, 12) : undefined,
+        source: str(r.source, 32),
+      }));
+    } else if (r.edit === "move_station" && id) {
+      out.push(drop({ edit: "move_station" as const, id, where: str(r.where, 40), distance_mm: mm(r.distance_mm, 100, 3000), dx_mm: mm(r.dx_mm, -3000, 3000), dz_mm: mm(r.dz_mm, -3000, 3000) }));
+    } else if (r.edit === "resize_station" && id) out.push(drop({ edit: "resize_station" as const, id, size_mm: size, height_mm: mm(r.height_mm, 0, 1800), ...grid }));
+    else if (r.edit === "remove_station" && id) out.push({ edit: "remove_station", id });
+    else if (r.edit === "define_part" && kind && ID.test(kind) && triple(r.size_mm) && Number.isFinite(num(r.weight_kg))) {
+      out.push(drop({
+        edit: "define_part" as const, kind, size_mm: r.size_mm.map((v) => clamp(num(v), 5, 1200)) as [number, number, number],
+        weight_kg: clamp(num(r.weight_kg), 0.01, 100), shape: r.shape === "cylinder" ? ("cylinder" as const) : undefined, color: str(r.color, 20),
+      }));
+    } else if (r.edit === "add_objects" && kind && typeof r.at === "string") {
+      const color = r.color === "red" || r.color === "blue" || r.color === "yellow" || r.color === "green" ? r.color : undefined;
+      out.push(drop({
+        edit: "add_objects" as const, kind, at: r.at, count: int(r.count, 1, 200) ?? 1, color,
+        fragile: r.fragile === true ? true : undefined, damaged: r.damaged === true ? true : undefined,
+      }));
+    } else if (r.edit === "remove_objects") out.push({ edit: "remove_objects", select: cleanSelector(r.select) ?? {} });
+    else if (r.edit === "add_signal" && typeof r.name === "string" && ID.test(r.name) && (r.dir === "in" || r.dir === "out")) {
+      out.push(drop({ edit: "add_signal" as const, name: r.name, dir: r.dir, pin: int(r.pin, 0, 7) }));
+    } else if (r.edit === "add_waypoint" && typeof r.name === "string" && ID.test(r.name) && triple(r.xyz_mm)) {
+      out.push({ edit: "add_waypoint", name: r.name, xyz_mm: r.xyz_mm.map((v) => clamp(num(v), -3000, 3000)) as [number, number, number] });
+    }
+  }
+  return out;
+}
+
+const hasOp = (steps: Step[], ops: string[]): boolean =>
+  steps.some((s) => ops.includes(s.op) || (s.op === "repeat" && hasOp(s.body, ops)) || (s.op === "if" && (hasOp(s.then, ops) || hasOp(s.else ?? [], ops))));
+
+/** The steps of a plan with every nested body flattened in, for counting and searching. */
+export function allSteps(steps: Step[]): Step[] {
+  return steps.flatMap((s) => (s.op === "repeat" ? [s, ...allSteps(s.body)] : s.op === "if" ? [s, ...allSteps(s.then), ...allSteps(s.else ?? [])] : [s]));
+}
+
 /**
  * Checks a raw plan against the scene and makes it safe to execute: unknown ids,
  * picks while already holding something and places with an empty gripper are
- * dropped, and nothing is ever left hanging in the gripper at the end. Whether a
- * move makes physical sense (payload, fit, stacking) is checked in simulation.
+ * refused (and listed in `refused`), and nothing is left hanging in the gripper at
+ * the end. Stations, signals and waypoints the plan's own cell edits create count as
+ * known. Whether a move makes physical sense is checked in simulation.
  */
 export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan["source"]): Plan {
-  const input = (raw ?? {}) as Record<string, unknown>;
-  const objectIds = new Set(scene.objects.map((o) => o.id));
-  const locations = new Map(scene.locations.map((l) => [l.id, l]));
+  const input = (raw ?? {}) as Raw;
+  const edits = cleanEdits(input.cell_edits);
+  const fresh = edits.some((e) => e.edit === "new_cell");
+  const known: Known = {
+    objects: new Set(fresh ? [] : scene.objects.map((o) => o.id)),
+    locations: new Map(fresh ? [] : scene.locations.map((l) => [l.id, { slots: l.slots }])),
+    signals: new Set(fresh ? [] : (scene.signals ?? []).map((s) => s.name)),
+    waypoints: new Set(fresh ? [] : scene.waypoints ?? []),
+    refused: [],
+    left: MAX_STEPS,
+  };
+  for (const e of edits) {
+    if (e.edit === "add_station") known.locations.set(e.id, { slots: (e.cols ?? 12) * (e.rows ?? 12) });
+    else if (e.edit === "remove_station") known.locations.delete(e.id);
+    else if (e.edit === "add_signal") known.signals.add(e.name);
+    else if (e.edit === "add_waypoint") known.waypoints.add(e.name);
+  }
 
   const language: Lang = input.language === "ms" || input.language === "zh" ? input.language : "en";
-  const speed = Number(input.max_speed_mm_s);
-  const steps: Step[] = [];
-  let holding: string | null = null;
-
-  for (const s of Array.isArray(input.steps) ? input.steps : []) {
-    const step = (s ?? {}) as Record<string, unknown>;
-    if (step.op === "home") {
-      if (holding === null) steps.push({ op: "home" });
-    } else if (step.op === "pick" && typeof step.object === "string" && objectIds.has(step.object)) {
-      if (holding === null) {
-        steps.push({ op: "pick", object: step.object });
-        holding = step.object;
-      }
-    } else if (step.op === "place" && typeof step.location === "string" && locations.has(step.location)) {
-      if (holding !== null) {
-        const loc = locations.get(step.location)!;
-        const slot = Number(step.slot);
-        const place: Step = { op: "place", location: step.location };
-        if (Number.isInteger(slot) && slot >= 0 && slot < loc.slots) place.slot = slot;
-        steps.push(place);
-        holding = null;
-      }
-    } else if (step.op === "wait") {
-      const seconds = Number(step.seconds);
-      if (Number.isFinite(seconds) && seconds > 0) steps.push({ op: "wait", seconds: Math.min(seconds, 30) });
-    } else if (step.op === "throw" && holding !== null) {
-      const style = THROW_STYLES.includes(step.style as ThrowStyle) ? (step.style as ThrowStyle) : "baseball";
-      const t: Step = { op: "throw", style };
-      if (typeof step.location === "string" && locations.has(step.location)) t.location = step.location;
-      steps.push(t);
-      holding = null;
-    } else if (step.op === "toss" && holding !== null) {
-      const h = Number(step.height);
-      steps.push({ op: "toss", height: Number.isFinite(h) ? Math.min(2.5, Math.max(0.4, h)) : 1 });
-    } else if (step.op === "machine" && holding === null) {
-      const seconds = Number(step.seconds);
-      steps.push({
-        op: "machine",
-        seconds: Number.isFinite(seconds)
-          ? Math.min(MACHINE_SECONDS.max, Math.max(MACHINE_SECONDS.min, seconds))
-          : MACHINE_SECONDS.default,
-      });
-    }
-  }
-  if (holding !== null) {
-    steps.splice(steps.map((s) => s.op).lastIndexOf("pick"), 1);
+  const speed = num(input.max_speed_mm_s);
+  const cleaned = cleanSteps(input.steps, known, false, 1);
+  const steps = cleaned.steps;
+  if (cleaned.holding === true) {
+    const last = steps.map((s) => s.op).lastIndexOf("pick");
+    if (last >= 0) steps.splice(last, 1);
   }
   if (steps.some((s) => s.op !== "home") && steps[steps.length - 1].op !== "home") steps.push({ op: "home" });
 
@@ -181,11 +656,13 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
     reply: typeof input.reply === "string" ? input.reply.trim().slice(0, 600) : "",
     language,
     question: typeof input.question === "string" && input.question.trim() ? input.question.trim().slice(0, 400) : null,
-    steps: steps.slice(0, 80),
+    steps,
     max_speed_mm_s: Number.isFinite(speed)
-      ? Math.round(Math.min(SPEED_LIMITS.max, Math.max(SPEED_LIMITS.min, speed)))
+      ? Math.round(clamp(speed, SPEED_LIMITS.min, SPEED_LIMITS.max))
       : SPEED_LIMITS.default,
     source,
-    ...(input.playground === true || steps.some((s) => s.op === "throw" || s.op === "toss") ? { playground: true } : {}),
+    ...(input.playground === true || hasOp(steps, ["throw", "toss"]) ? { playground: true } : {}),
+    ...(edits.length ? { cell_edits: edits } : {}),
+    ...(known.refused.length ? { refused: known.refused } : {}),
   };
 }
