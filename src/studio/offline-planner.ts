@@ -337,6 +337,14 @@ interface Hit {
   length: number;
 }
 
+const KIND_ALONE: [StationKind, RegExp][] = [
+  ["pallet", /\b(pallet|palet)\b|托盘/giu],
+  ["table", /\b(table|tray|meja|dulang)\b|台|盘/giu],
+  ["conveyor", /\b(conveyor|belt|konveyor)\b|传送带/giu],
+  ["bin", /\b(bin|tong)\b|箱(?!子)/giu],
+  ["machine", /\b(machine|mesin)\b|机床/giu],
+];
+
 /**
  * Stations named in the text, in order. A station matched by its label or id beats a generic
  * word at the same position, and a hit inside an earlier, longer one is dropped.
@@ -353,6 +361,12 @@ function placeHits(text: string, scene: SceneDescription): Hit[] {
   for (const [id, re] of PLACES) {
     if (!ids.has(id)) continue;
     for (const m of text.matchAll(re)) hits.push({ id, index: m.index ?? 0, length: m[0].length, named: false });
+  }
+  // "The pallet", "the table": the kind alone names a station when the cell has just one of that kind.
+  for (const [kind, re] of KIND_ALONE) {
+    const only = scene.locations.filter((l) => l.kind === kind);
+    if (only.length !== 1 || hits.some((h) => h.id === only[0].id)) continue;
+    for (const m of text.matchAll(re)) hits.push({ id: only[0].id, index: m.index ?? 0, length: m[0].length, named: false });
   }
   hits.sort((a, b) => a.index - b.index || b.length - a.length || Number(b.named) - Number(a.named));
   const out: Hit[] = [];
