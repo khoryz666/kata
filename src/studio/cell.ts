@@ -1,5 +1,5 @@
-import type { Color, ObjectKind, SceneDescription, SceneLocation } from "../shared/plan.ts";
-import { isArmModel, type ArmModel } from "./arms.ts";
+import { ID, type Color, type ObjectKind, type SceneDescription, type SceneLocation } from "../shared/plan.ts";
+import { ARMS, isArmModel, type ArmModel } from "./arms.ts";
 import { REACH, currentArm, loadArm } from "./kinematics.ts";
 import { SCANNER_LIMITS, type ScannerSettings } from "./safety.ts";
 export { PAYLOAD_KG } from "./kinematics.ts";
@@ -7,12 +7,26 @@ export { PAYLOAD_KG } from "./kinematics.ts";
 // Palletising and machine-tending cell 1. Units are metres in the robot base
 // frame (y up); the base sits on a pedestal, so floor-level things have negative y.
 
-export const KINDS: Record<ObjectKind, { w: number; h: number; d: number; kg: number }> = {
+/** A kind of part: its size (w along x, h up, d along z, metres) and mass. */
+export interface PartDef {
+  w: number;
+  h: number;
+  d: number;
+  kg: number;
+  /** How it is drawn; collisions always use the box around it. */
+  shape?: "box" | "cylinder";
+  /** Colour as #rrggbb. */
+  tint?: string;
+}
+
+export const BUILTIN_KINDS: Record<string, PartDef> = {
   box: { w: 0.26, h: 0.18, d: 0.2, kg: 4.5 },
   crate: { w: 0.26, h: 0.18, d: 0.2, kg: 14 },
   billet: { w: 0.09, h: 0.14, d: 0.09, kg: 1.2 },
 };
-export const BOX = KINDS.box;
+/** Every part kind of the cell in use: the built-ins plus the cell's own. Refilled in place by loadCell(). */
+export const KINDS: Record<ObjectKind, PartDef> = { ...BUILTIN_KINDS };
+export const BOX = BUILTIN_KINDS.box;
 export const PEDESTAL_HEIGHT = 0.6;
 export const FLOOR_Y = -PEDESTAL_HEIGHT;
 
@@ -22,6 +36,37 @@ export interface LocationDef extends SceneLocation {
   surface: number;
   slotXZ: [number, number][];
   io?: ConveyorIO;
+  machine?: MachineIO;
+  supply?: SourceDef;
+}
+
+/** How the robot starts a machine and hears that it has finished: a digital output and input. */
+export interface MachineIO {
+  start: number;
+  done: number;
+}
+export const MACHINE_IO: MachineIO = { start: 1, done: 1 };
+
+/** Parts keep arriving at a station: one appears whenever a pick by selector finds it empty. */
+export interface SourceDef {
+  kind: ObjectKind;
+  /** Colours in the order they arrive, repeating. */
+  mix?: Color[];
+  /** Every nth part arrives damaged. */
+  damagedEvery?: number;
+}
+
+/** A named digital signal on the controller's standard I/O. */
+export interface SignalDef {
+  name: string;
+  dir: "in" | "out";
+  pin: number;
+}
+
+/** A named point for the tool, metres in the robot base frame (y up). */
+export interface WaypointDef {
+  name: string;
+  at: [number, number, number];
 }
 
 /**
@@ -51,7 +96,7 @@ export const CNC = { center: [-0.86, -0.23] as [number, number], size: [0.56, 0.
 export type StationKind = SceneLocation["kind"];
 
 export interface StationDef {
-  /** Lower-case id the planner uses, e.g. "pallet_a". A machine station is always "cnc". */
+  /** Lower-case id the planner uses, e.g. "pallet_a". */
   id: string;
   kind: StationKind;
   label: string;
@@ -71,6 +116,10 @@ export interface StationDef {
   wallTop?: number;
   /** Conveyors only: how the robot runs the belt and sees the next box. */
   io?: ConveyorIO;
+  /** Machines only: cycle start output and cycle done input (output 1 and input 1 when not given). */
+  machine?: MachineIO;
+  /** Parts keep arriving here. */
+  source?: SourceDef;
 }
 
 /**
@@ -115,6 +164,12 @@ export interface CellDefinition {
   safeguarding?: Safeguarding;
   /** Scanner cells: the figures its ISO 13855 zones are sized from (safety.ts); missing ones use stated assumptions. */
   scanner?: Partial<ScannerSettings>;
+  /** The end effector fitted (the arm's usual one when not given). */
+  gripper?: "vacuum" | "fingers";
+  /** Part kinds of this cell's own, beside box, crate and billet. */
+  parts?: Record<string, PartDef>;
+  signals?: SignalDef[];
+  waypoints?: WaypointDef[];
   /** One or two sentences the planner reads about the layout. */
   description: string;
   stations: StationDef[];
@@ -155,6 +210,8 @@ export interface ObjectState {
   fragile?: boolean;
   damaged?: boolean;
   finished?: boolean;
+  /** Turned about the vertical from the station's own orientation, radians. */
+  yaw?: number;
   /** Where it came to rest when location is "floor" (after a throw): x, y, z and a quaternion. */
   pose?: [number, number, number, number, number, number, number];
 }
@@ -190,6 +247,8 @@ export const DEFAULT_CELL: CellDefinition = {
       id: "conveyor", kind: "conveyor", label: "Conveyor", labelMs: "Konveyor", labelZh: "传送带",
       center: [(CONVEYOR.x0 + CONVEYOR.x1) / 2, CONVEYOR.z], size: [CONVEYOR.x1 - CONVEYOR.x0, CONVEYOR.width],
       surface: 0.15, slots: conveyorSlots, maxLayers: 1, accepts: ["box", "crate"],
+      // Production: boxes keep coming out of the infeed hood, one in nine of them damaged.
+      source: { kind: "box", mix: ["red", "blue", "yellow", "red", "green", "blue"], damagedEvery: 9 },
     },
     {
       id: "pallet_a", kind: "pallet", label: "Pallet A", labelMs: "Palet A", labelZh: "A号托盘",
@@ -280,7 +339,9 @@ export function currentCell(): CellDefinition {
 /** Makes this cell the one every planner, simulator and scene function uses. */
 export function loadCell(def: CellDefinition): void {
   current = def;
-  loadArm(def.arm ?? "UR10e");
+  loadArm(def.arm ?? "UR10e", def.gripper);
+  for (const k of Object.keys(KINDS)) delete KINDS[k];
+  Object.assign(KINDS, BUILTIN_KINDS, def.parts ?? {});
   LOCATIONS.length = 0;
   LOCATION_BY_ID.clear();
   for (const st of def.stations) {
@@ -297,6 +358,8 @@ export function loadCell(def: CellDefinition): void {
       accepts: st.accepts,
       slotXZ,
       ...(st.io ? { io: st.io } : {}),
+      ...(st.kind === "machine" ? { machine: st.machine ?? MACHINE_IO } : {}),
+      ...(st.source ? { supply: st.source, source: st.source.kind } : {}),
     };
     LOCATIONS.push(loc);
     LOCATION_BY_ID.set(loc.id, loc);
@@ -321,9 +384,12 @@ function reachOut(location: string, slot: number): number {
 
 export class CellState {
   readonly objects: Map<string, ObjectState>;
+  /** The program's counters, and (names starting with _) how many parts each source has supplied. */
+  readonly counters: Map<string, number>;
 
-  constructor(objects: ObjectState[]) {
+  constructor(objects: ObjectState[], counters?: Map<string, number>) {
     this.objects = new Map(objects.map((o) => [o.id, { ...o }]));
+    this.counters = new Map(counters);
   }
 
   /** What starts in the current cell. */
@@ -332,7 +398,61 @@ export class CellState {
   }
 
   clone(): CellState {
-    return new CellState([...this.objects.values()]);
+    return new CellState([...this.objects.values()], this.counters);
+  }
+
+  /** The next part arrives at a station that has a source. Null when there's no source or no room. */
+  supply(location: string): ObjectState | null {
+    const loc = LOCATION_BY_ID.get(location);
+    const src = loc?.supply;
+    if (!loc || !src) return null;
+    const here = [...this.objects.values()].filter((o) => o.location === location);
+    // A belt queues parts from the pick end; anything else takes its lowest free slot.
+    const at = loc.kind === "conveyor" ? (here.length < loc.slots ? { slot: here.length, layer: 0 } : null) : this.chooseSlot(location);
+    if (!at) return null;
+    const n = this.counters.get(`_${location}`) ?? 0;
+    this.counters.set(`_${location}`, n + 1);
+    let i = n + 1;
+    while (this.objects.has(`${location}_n${i}`)) i++;
+    const part: ObjectState = {
+      id: `${location}_n${i}`,
+      kind: src.kind,
+      location,
+      ...at,
+      ...(src.mix?.length ? { color: src.mix[n % src.mix.length] } : src.kind === "box" ? { color: "red" as Color } : {}),
+      ...(src.damagedEvery && (n + 1) % src.damagedEvery === 0 ? { damaged: true } : {}),
+    };
+    this.objects.set(part.id, part);
+    return part;
+  }
+
+  /** A station is exchanged: a full pallet for an empty one, or a tray for a freshly loaded one (its starting parts). */
+  swap(location: string): void {
+    for (const o of [...this.objects.values()]) if (o.location === location) this.objects.delete(o.id);
+    for (const o of current.objects) {
+      if (o.location !== location) continue;
+      let id = o.id;
+      for (let i = 2; this.objects.has(id); i++) id = `${o.id}_${i}`;
+      this.objects.set(id, { ...o, id });
+    }
+  }
+
+  /**
+   * The cell's state without the objects' names: two states with the same signature look the
+   * same to a program, which is how a loop is known to have come back round.
+   */
+  signature(withCounters = false): string {
+    const parts = [...this.objects.values()].map((o) =>
+      [o.kind, o.color ?? "", o.location, o.slot, o.layer, o.fragile ? "f" : "", o.damaged ? "d" : "", o.finished ? "m" : "", Math.round((o.yaw ?? 0) * 100),
+        o.location === "floor" && o.pose ? o.pose.map((v) => v.toFixed(2)).join(",") : ""].join("|"),
+    );
+    const counters = [...this.counters.entries()].flatMap(([name, v]) => {
+      if (!name.startsWith("_")) return withCounters ? [`${name}=${v}`] : [];
+      const src = LOCATION_BY_ID.get(name.slice(1))?.supply;
+      const cycle = Math.max(1, src?.mix?.length ?? 1) * Math.max(1, src?.damagedEvery ?? 1);
+      return [`${name}=${v % cycle}`];
+    });
+    return [...parts.sort(), ...counters.sort()].join(";");
   }
 
   get(id: string): ObjectState | undefined {
@@ -377,9 +497,13 @@ export class CellState {
     return best === null ? null : { slot: best, layer: height(best) };
   }
 
-  move(id: string, location: string, slot: number, layer: number): void {
+  move(id: string, location: string, slot: number, layer: number, yaw = 0): void {
     const o = this.objects.get(id);
-    if (o) Object.assign(o, { location, slot, layer });
+    if (!o) return;
+    Object.assign(o, { location, slot, layer });
+    if (yaw) o.yaw = yaw;
+    else delete o.yaw;
+    delete o.pose;
   }
 
   /** Leave an object lying on the floor. */
@@ -390,14 +514,14 @@ export class CellState {
 
   finish(id: string): void {
     const o = this.objects.get(id);
-    if (o?.kind === "billet") o.finished = true;
+    if (o) o.finished = true;
   }
 
   /** Centre of an object of this kind resting at (location, slot, layer). */
   static centreAt(location: string, slot: number, layer: number, kind: ObjectKind = "box"): [number, number, number] {
     const loc = LOCATION_BY_ID.get(location)!;
     const [x, z] = loc.slotXZ[slot];
-    const h = KINDS[kind].h;
+    const h = (KINDS[kind] ?? BOX).h;
     return [x, loc.surface + layer * h + h / 2, z];
   }
 
@@ -408,7 +532,8 @@ export class CellState {
   }
 
   aabb(id: string): Aabb {
-    return aabbAt(this.centre(id), this.objects.get(id)!.kind);
+    const o = this.objects.get(id)!;
+    return aabbAt(this.centre(id), o.kind, o.yaw ?? 0);
   }
 
   /** Static geometry plus every object except the ones listed. */
@@ -425,7 +550,18 @@ export class CellState {
   describe(): SceneDescription {
     return {
       cell: current.description,
-      robot: { name: `Universal Robots ${currentArm().model}, 6-axis collaborative arm`, reach_mm: Math.round(REACH * 1000), payload_kg: currentArm().payload },
+      robot: {
+        name: `Universal Robots ${currentArm().model}, 6-axis collaborative arm`,
+        reach_mm: Math.round(REACH * 1000),
+        payload_kg: currentArm().payload,
+        gripper: currentArm().gripper.kind === "vacuum" ? "vacuum plate (lifts by the top face)" : `two fingers, opening ${Math.round(currentArm().gripper.open * 1000)} mm`,
+      },
+      parts: Object.fromEntries(Object.entries(KINDS).map(([k, p]) => [k, { size_mm: [mm(p.w), mm(p.h), mm(p.d)] as [number, number, number], weight_kg: p.kg }])),
+      ...(current.signals?.length ? { signals: current.signals.map(({ name, dir }) => ({ name, dir })) } : {}),
+      ...(current.waypoints?.length ? { waypoints: current.waypoints.map((w) => w.name) } : {}),
+      ...([...this.counters.keys()].some((k) => !k.startsWith("_"))
+        ? { counters: Object.fromEntries([...this.counters].filter(([k]) => !k.startsWith("_"))) }
+        : {}),
       locations: LOCATIONS.map(({ id, kind, label, slots, max_layers, accepts }) => ({
         id,
         kind,
@@ -435,21 +571,22 @@ export class CellState {
         accepts,
         fill: Array.from({ length: slots }, (_, s) => this.stack(id, s).length),
         ...(LOCATION_BY_ID.get(id)?.io ? { fed: true } : {}),
+        ...(LOCATION_BY_ID.get(id)?.supply ? { source: LOCATION_BY_ID.get(id)!.supply!.kind } : {}),
       })),
       objects: [...this.objects.values()].map((o) => {
-        const k = KINDS[o.kind];
+        const k = KINDS[o.kind] ?? BOX;
         return {
           id: o.id,
           kind: o.kind,
           ...(o.color ? { color: o.color } : {}),
-          size_mm: [k.w * 1000, k.h * 1000, k.d * 1000],
+          size_mm: [mm(k.w), mm(k.h), mm(k.d)],
           weight_kg: k.kg,
           at: o.location === "floor" && o.pose ? restingIn(o.pose) : o.location,
           slot: o.slot,
           layer: o.layer,
           ...(o.fragile ? { fragile: true } : {}),
           ...(o.kind === "box" ? { condition: o.damaged ? ("damaged" as const) : ("ok" as const) } : {}),
-          ...(o.kind === "billet" ? { state: o.finished ? ("finished" as const) : ("raw" as const) } : {}),
+          ...(o.kind !== "box" && o.kind !== "crate" ? { state: o.finished ? ("finished" as const) : ("raw" as const) } : {}),
           ...(o.location === "floor" && o.pose ? { within_reach: isGrabbable(o.pose) } : {}),
         };
       }),
@@ -457,11 +594,17 @@ export class CellState {
   }
 }
 
-export function aabbAt([x, y, z]: [number, number, number], kind: ObjectKind = "box"): Aabb {
-  const { w, h, d } = KINDS[kind];
+const mm = (m: number) => Math.round(m * 1000);
+
+/** The box around a part of this kind centred here; turned about the vertical, it is the box around the turned part. */
+export function aabbAt([x, y, z]: [number, number, number], kind: ObjectKind = "box", yaw = 0): Aabb {
+  const { w, h, d } = KINDS[kind] ?? BOX;
+  const [c, s] = [Math.abs(Math.cos(yaw)), Math.abs(Math.sin(yaw))];
+  const hx = (c * w + s * d) / 2;
+  const hz = (s * w + c * d) / 2;
   return {
-    min: [x - w / 2, y - h / 2, z - d / 2],
-    max: [x + w / 2, y + h / 2, z + d / 2],
+    min: [x - hx, y - h / 2, z - hz],
+    max: [x + hx, y + h / 2, z + hz],
   };
 }
 
@@ -565,19 +708,55 @@ export function restingIn(pose: number[]): string {
 // Validation: the editor shows these errors, and the server refuses to plan with a
 // cell that has any (cells are stored by browsers, so treat them as untrusted).
 
-const ID = /^[a-z][a-z0-9_]{0,31}$/;
 const KIND_NAMES = ["conveyor", "pallet", "bin", "table", "machine"] as const;
-const OBJECT_KINDS = Object.keys(KINDS) as ObjectKind[];
+const TINT = /^#[0-9a-f]{6}$/i;
 const COLOURS = ["red", "blue", "yellow", "green"];
 const finite = (n: unknown, lo: number, hi: number): n is number => typeof n === "number" && Number.isFinite(n) && n >= lo && n <= hi;
 const pair = (v: unknown, lo: number, hi: number): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every((n) => finite(n, lo, hi));
+const triple = (v: unknown, lo: number, hi: number): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every((n) => finite(n, lo, hi));
 
 export function validateCell(raw: unknown): { cell: CellDefinition | null; errors: string[] } {
   const errors: string[] = [];
   const def = (raw ?? {}) as Partial<CellDefinition>;
   if (typeof def.name !== "string" || !def.name.trim() || def.name.length > 80) errors.push("Give the cell a name (up to 80 characters).");
   if (typeof def.description !== "string" || def.description.length > 400) errors.push("The description must be at most 400 characters.");
-  if (def.arm !== undefined && !isArmModel(def.arm)) errors.push("Choose the arm: UR3e or UR10e.");
+  if (def.arm !== undefined && !isArmModel(def.arm)) errors.push(`Choose the arm: ${Object.keys(ARMS).join(", ")}.`);
+  if (def.gripper !== undefined && def.gripper !== "vacuum" && def.gripper !== "fingers") errors.push("Choose the gripper: vacuum or fingers.");
+  const parts: Record<string, PartDef> = {};
+  if (def.parts !== undefined) {
+    const entries = def.parts && typeof def.parts === "object" ? Object.entries(def.parts) : [];
+    if (entries.length > 24) errors.push("At most 24 part kinds of the cell's own.");
+    for (const [kind, p] of entries) {
+      if (!ID.test(kind) || kind in BUILTIN_KINDS) errors.push(`Part "${kind}": the name must be lower-case letters, digits or _, and not box, crate or billet.`);
+      else if (!p || !finite(p.w, 0.005, 1.2) || !finite(p.h, 0.005, 1.2) || !finite(p.d, 0.005, 1.2)) errors.push(`Part "${kind}": each side must be 5 mm to 1.2 m.`);
+      else if (!finite(p.kg, 0.01, 100)) errors.push(`Part "${kind}": the weight must be 0.01 to 100 kg.`);
+      else if (p.tint !== undefined && !(typeof p.tint === "string" && TINT.test(p.tint))) errors.push(`Part "${kind}": the colour must look like #a1b2c3.`);
+      else parts[kind] = { w: p.w, h: p.h, d: p.d, kg: p.kg, ...(p.shape === "cylinder" ? { shape: "cylinder" as const } : {}), ...(p.tint ? { tint: p.tint } : {}) };
+    }
+  }
+  const OBJECT_KINDS = [...Object.keys(BUILTIN_KINDS), ...Object.keys(parts)];
+  const signals: SignalDef[] = [];
+  if (def.signals !== undefined) {
+    const list = Array.isArray(def.signals) ? def.signals : [];
+    if (list.length > 16) errors.push("At most 16 named signals.");
+    for (const g of list) {
+      if (!g || typeof g.name !== "string" || !ID.test(g.name) || signals.some((x) => x.name === g.name)) errors.push(`Signal ${g?.name ?? "?"}: needs a unique lower-case name.`);
+      else if (g.dir !== "in" && g.dir !== "out") errors.push(`Signal ${g.name}: choose input or output.`);
+      else if (!Number.isInteger(g.pin) || g.pin < 0 || g.pin > 7) errors.push(`Signal ${g.name}: the pin must be 0 to 7.`);
+      else if (g.dir === "out" && g.pin === 0) errors.push(`Signal ${g.name}: output 0 is the gripper.`);
+      else signals.push({ name: g.name, dir: g.dir, pin: g.pin });
+    }
+  }
+  const waypoints: WaypointDef[] = [];
+  if (def.waypoints !== undefined) {
+    const list = Array.isArray(def.waypoints) ? def.waypoints : [];
+    if (list.length > 24) errors.push("At most 24 waypoints.");
+    for (const w of list) {
+      if (!w || typeof w.name !== "string" || !ID.test(w.name) || waypoints.some((x) => x.name === w.name)) errors.push(`Waypoint ${w?.name ?? "?"}: needs a unique lower-case name.`);
+      else if (!triple(w.at, -3, 3)) errors.push(`Waypoint ${w.name}: must be within 3 m of the robot.`);
+      else waypoints.push({ name: w.name, at: w.at });
+    }
+  }
   if (def.safeguarding !== undefined && !SAFEGUARDING_KINDS.includes(def.safeguarding)) errors.push("Choose how the cell is safeguarded: fenced, scanner or collaborative.");
   if (def.scanner !== undefined) {
     if (!def.scanner || typeof def.scanner !== "object") errors.push("The scanner settings are malformed.");
@@ -588,7 +767,7 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
       }
   }
   const stations = Array.isArray(def.stations) ? def.stations : [];
-  if (!stations.length || stations.length > 12) errors.push("A cell needs 1 to 12 stations.");
+  if (!stations.length || stations.length > 24) errors.push("A cell needs 1 to 24 stations.");
   const slotsOf = new Map<string, { slots: number; layers: number; accepts: ObjectKind[] }>();
   stations.forEach((st, i) => {
     const name = `Station ${i + 1}${typeof st?.label === "string" && st.label ? ` (${st.label})` : ""}`;
@@ -596,19 +775,18 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
     if (typeof st.id !== "string" || !ID.test(st.id)) errors.push(`${name}: the id must be lower-case letters, digits or _ and start with a letter.`);
     else if (slotsOf.has(st.id)) errors.push(`${name}: the id "${st.id}" is used twice.`);
     if (!KIND_NAMES.includes(st.kind)) errors.push(`${name}: unknown kind.`);
-    if (st.kind === "machine" && st.id !== "cnc") errors.push(`${name}: a machine's id must be "cnc".`);
     if (typeof st.label !== "string" || !st.label.trim() || st.label.length > 40) errors.push(`${name}: give it a label (up to 40 characters).`);
     if (!pair(st.center, -3, 3)) errors.push(`${name}: the position must be within 3 m of the robot.`);
     if (!pair(st.size, 0.1, 4)) errors.push(`${name}: each side must be 0.1 to 4 m.`);
     if (!finite(st.surface, FLOOR_Y, 1.2)) errors.push(`${name}: the surface height must be between the floor (${FLOOR_Y} m) and 1.2 m.`);
     if (st.wallTop !== undefined && !finite(st.wallTop, st.surface, 1.5)) errors.push(`${name}: walls must be above the surface.`);
-    if (st.slots !== undefined && (!Array.isArray(st.slots) || !st.slots.length || st.slots.length > 24 || !st.slots.every((s) => pair(s, -3, 3)))) {
-      errors.push(`${name}: 1 to 24 slots, each within 3 m.`);
+    if (st.slots !== undefined && (!Array.isArray(st.slots) || !st.slots.length || st.slots.length > 144 || !st.slots.every((s) => pair(s, -3, 3)))) {
+      errors.push(`${name}: 1 to 144 slots, each within 3 m.`);
     }
-    if (st.slots === undefined && (!Array.isArray(st.grid) || !st.grid.every((n) => Number.isInteger(n) && n >= 1 && n <= 6))) {
-      errors.push(`${name}: the slot grid must be 1 to 6 by 1 to 6.`);
+    if (st.slots === undefined && (!Array.isArray(st.grid) || !st.grid.every((n) => Number.isInteger(n) && n >= 1 && n <= 12))) {
+      errors.push(`${name}: the slot grid must be 1 to 12 by 1 to 12.`);
     }
-    if (!Number.isInteger(st.maxLayers) || st.maxLayers < 1 || st.maxLayers > 6) errors.push(`${name}: 1 to 6 layers.`);
+    if (!Number.isInteger(st.maxLayers) || st.maxLayers < 1 || st.maxLayers > 12) errors.push(`${name}: 1 to 12 layers.`);
     if (!Array.isArray(st.accepts) || !st.accepts.length || !st.accepts.every((k) => OBJECT_KINDS.includes(k))) errors.push(`${name}: choose what it accepts.`);
     if (st.io !== undefined) {
       // Output 0 is the gripper and 1 starts the CNC; input 1 is the CNC's "done".
@@ -618,14 +796,25 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
         errors.push(`${name}: the sensor must be digital input 0 or 2 to 7, or simulated by the bridge.`);
       }
     }
+    if (st.machine !== undefined) {
+      if (st.kind !== "machine") errors.push(`${name}: only machines have cycle start and done signals.`);
+      else if (!st.machine || !Number.isInteger(st.machine.start) || st.machine.start < 1 || st.machine.start > 7 || !Number.isInteger(st.machine.done) || st.machine.done < 0 || st.machine.done > 7) {
+        errors.push(`${name}: cycle start must be digital output 1 to 7 and cycle done digital input 0 to 7.`);
+      }
+    }
+    if (st.source !== undefined) {
+      if (!st.source || !OBJECT_KINDS.includes(st.source.kind)) errors.push(`${name}: its source must supply a known part kind.`);
+      else if (Array.isArray(st.accepts) && !st.accepts.includes(st.source.kind)) errors.push(`${name}: it doesn't accept the ${st.source.kind} its source supplies.`);
+      else if (st.source.mix !== undefined && (!Array.isArray(st.source.mix) || st.source.mix.length > 12 || !st.source.mix.every((c) => COLOURS.includes(c)))) errors.push(`${name}: unknown colour in its source.`);
+      else if (st.source.damagedEvery !== undefined && (!Number.isInteger(st.source.damagedEvery) || st.source.damagedEvery < 2 || st.source.damagedEvery > 1000)) errors.push(`${name}: "damaged every" must be 2 to 1000.`);
+    }
     if (typeof st.id === "string" && ID.test(st.id) && !slotsOf.has(st.id) && errors.length === 0) {
       slotsOf.set(st.id, { slots: stationSlots(st).length, layers: st.maxLayers, accepts: st.accepts });
     } else if (typeof st.id === "string") slotsOf.set(st.id, { slots: 0, layers: 0, accepts: [] });
   });
-  if (stations.filter((s) => s?.kind === "machine").length > 1) errors.push("A cell can have one machine.");
 
   const objects = Array.isArray(def.objects) ? def.objects : [];
-  if (objects.length > 60) errors.push("At most 60 starting objects.");
+  if (objects.length > 200) errors.push("At most 200 starting objects.");
   const ids = new Set<string>();
   const filled = new Map<string, number>();
   for (const o of objects) {
@@ -654,18 +843,29 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
     name: def.name!.trim(),
     description: def.description!.trim(),
     ...(def.arm ? { arm: def.arm } : {}),
+    ...(def.gripper ? { gripper: def.gripper } : {}),
+    ...(def.safeguarding ? { safeguarding: def.safeguarding } : {}),
+    ...(def.scanner ? { scanner: def.scanner } : {}),
+    ...(Object.keys(parts).length ? { parts } : {}),
+    ...(signals.length ? { signals } : {}),
+    ...(waypoints.length ? { waypoints } : {}),
     stations: stations.map((st) => ({
       id: st.id, kind: st.kind, label: st.label.trim(), center: st.center, size: st.size, surface: st.surface,
+      ...(st.labelMs ? { labelMs: st.labelMs } : {}),
+      ...(st.labelZh ? { labelZh: st.labelZh } : {}),
       ...(st.slots ? { slots: st.slots } : { grid: st.grid }),
       ...(st.wallTop !== undefined ? { wallTop: st.wallTop } : {}),
       maxLayers: st.maxLayers, accepts: st.accepts,
       ...(st.io ? { io: { belt: st.io.belt, sensor: st.io.sensor } } : {}),
+      ...(st.machine ? { machine: { start: st.machine.start, done: st.machine.done } } : {}),
+      ...(st.source ? { source: { kind: st.source.kind, ...(st.source.mix?.length ? { mix: st.source.mix } : {}), ...(st.source.damagedEvery ? { damagedEvery: st.source.damagedEvery } : {}) } } : {}),
     })),
     objects: objects.map((o) => ({
       id: o.id, kind: o.kind, location: o.location, slot: o.slot, layer: o.layer,
       ...(o.color ? { color: o.color } : {}),
       ...(o.fragile ? { fragile: true } : {}),
       ...(o.damaged ? { damaged: true } : {}),
+      ...(finite(o.yaw, -Math.PI, Math.PI) && o.yaw !== 0 ? { yaw: o.yaw } : {}),
     })),
   };
   return { cell, errors: [] };
