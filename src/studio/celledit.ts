@@ -3,6 +3,8 @@ import { ARMS, isArmModel, type ArmModel, type ArmSpec } from "./arms.ts";
 import {
   BUILTIN_KINDS,
   FLOOR_Y,
+  WALL_ABOVE,
+  stationFixtures,
   stationSlots,
   validateCell,
   type CellDefinition,
@@ -13,6 +15,7 @@ import {
   type StationKind,
   type WaypointDef,
 } from "./cell.ts";
+import { armBoxes, currentArm, loadArm, orientedOverlaps, solveIK, type Joints } from "./kinematics.ts";
 
 // Applies the planner's cell edits (plan.ts `CellEdit`) to a cell definition and lays new
 // stations out around the arm, so the planner only has to say "a pallet on the left".
@@ -102,14 +105,18 @@ const DEFAULTS: Record<StationKind, Defaults> = {
   machine: { size: [0.56, 0.46], surface: -0.1, grid: [1, 1], layers: 1 },
 };
 
-/** Defaults scaled down for a small arm, which also sits the bench things higher. */
+/** Defaults scaled to the arm's reach; a small arm also sits the bench things higher. */
 function defaultsFor(kind: StationKind, arm: ArmSpec): Defaults {
   const d = DEFAULTS[kind];
-  if (arm.reach >= 0.9) return d;
+  if (arm.reach >= 1.2) return d;
   const k = arm.reach / 1.3;
-  const surface = kind === "table" || kind === "machine" ? -0.25 : kind === "bin" ? -0.36 : d.surface;
+  const bench = arm.reach < 0.9;
+  const surface = !bench ? d.surface : kind === "table" || kind === "machine" ? -0.25 : kind === "bin" ? -0.36 : d.surface;
   return { ...d, size: [Math.max(0.2, d.size[0] * k), Math.max(0.2, d.size[1] * k)], surface };
 }
+
+/** "boxes", "billets", "1 crate". */
+const plural = (kind: string, n: number): string => (n === 1 ? kind : /(s|x|ch|sh)$/.test(kind) ? `${kind}es` : `${kind}s`);
 
 type Rect = [number, number, number, number];
 const rectOf = (c: [number, number], s: [number, number], grow = 0): Rect => [c[0] - s[0] / 2 - grow, c[1] - s[1] / 2 - grow, c[0] + s[0] / 2 + grow, c[1] + s[1] / 2 + grow];
@@ -123,21 +130,77 @@ function isClear(cell: CellDefinition, st: StationDef, arm: ArmSpec, ignore?: st
   return cell.stations.every((o) => o.id === ignore || !overlaps(mine, rectOf(o.center, o.size)));
 }
 
-/** Every slot the arm can get to: not under its base, not at the edge of its reach. */
-function inReach(st: StationDef, arm: ArmSpec): boolean {
-  return stationSlots(st).every(([x, z]) => {
+/** Above a part before the arm comes down on it or after it lifts off (motion.ts CLEARANCE). */
+const HOVER = 0.08;
+/** Room left between the arm's links and anything else when a station is placed, m. */
+const SPARE = 0.03;
+type V3 = [number, number, number];
+
+/**
+ * How the arm stands to work a station: at each slot, down on a part on the surface, lifted
+ * clear above a full stack, and every 25 mm between. Null if any of those is out of reach or
+ * under the base. `kind` is the part to be handled; without it, a box if the station takes
+ * boxes, else the tallest part it takes. The arm in use (kinematics.ts) must be the cell's.
+ */
+function workPoses(cell: CellDefinition, st: StationDef, arm: ArmSpec, kind?: string): Joints[] | null {
+  const h = kind ? partOf(cell, kind).h : st.accepts.includes("box") ? BUILTIN_KINDS.box.h : Math.max(...st.accepts.map((k) => partOf(cell, k).h));
+  // Up clear of the stack, and of the station's own walls with a part in hand.
+  const walls = st.kind === "bin" || st.kind === "machine" ? (st.wallTop ?? st.surface + WALL_ABOVE[st.kind]) : st.surface;
+  const up = Math.max(st.surface + (st.maxLayers + 1) * h, walls + h) + HOVER;
+  const out: Joints[] = [];
+  for (const [x, z] of stationSlots(st)) {
     const r = Math.hypot(x, z);
-    return r >= arm.minRadius + 0.05 && r <= arm.reach - 0.12;
-  });
+    if (r < arm.minRadius + 0.05 || r > arm.reach - 0.03) return null;
+    const low = st.surface + h;
+    const steps = Math.max(1, Math.ceil((up - low) / 0.025));
+    for (let i = 0; i <= steps; i++) {
+      const q = solveIK({ x, y: low + ((up - low) * i) / steps, z, yaw: 0 });
+      if (!q) return null;
+      out.push(q);
+    }
+  }
+  return out;
 }
 
 /**
- * The wanted spot first, then spots ever further from it: turned up to 90 degrees either way and
- * moved in or out, nearest first, so a crowded cell still gets the station close to where it was asked for.
+ * The station as the arm can really use it: stacked only as high as it can reach, and with
+ * neither the arm working it running into a neighbour, nor a neighbour's work running into it.
+ * `reach` says whether reach was the trouble when the answer is null.
+ */
+function settle(cell: CellDefinition, st: StationDef, arm: ArmSpec, kind?: string, keepLayers = false): { st: StationDef | null; reach: boolean } {
+  let fitted: StationDef | null = null;
+  let mine: Joints[] | null = null;
+  for (let layers = st.maxLayers; layers >= 1 && !mine; layers--) {
+    fitted = layers === st.maxLayers ? st : { ...st, maxLayers: layers };
+    mine = workPoses(cell, fitted, arm, kind);
+    if (keepLayers) break;
+  }
+  if (!mine || !fitted) return { st: null, reach: false };
+  const others = cell.stations.filter((o) => o.id !== st.id);
+  // With room to spare by default: the nearest spot that fits is by its nature one that only just does.
+  const touches = (poses: Joints[], fixtures: { min: V3; max: V3 }[], spare = SPARE) =>
+    poses.some((q) => armBoxes(q).some((l) => fixtures.some((f) => orientedOverlaps(l, f.min.map((v) => v - spare) as V3, f.max.map((v) => v + spare) as V3))));
+  // Its own frame and the arm's pedestal count too: a long belt close in is one the upper arm lies across.
+  const half = arm.pedestal / 2;
+  const pedestal = { min: [-half, FLOOR_Y, -half] as [number, number, number], max: [half, 0, half] as [number, number, number] };
+  const own = stationFixtures(fitted);
+  // Inside its own walls the arm works as closely as the simulator allows.
+  if (touches(mine, [...others.flatMap(stationFixtures), pedestal]) || touches(mine, own, -0.004)) return { st: null, reach: true };
+  for (const o of others) {
+    const theirs = workPoses(cell, { ...o, maxLayers: 1 }, arm);
+    if (theirs && touches(theirs, own)) return { st: null, reach: true };
+  }
+  return { st: fitted, reach: true };
+}
+
+/**
+ * The wanted spot first, then spots ever further from it: turned either way, as far as right
+ * round the arm, and moved in or out, nearest first, so a crowded cell still gets the station as
+ * close as it can be to where it was asked for.
  */
 function spotsFor(deg: number, d: number, reach: number): [number, number][] {
   const out: { at: [number, number]; cost: number }[] = [];
-  for (let k = -9; k <= 9; k++) {
+  for (let k = -17; k <= 18; k++) {
     for (let j = -8; j <= 12; j++) {
       const r = d + 0.05 * j;
       if (r < 0.2 || r > reach) continue;
@@ -147,16 +210,46 @@ function spotsFor(deg: number, d: number, reach: number): [number, number][] {
   return out.sort((a, b) => a.cost - b.cost).map((o) => o.at);
 }
 
-/** The first spot where `make` gives a station that is in reach and clear of everything else. */
-function findSpot(cell: CellDefinition, deg: number, d: number, make: (x: number, z: number) => StationDef, ignore?: string): { st: StationDef } | { why: string } {
+/** How a station may be fitted in when it doesn't go as first drawn: turned a quarter, or made smaller. */
+interface Fit {
+  turn?: boolean;
+  shrink?: number;
+  /** Lower, m: a belt at a UR10e's working height is over a smaller arm's head. */
+  drop?: number;
+}
+const FITS: Fit[] = [
+  {}, { turn: true }, { drop: 0.15 }, { drop: 0.3 },
+  { shrink: 0.8 }, { shrink: 0.8, turn: true }, { shrink: 0.8, drop: 0.2 },
+  { shrink: 0.65 }, { shrink: 0.65, turn: true }, { shrink: 0.65, drop: 0.3 },
+];
+
+/**
+ * The first spot where `make` gives a station that is in reach and clear of everything else.
+ * Close to where it was asked for comes first, in every way the station can be fitted; only
+ * then does it wander round the arm.
+ */
+function findSpot(
+  cell: CellDefinition, deg: number, d: number, make: (x: number, z: number, fit: Fit) => StationDef, ignore?: string, fits: Fit[] = [{}],
+): { st: StationDef } | { why: string } {
   const arm = armOf(cell);
   let reachable = false;
-  for (const [a, r] of spotsFor(deg, d, arm.reach)) {
-    const rad = (a * Math.PI) / 180;
-    const st = make(roundMm(r * Math.cos(rad)), roundMm(r * Math.sin(rad)));
-    if (!inReach(st, arm)) continue;
-    reachable = true;
-    if (isClear(cell, st, arm, ignore)) return { st };
+  const spots = spotsFor(deg, d, arm.reach);
+  const near = spots.filter(([a]) => Math.abs(a - deg) <= 20);
+  for (const candidates of [near, spots]) {
+    for (const fit of fits) {
+      for (const [a, r] of candidates) {
+        const rad = (a * Math.PI) / 180;
+        const made = make(roundMm(r * Math.cos(rad)), roundMm(r * Math.sin(rad)), fit);
+        if (!isClear(cell, made, arm, ignore)) {
+          reachable ||= workPoses(cell, { ...made, maxLayers: 1 }, arm) !== null;
+          continue;
+        }
+        // A station being moved keeps its layers: there may be things stacked on it.
+        const settled = settle(cell, made, arm, undefined, ignore !== undefined);
+        reachable ||= settled.reach;
+        if (settled.st) return { st: settled.st };
+      }
+    }
   }
   return { why: reachable ? "there's no room for it there" : `out of the ${cell.arm ?? DEFAULT_ARM}'s reach` };
 }
@@ -166,7 +259,8 @@ function acceptsFor(cell: CellDefinition, e: Edit<"add_station">): string[] {
   const known = knownKinds(cell);
   const asked = (e.accepts ?? []).filter((k) => known.includes(k));
   const own = Object.keys(cell.parts ?? {});
-  // Tables and machines take small parts; everything else takes whatever the cell has.
+  // Tables and machines start out for small parts (a table changes over when something else is
+  // put on it, see suit()); everything else takes whatever the cell has.
   const usual = e.kind === "table" || e.kind === "machine" ? ["billet", ...own] : known;
   const accepts = asked.length ? asked : usual;
   return e.source !== undefined && !accepts.includes(e.source) ? [...accepts, e.source] : accepts;
@@ -187,13 +281,20 @@ function addStation(cell: CellDefinition, e: Edit<"add_station">): Outcome {
   const pitchX = Math.max(...accepts.map((k) => partOf(cell, k).w)) + 0.03;
   const pitchZ = Math.max(...accepts.map((k) => partOf(cell, k).d)) + 0.05;
 
-  const make = (x: number, z: number): StationDef => {
+  const make = (x: number, z: number, fit: Fit = {}): StationDef => {
     let size: [number, number] = e.size_mm ? [e.size_mm[0] / 1000, e.size_mm[1] / 1000] : defaults.size;
     let grid = defaults.grid;
-    // A belt runs along x; off to the side it runs along z.
-    if (e.kind === "conveyor" && !e.size_mm && Math.abs(x) > Math.abs(z)) {
-      size = [size[1], size[0]];
-      grid = [grid[1], grid[0]];
+    if (!e.size_mm) {
+      // A pallet is worth having at two parts each way, whatever the arm.
+      if (e.kind === "pallet" && !fit.shrink) size = [Math.max(size[0], 2 * pitchX), Math.max(size[1], 2 * pitchZ)];
+      if (fit.shrink) size = [size[0] * fit.shrink, size[1] * fit.shrink];
+      // The long side goes across the arm's view, so every slot is about as far away: a belt in
+      // front runs along x, one off to the side along z.
+      const side = Math.abs(x) > Math.abs(z);
+      if ((side ? size[0] > size[1] : size[1] > size[0]) !== !!fit.turn) {
+        size = [size[1], size[0]];
+        grid = [grid[1], grid[0]];
+      }
     }
     let cols = clamp(Math.floor(e.cols ?? grid[0]), 1, 12);
     let rows = clamp(Math.floor(e.rows ?? grid[1]), 1, 12);
@@ -201,10 +302,14 @@ function addStation(cell: CellDefinition, e: Edit<"add_station">): Outcome {
     else size = [Math.max(size[0], cols * pitchX), size[1]];
     if (e.rows === undefined) rows = Math.max(1, Math.min(rows, Math.floor(size[1] / pitchZ + 1e-6)));
     else size = [size[0], Math.max(size[1], rows * pitchZ)];
+    const top = fit.drop && e.height_mm === undefined ? Math.max(FLOOR_Y, roundMm(surface - fit.drop)) : surface;
+    // A bin's sides and a machine's guarding are sized for a UR10e too: lower for a smaller arm.
+    const walls = (e.kind === "bin" || e.kind === "machine") && arm.reach < 1.2 ? { wallTop: roundMm(top + WALL_ABOVE[e.kind] * (arm.reach / 1.3)) } : {};
     return {
       id: e.id, kind: e.kind, label, center: [x, z],
       size: [Math.min(4, Math.ceil(size[0] * 1000 - 1e-6) / 1000), Math.min(4, Math.ceil(size[1] * 1000 - 1e-6) / 1000)],
-      surface, grid: [cols, rows], maxLayers: layers, accepts,
+      surface: top, ...walls,
+      grid: [cols, rows], maxLayers: layers, accepts,
       ...(e.source !== undefined ? { source: { kind: e.source } } : {}),
     };
   };
@@ -228,11 +333,14 @@ function addStation(cell: CellDefinition, e: Edit<"add_station">): Outcome {
       }
     }
   }
-  const found = findSpot(cell, deg, d, make);
+  const found = findSpot(cell, deg, d, make, undefined, e.size_mm ? [{}] : FITS);
   if ("why" in found) return no(`${label}: ${found.why}`);
   cell.stations.push(found.st);
   const [x, z] = found.st.center;
-  return ok(`Added ${label} (${e.kind}), ${bearingWords(x, z)}, ${roundMm(Math.hypot(x, z))} m from the robot`);
+  const landed = bearingWords(x, z);
+  // Say so when it could not go on the side asked for.
+  const asked = e.where !== undefined ? bearingWords(Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)) : landed;
+  return ok(`Added ${label} (${e.kind}), ${landed}, ${roundMm(Math.hypot(x, z))} m from the robot${asked !== landed ? `; there was no room for it on the ${asked}` : ""}`);
 }
 
 function moveStation(cell: CellDefinition, e: Edit<"move_station">): Outcome {
@@ -316,13 +424,65 @@ function matches(o: ObjectState, s: Selector): boolean {
 
 const MAX_OBJECTS = 200;
 
+/**
+ * Makes an empty station suit what is about to be put on it: laid out for that part, and grown
+ * (where the arm can still reach every slot and nothing is in the way) to hold the number asked for.
+ */
+function suit(cell: CellDefinition, st: StationDef, kind: string, count: number): void {
+  if (st.kind === "machine" || st.slots?.length || cell.objects.some((o) => o.location === st.id)) return;
+  const accepted = st.accepts.includes(kind);
+  const arm = armOf(cell);
+  // Room for them all already, and the arm can work this part there as it stands.
+  if (accepted && stationSlots(st).length * st.maxLayers >= count && settle(cell, st, arm, kind, true).st) return;
+  const part = partOf(cell, kind);
+  const pitchX = part.w + 0.03;
+  const pitchZ = part.d + 0.05;
+  // Whatever else it took still goes, if it fits the new spacing.
+  const accepts = [kind, ...st.accepts.filter((k) => k !== kind && partOf(cell, k).w + 0.03 <= pitchX + 1e-9 && partOf(cell, k).d + 0.05 <= pitchZ + 1e-9)];
+  let best: StationDef | null = null;
+  const r0 = Math.hypot(st.center[0], st.center[1]) || 1;
+  // As tall a stack as the arm can work with this part, on the smallest footprint that holds them all.
+  for (let layers = st.maxLayers; layers >= 1 && !best; layers--) {
+    const need = Math.ceil(count / layers);
+    let bestArea = Infinity;
+    for (let cols = 1; cols <= 12; cols++) {
+      const rows = Math.ceil(need / cols);
+      if (rows > 12) continue;
+      const size: [number, number] = [Math.max(st.size[0], roundMm(cols * pitchX)), Math.max(st.size[1], roundMm(rows * pitchZ))];
+      if (size[0] * size[1] >= bestArea) continue;
+      // Where it stands, or slid a little in or out along its bearing.
+      for (const slide of [0, -0.04, 0.04, -0.08, 0.08, -0.12, 0.12, -0.16]) {
+        const center: [number, number] = [roundMm(st.center[0] * (1 + slide / r0)), roundMm(st.center[1] * (1 + slide / r0))];
+        // Every slot its footprint has room for, so parts lie side by side before they stack.
+        const grid: [number, number] = [Math.max(cols, Math.min(12, Math.floor(size[0] / pitchX + 1e-6))), Math.max(rows, Math.min(12, Math.floor(size[1] / pitchZ + 1e-6)))];
+        const grown: StationDef = { ...st, center, size, grid, accepts, maxLayers: layers };
+        if (!isClear(cell, grown, arm, st.id) || !settle(cell, grown, arm, kind, true).st) continue;
+        best = grown;
+        bestArea = size[0] * size[1];
+        break;
+      }
+    }
+  }
+  if (!best) {
+    // No room to grow: as many as fit on it as it stands, as high as the arm can stack them.
+    const cols = Math.min(12, Math.floor(st.size[0] / pitchX + 1e-6));
+    const rows = Math.min(12, Math.floor(st.size[1] / pitchZ + 1e-6));
+    if (cols < 1 || rows < 1) return;
+    best = settle(cell, { ...st, grid: accepted ? st.grid : [cols, rows], accepts: accepted ? st.accepts : accepts }, arm, kind).st;
+    if (!best) return;
+  }
+  cell.stations[cell.stations.indexOf(st)] = best;
+}
+
 function addObjects(cell: CellDefinition, e: Edit<"add_objects">): Outcome {
-  const st = cell.stations.find((s) => s.id === e.at);
   if (!knownKinds(cell).includes(e.kind)) return no(`Unknown part "${e.kind}"`);
-  if (!st) return no(`There is no station called ${e.at}`);
-  if (!st.accepts.includes(e.kind)) return no(`${st.label} doesn't accept ${e.kind}`);
+  const before = cell.stations.find((s) => s.id === e.at);
+  if (!before) return no(`There is no station called ${e.at}`);
   const count = Math.floor(e.count);
-  if (!(count >= 1)) return no(`${st.label}: how many ${e.kind}?`);
+  if (!(count >= 1)) return no(`${before.label}: how many ${plural(e.kind, 2)}?`);
+  suit(cell, before, e.kind, count);
+  const st = cell.stations.find((s) => s.id === e.at)!;
+  if (!st.accepts.includes(e.kind)) return no(`${st.label} doesn't take ${plural(e.kind, 2)}`);
 
   const slots = stationSlots(st).length;
   const stacks: ObjectState[][] = Array.from({ length: slots }, () => []);
@@ -349,8 +509,8 @@ function addObjects(cell: CellDefinition, e: Edit<"add_objects">): Outcome {
       added++;
     }
   }
-  if (!added) return no(`No room on ${st.label} for ${e.kind}`);
-  return ok(added < count ? `Added ${added} of ${count} ${e.kind}s to ${st.label}; only ${added} fit` : `Added ${added} ${e.kind}${added === 1 ? "" : "s"} to ${st.label}`);
+  if (!added) return no(`No room on ${st.label} for ${plural(e.kind, 2)}`);
+  return ok(added < count ? `Added ${added} of ${count} ${plural(e.kind, count)} to ${st.label}; only ${added} fit` : `Added ${added} ${plural(e.kind, added)} to ${st.label}`);
 }
 
 function removeObjects(cell: CellDefinition, e: Edit<"remove_objects">): Outcome {
@@ -433,6 +593,8 @@ function newCell(e: Edit<"new_cell">): Outcome {
 }
 
 function applyOne(cell: CellDefinition, e: CellEdit): Outcome {
+  // Reach is worked out with the cell's own arm and gripper.
+  loadArm(cell.arm ?? DEFAULT_ARM, cell.gripper);
   switch (e.edit) {
     case "new_cell":
       return newCell(e);
@@ -476,6 +638,16 @@ function applyOne(cell: CellDefinition, e: CellEdit): Outcome {
 
 /** `live` is what is in the cell right now; it replaces def.objects as the starting point. */
 export function applyCellEdits(def: CellDefinition, edits: CellEdit[], live?: ObjectState[]): EditResult {
+  const was = currentArm();
+  try {
+    return applyAll(def, edits, live);
+  } finally {
+    // Whatever arm the edits tried, the one in use is still the loaded cell's.
+    loadArm(was.model, was.gripper.kind);
+  }
+}
+
+function applyAll(def: CellDefinition, edits: CellEdit[], live?: ObjectState[]): EditResult {
   let cell = structuredClone(def);
   if (live) {
     // Anything lying on the floor after a throw isn't a starting position.
