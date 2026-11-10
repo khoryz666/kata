@@ -51,12 +51,13 @@
           <span class="chip chip-twin" id="mode">Connecting…</span>
           <span class="chip" id="arm-chip">Digital twin · UR10e</span>
           <span class="chip chip-safety" id="safety" hidden></span>
+          <span class="chip" id="io-chip" hidden></span>
         </div>
         <dl class="stats kpis" id="kpis" aria-label="Production" hidden>
-          <div><dt>Boxes / hour</dt><dd id="kpi-rate">–</dd></div>
-          <div><dt>Palletised</dt><dd id="kpi-done">0</dd></div>
+          <div><dt>Parts / hour</dt><dd id="kpi-rate">–</dd></div>
+          <div><dt>Placed</dt><dd id="kpi-done">0</dd></div>
           <div><dt>Rejected</dt><dd id="kpi-rejected">0</dd></div>
-          <div><dt>Pallets out</dt><dd id="kpi-pallets">0</dd></div>
+          <div><dt>Swaps</dt><dd id="kpi-pallets">0</dd></div>
         </dl>
         <div class="ft" id="ft" aria-label="Flange force" hidden>
           <p class="ft__head"><span>Flange force</span><strong id="ft-value">0.0 N</strong></p>
@@ -109,7 +110,7 @@
 
         <form class="composer" id="composer">
           <label for="instruction" class="visually-hidden">Instruction</label>
-          <textarea id="instruction" rows="1" maxlength="500" placeholder="Tell the robot what to do…" autocomplete="off"></textarea>
+          <textarea id="instruction" rows="1" maxlength="2000" placeholder="Tell the robot what to do…" autocomplete="off"></textarea>
           <button type="button" class="icon" id="mic" aria-label="Speak an instruction" hidden>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
           </button>
