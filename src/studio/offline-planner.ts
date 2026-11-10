@@ -1,11 +1,34 @@
-import { MACHINE_SECONDS, type Color, type Lang, type ObjectKind, type SceneDescription, type SceneObject, type Step } from "../shared/plan.ts";
+import {
+  ID,
+  MACHINE_SECONDS,
+  type CellEdit,
+  type Color,
+  type Lang,
+  type ObjectKind,
+  type SceneDescription,
+  type SceneObject,
+  type Selector,
+  type StationKind,
+  type Step,
+  type TraceShape,
+} from "../shared/plan.ts";
 
 // A rule-based planner for when the AI planner is unreachable. It understands
 // moving, stacking and sorting boxes, rejecting damaged ones, tending the CNC,
 // questions about the cell, and the payload and fragile rules, in English, BM
-// and Chinese. A small simulation keeps every pick on top of its stack.
+// and Chinese. It reads the stations, parts, payload and signals of the cell it
+// is given, repeats tasks, palletizes, runs production, traces paths and edits
+// the cell by description. A small simulation keeps every pick on top of its stack.
 
-type Result = { reply: string; language: Lang; question: string | null; steps: Step[]; max_speed_mm_s: number; playground?: boolean };
+type Result = {
+  reply: string;
+  language: Lang;
+  question: string | null;
+  steps: Step[];
+  max_speed_mm_s: number;
+  playground?: boolean;
+  cell_edits?: CellEdit[];
+};
 type Text = Record<Lang, string>;
 
 const COLORS: [Color, RegExp][] = [
@@ -57,6 +80,46 @@ const DAMAGED = /\b(damaged?|broken|defect(ive|s)?|faulty|rosak|cacat|pecah|qc)\
 const FRAGILE = /\b(fragile|mudah pecah)\b|易碎/i;
 const CLEAR = /\b(clear|empty|unload|kosongkan)\b|清空|卸/i;
 
+// Programs: loops, palletizing, production, signals and paths
+const TIMES_EN = new RegExp(`\\b${NUM}\\s*(?:times|kali)\\b`, "i");
+const TIMES_ZH = new RegExp(`${NUM}\\s*次|重复\\s*${NUM}`, "i");
+const REPEAT_WORD = /\b(repeat|ulang)\b|重复/gi;
+const PALLETIZE = /\bpalleti[sz](e|ing)\b|码垛/i;
+const INTERLOCK = /\b(interlock(ed|ing)?|alternate|alternating|brick|selang(-seli)?)\b|交错/i;
+const PRODUCTION = /\b(run|start|begin)\s+(the\s+)?production\b|\bproduction mode\b|\b(jalankan|mulakan)\s+(mod\s+)?pengeluaran\b|开始生产|运行生产/i;
+const CONTINUOUS = /\bkeep\b.*\bgoing\b|\bcontinuous(ly)?\b|\bnon-?stop\b|\bforever\b|\bberterusan\b|持续/i;
+const THEN = /\b(then|kemudian|lepas itu)\b|然后/i;
+const WAIT = /\b(wait|tunggu)\b|等待|等/i;
+const TURN_OFF = /\b(turn|switch|set)\b[^.]*?\boff\b|\bmatikan\b|关闭|关掉/i;
+const TURN_ON = /\b(turn|switch|set)\b[^.]*?\bon\b|\bhidupkan\b|打开|开启/i;
+const TRACE = /\b(trace|glue|dispense|seal|inspect)\b|\bgam\b|涂胶|点胶/i;
+const TRACE_SHAPE_WORDS: [TraceShape, RegExp][] = [
+  ["circle", /\b(circle|circular|round|bulatan|bulat)\b|圆/i],
+  ["zigzag", /\b(zig-?zag)\b|之字|锯齿/i],
+  ["line", /\b(line|garis|garisan)\b|直线|线/i],
+  ["rectangle", /\b(rectangle|rectangular|square|segi empat)\b|矩形|方形/i],
+];
+
+// Cell edits by description
+const ADD_WORD = /\b(add|tambah|insert|new)\b|添加|加一个|加个|再加|新增/i;
+const REMOVE_WORD = /\b(remove|delete|get rid of|take away)\b|\b(buang|alih keluar|padam)\s+(stesen|konveyor|palet|tong|meja|mesin)\b|删除|移除/i;
+const MOVE_WORD = /\b(move|shift|nudge|slide|geser|alih|pindah(kan)?)\b|移动|挪/i;
+const STATION_WORDS: [StationKind, RegExp][] = [
+  ["conveyor", /\b(conveyor|konveyor)\b|传送带/i],
+  ["pallet", /\b(pallet|palet)s?\b|托盘/i],
+  ["bin", /\b(bin|tong)\b|废料箱/i],
+  ["table", /\b(table|tray|meja|dulang)\b|零件台|桌/i],
+  ["machine", /\b(machine|cnc|mesin)\b|机床|数控/i],
+];
+const NAMED = /\b(?:called|named|bernama)\s+["“']?([^\s"”',.]+(?:\s+(?!(?:on|at|to|in|di|ke)\b)[^\s"”',.]+)*)|叫(?:做)?\s*([^\s，。,.在到]+)/i;
+const DIRECTION = /\b(front|forward|back|rear|behind|left|right|depan|belakang|kiri|kanan)\b|前|后|左|右/gi;
+const DISTANCE = /(-?\d+(?:\.\d+)?)\s*(mm|cm|millimet\w*|centimet\w*|毫米|厘米|公分)/i;
+const ARM = /\bUR\s?(3e|5e|10e|16e|20|30)\b/i;
+const USE_ARM = /\b(use|switch to|change to|guna(kan)?)\b|使用|换成|换|用/i;
+const VACUUM = /\b(vacuum|suction|vakum|sedutan)\b|真空|吸盘/i;
+const FINGERS = /\b(fingers?|two-finger|jari)\b|手指|夹爪|二指|两指/i;
+const NEW_CELL = /\b(new|blank|empty|fresh)\s+cell\b|\bsel\s+(baharu|baru|kosong)\b|新建|空白(的)?(工作)?单元|新的?(工作)?单元/i;
+
 // Playground: simulation-only stunts
 const THROW = /\b(throw|chuck|fling|pitch|hurl|yeet|lempar|baling|campak)\b|扔|投|抛出|丢/i;
 const BASKET = /\b(shoot|basket|dunk|masukkan)\b|投篮/i;
@@ -66,9 +129,8 @@ const TOWER = /\b(tower|skyscraper|tallest|menara)\b|高塔|叠成塔|塔/i;
 const TOWER_MAX = 6;
 
 const BM_WORDS =
-  /\b(kotak|susun|ambil|letak|atas|semua|pindah|pindahkan|masuk|tingkat|perlahan|palet|dari|dan|berapa|apa|ada|rosak|asingkan|ikut|warna|mesin|proses|bilet|peti|boleh|angkat|buang|tolong|kosongkan|meja|mana)\b/i;
+  /\b(kotak|susun|ambil|letak|atas|semua|pindah|pindahkan|masuk|tingkat|perlahan|palet|dari|dan|berapa|apa|ada|rosak|asingkan|ikut|warna|mesin|proses|bilet|peti|boleh|angkat|buang|tolong|kosongkan|meja|mana|gam|tambah|stesen|ulang|kali|tunggu|kemudian|hidupkan|matikan|jalankan|mulakan|pengeluaran|berterusan|selang)\b/i;
 
-const PAYLOAD = 10;
 // Each colour's stack: the pallet's far corner and the far end of its front row, so the arm never
 // reaches down past one colour's stack to get to the other's.
 const SORT_SLOTS: Record<Color, [string, number]> = {
@@ -105,7 +167,39 @@ function kindName(kind: ObjectKind, n: number, lang: Lang): string {
     crate: { en: n === 1 ? "crate" : "crates", ms: "peti", zh: "板条箱" },
     billet: { en: n === 1 ? "billet" : "billets", ms: "bilet", zh: "坯料" },
   };
-  return names[kind][lang];
+  const known = names[kind] as Text | undefined;
+  if (known) return known[lang];
+  // A part the cell defines itself has no translation: use its own name.
+  const own = kind.replace(/_/g, " ");
+  return lang === "en" && n !== 1 ? `${own}s` : own;
+}
+
+/** A payload or weight with at most one decimal: 11.1, 12.5, 10. */
+function kgText(kg: number): string {
+  return String(Math.round(kg * 10) / 10);
+}
+
+function placeName(id: string, lang: Lang, scene: SceneDescription): string {
+  const known = PLACE_NAMES[lang][id] as string | undefined;
+  return known ?? scene.locations.find((l) => l.id === id)?.label.toLowerCase() ?? id.replace(/_/g, " ");
+}
+
+function esc(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** A name as a whole-phrase pattern, with "_" and a space read the same: "done_tray" is "done tray". */
+function phrase(name: string, flags = "iu", plural = ""): RegExp {
+  const body = esc(name.trim().replace(/[_\s]+/g, " ")).replace(/ /g, "[ _]+");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${body}${plural}(?![\\p{L}\\p{N}])`, flags);
+}
+
+/** Every kind of part the cell knows: the words for the built-in ones, then any it defines itself. */
+function kindsIn(text: string, scene: SceneDescription): ObjectKind[] {
+  const found = KIND_WORDS.filter(([, re]) => re.test(text)).map(([k]) => k);
+  const own = new Set([...Object.keys(scene.parts ?? {}), ...scene.objects.map((o) => o.kind)]);
+  for (const k of own) if (!found.includes(k) && phrase(k, "iu", "(?:e?s)?").test(text)) found.push(k);
+  return found;
 }
 
 function describe(o: SceneObject, lang: Lang): string {
@@ -237,24 +331,56 @@ function done(lang: Lang, reply: Text, steps: Step[], speed: number): Result {
   return { reply: reply[lang].replace(/\s+/g, " ").trim(), language: lang, question: null, steps: [...steps, { op: "home" }], max_speed_mm_s: speed };
 }
 
+interface Hit {
+  id: string;
+  index: number;
+  length: number;
+}
+
+/**
+ * Stations named in the text, in order. A station matched by its label or id beats a generic
+ * word at the same position, and a hit inside an earlier, longer one is dropped.
+ */
+function placeHits(text: string, scene: SceneDescription): Hit[] {
+  const ids = new Set(scene.locations.map((l) => l.id));
+  const hits: (Hit & { named: boolean })[] = [];
+  for (const l of scene.locations) {
+    for (const name of new Set([l.label, l.id].map((s) => s.trim().replace(/[_\s]+/g, " ").toLowerCase()))) {
+      if (!name) continue;
+      for (const m of text.matchAll(phrase(name, "giu"))) hits.push({ id: l.id, index: m.index ?? 0, length: m[0].length, named: true });
+    }
+  }
+  for (const [id, re] of PLACES) {
+    if (!ids.has(id)) continue;
+    for (const m of text.matchAll(re)) hits.push({ id, index: m.index ?? 0, length: m[0].length, named: false });
+  }
+  hits.sort((a, b) => a.index - b.index || b.length - a.length || Number(b.named) - Number(a.named));
+  const out: Hit[] = [];
+  let end = 0;
+  for (const h of hits) {
+    if (h.index < end) continue;
+    out.push({ id: h.id, index: h.index, length: h.length });
+    end = h.index + h.length;
+  }
+  return out;
+}
+
 /** Location ids mentioned in the text, in order, with the one after "from" marked as the source. */
-function places(text: string): { source?: string; targets: string[] } {
-  const hits: { id: string; index: number }[] = [];
-  for (const [id, re] of PLACES) for (const m of text.matchAll(re)) hits.push({ id, index: m.index ?? 0 });
-  hits.sort((a, b) => a.index - b.index);
+function places(text: string, scene: SceneDescription): { source?: string; targets: string[]; hits: Hit[] } {
+  const hits = placeHits(text, scene);
   let source: string | undefined;
   const targets: string[] = [];
   for (const h of hits) {
     if (!source && FROM.test(text.slice(Math.max(0, h.index - 12), h.index))) source = h.id;
     else if (!targets.includes(h.id)) targets.push(h.id);
   }
-  return { source, targets };
+  return { source, targets, hits };
 }
 
 const HELP_TEXT: Text = {
-  en: 'I can move and stack boxes by colour or count, sort them by colour, reject damaged ones, tend the CNC with the billets, answer questions about the cell and undo my last move. Try "Tend the CNC" or "Sort the boxes by colour".',
-  ms: 'Saya boleh pindah dan susun kotak ikut warna atau bilangan, asingkan ikut warna, buang kotak rosak, kendalikan mesin CNC dengan bilet, jawab soalan tentang sel dan batalkan langkah terakhir. Cuba "Proses bilet dalam CNC" atau "Asingkan kotak ikut warna".',
-  zh: "我可以按颜色或数量搬运、堆叠箱子，按颜色分拣，把损坏的箱子放进废料箱，给数控机床上下料，回答关于工作单元的问题，还能撤销上一步。试试“给机床上下料”或“按颜色分拣箱子”。",
+  en: 'I can move and stack boxes by colour or count, sort them by colour, reject damaged ones, tend the CNC with the billets, answer questions about the cell and undo my last move. I can also repeat tasks, palletize, run production, trace paths, use signals, and add or move stations by description. Try "Tend the CNC" or "Sort the boxes by colour".',
+  ms: 'Saya boleh pindah dan susun kotak ikut warna atau bilangan, asingkan ikut warna, buang kotak rosak, kendalikan mesin CNC dengan bilet, jawab soalan tentang sel dan batalkan langkah terakhir. Saya juga boleh ulang tugas, susun atas palet, jalankan pengeluaran, jejak laluan, guna isyarat, serta tambah atau alih stesen mengikut penerangan. Cuba "Proses bilet dalam CNC" atau "Asingkan kotak ikut warna".',
+  zh: "我可以按颜色或数量搬运、堆叠箱子，按颜色分拣，把损坏的箱子放进废料箱，给数控机床上下料，回答关于工作单元的问题，还能撤销上一步。我还可以重复任务、码垛、运行生产、走轨迹、使用信号，并按描述添加或移动工位。试试“给机床上下料”或“按颜色分拣箱子”。",
 };
 
 const ASK_TEXT: Text = {
@@ -270,9 +396,10 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   const sim = new Sim(scene);
   const objects = scene.objects;
   const colours = COLORS.filter(([, re]) => re.test(text)).map(([c]) => c);
-  const kinds = KIND_WORDS.filter(([, re]) => re.test(text)).map(([k]) => k);
-  const { source, targets } = places(text);
+  const kinds = kindsIn(text, scene);
+  const { source, targets, hits } = places(text, scene);
   const target = targets.at(-1);
+  const pname = (id: string, l: Lang = lang) => placeName(id, l, scene);
 
   if (!text) return ask(lang, ASK_TEXT);
   if (HELP.test(text)) return answer(lang, HELP_TEXT);
@@ -280,20 +407,7 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   // Questions about the cell
   if (CAN_LIFT.test(text)) {
     const heavy = kinds.includes("crate") || /\b(heavy|berat)\b|重/i.test(text);
-    return answer(
-      lang,
-      heavy
-        ? {
-            en: `No. The crate weighs 14 kg and my payload is ${PAYLOAD} kg, so it needs a forklift or two people. Boxes (4.5 kg) and billets (1.2 kg) are fine.`,
-            ms: `Tidak. Peti itu 14 kg dan muatan saya ${PAYLOAD} kg, jadi perlukan forklift atau dua orang. Kotak (4.5 kg) dan bilet (1.2 kg) tiada masalah.`,
-            zh: `不行。板条箱重14公斤，我的负载只有${PAYLOAD}公斤，需要叉车或两个人。箱子（4.5公斤）和坯料（1.2公斤）没问题。`,
-          }
-        : {
-            en: `Yes. Boxes weigh 4.5 kg and billets 1.2 kg, well inside my ${PAYLOAD} kg payload. Only the 14 kg crate is too heavy.`,
-            ms: `Boleh. Kotak 4.5 kg dan bilet 1.2 kg, jauh dalam muatan ${PAYLOAD} kg saya. Hanya peti 14 kg terlalu berat.`,
-            zh: `可以。箱子4.5公斤、坯料1.2公斤，都在我${PAYLOAD}公斤的负载以内。只有14公斤的板条箱太重。`,
-          },
-    );
+    return answer(lang, liftReply(scene, heavy));
   }
 
   if (HOW_MANY.test(text)) {
@@ -310,9 +424,9 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     );
     const n = matches.length;
     const what = countText(n, kind, lang, colours.length === 1 ? colours[0] : undefined);
-    const where = at ? PLACE_NAMES[lang][at] : { en: "in the cell", ms: "dalam sel", zh: "工作单元里" }[lang];
+    const where = at ? pname(at) : { en: "in the cell", ms: "dalam sel", zh: "工作单元里" }[lang];
     return answer(lang, {
-      en: `There ${n === 1 ? "is" : "are"} ${what} ${at ? inOn(at) + " " + where : where}.`,
+      en: `There ${n === 1 ? "is" : "are"} ${what} ${at ? inOn(at, scene) + " " + where : where}.`,
       ms: `Ada ${what} ${at ? "di " + where : where}.`,
       zh: `${at ? where + "上" : where}有${what}。`,
     });
@@ -320,7 +434,7 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
 
   if (WHATS_ON.test(text) && target && !kinds.length && !colours.length) {
     const here = objects.filter((o) => o.at === target);
-    const where = PLACE_NAMES[lang][target];
+    const where = pname(target);
     if (here.length === 0) return answer(lang, { en: `${cap(where)} is empty.`, ms: `${cap(where)} kosong.`, zh: `${where}是空的。` });
     const list = here.map((o) => describe(o, lang)).join(lang === "zh" ? "、" : ", ");
     return answer(lang, { en: `${cap(where)} has: ${list}.`, ms: `${cap(where)} ada: ${list}.`, zh: `${where}上有：${list}。` });
@@ -336,12 +450,20 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     );
     if (matches.length > 0 && matches.length <= 4) {
       const parts = matches.map((o) => {
-        const where = PLACE_NAMES[lang][o.at];
-        return lang === "zh" ? `${describe(o, lang)}在${where}` : lang === "ms" ? `${describe(o, lang)} di ${where}` : `the ${describe(o, lang)} is ${inOn(o.at)} ${where}`;
+        const where = pname(o.at);
+        return lang === "zh" ? `${describe(o, lang)}在${where}` : lang === "ms" ? `${describe(o, lang)} di ${where}` : `the ${describe(o, lang)} is ${inOn(o.at, scene)} ${where}`;
       });
       const joined = parts.join(lang === "zh" ? "，" : "; ");
       return answer(lang, { en: cap(joined) + ".", ms: cap(joined) + ".", zh: joined + "。" });
     }
+  }
+
+  // Programs and cell edits. These come before the playground and the generic moves, so
+  // "palletize it 3 times" or "add a pallet" are never mistaken for moving boxes.
+  const parsed: Parsed = { text, lang, speed, scene, colours, kinds, source, targets, hits };
+  for (const intent of [repeatIntent, productionIntent, palletizeIntent, signalIntent, traceIntent, editIntent]) {
+    const result = intent(parsed);
+    if (result) return result;
   }
 
   // Playground stunts
@@ -377,16 +499,17 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     }
 
     if (TOWER.test(text) && !THROW.test(text)) {
-      const base = targets.find((t) => t === "pallet_a" || t === "pallet_b") ?? "pallet_a";
+      const pallets = scene.locations.filter((l) => l.kind === "pallet");
+      const base = targets.find((t) => pallets.some((l) => l.id === t)) ?? pallets[0]?.id ?? "pallet_a";
       boxes = boxes.filter((o) => o.at !== base).slice(0, TOWER_MAX);
       boxes.sort((a, b) => Number(!!a.fragile) - Number(!!b.fragile));
       const { steps: moves } = schedule(sim, boxes.map((o) => ({ id: o.id, loc: base, slot: 0 })));
       const n = boxes.length;
       return {
         ...done(lang, {
-          en: `Building a tower ${n} boxes high on ${PLACE_NAMES.en[base]}, above the normal 4-layer limit. Fragile goes on top. Playground only.`,
-          ms: `Membina menara ${n} kotak tinggi di ${PLACE_NAMES.ms[base]}, melebihi had biasa 4 tingkat. Simulasi sahaja.`,
-          zh: `在${PLACE_NAMES.zh[base]}上叠一座${n}层高的塔，超过平时4层的上限。易碎箱放最上面。仅限仿真。`,
+          en: `Building a tower ${n} boxes high on ${pname(base, "en")}, above the normal 4-layer limit. Fragile goes on top. Playground only.`,
+          ms: `Membina menara ${n} kotak tinggi di ${pname(base, "ms")}, melebihi had biasa 4 tingkat. Simulasi sahaja.`,
+          zh: `在${pname(base, "zh")}上叠一座${n}层高的塔，超过平时4层的上限。易碎箱放最上面。仅限仿真。`,
         }, moves, 500),
         playground: true,
       };
@@ -396,7 +519,10 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     const many = ALL.test(text) || /\b(them|semuanya)\b|它们|全部/i.test(text) || LAUNCH.test(text) && !SINGLE.test(text) && !/\bthis\b|这个|ini\b/i.test(text);
     const count = text.match(COUNT);
     boxes = boxes.slice(0, count ? toNumber(count[1]) : many ? 6 : 1);
-    const into = targets.find((t) => t === "reject_bin" || t === "pallet_a" || t === "pallet_b");
+    const into = targets.find((t) => {
+      const kind = scene.locations.find((l) => l.id === t)?.kind;
+      return kind === "bin" || kind === "pallet";
+    });
     const style = LAUNCH.test(text) ? "launch" : into || BASKET.test(text) ? "lob" : "baseball";
     for (const b of boxes) {
       steps.push({ op: "pick", object: b.id });
@@ -408,24 +534,44 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
       style === "launch"
         ? { en: `Launching ${what.en} into the air, about 3 m up. Stand clear. Playground only.`, ms: `Melancarkan ${what.ms} ke udara, kira-kira 3 m. Simulasi sahaja.`, zh: `把${what.zh}抛向空中，约3米高。仅限仿真。` }
         : into
-          ? { en: `Going for the shot: ${what.en} lobbed into ${PLACE_NAMES.en[into]}. Playground only.`, ms: `Cuba menjaring: ${what.ms} dilambung ke ${PLACE_NAMES.ms[into]}. Simulasi sahaja.`, zh: `投篮：把${what.zh}抛进${PLACE_NAMES.zh[into]}。仅限仿真。` }
+          ? { en: `Going for the shot: ${what.en} lobbed into ${pname(into, "en")}. Playground only.`, ms: `Cuba menjaring: ${what.ms} dilambung ke ${pname(into, "ms")}. Simulasi sahaja.`, zh: `投篮：把${what.zh}抛进${pname(into, "zh")}。仅限仿真。` }
           : { en: `Wind-up and pitch: ${what.en} thrown like a fastball, about 3.5 m. Playground only.`, ms: `Hayun dan baling: ${what.ms} dibaling macam besbol, kira-kira 3.5 m. Simulasi sahaja.`, zh: `蓄力投球：像棒球一样把${what.zh}扔出约3.5米。仅限仿真。` };
     return { ...done(lang, reply, steps, 1000), playground: true };
   }
 
   // Machine tending
-  if (TEND.test(text) || (target === "cnc" && kinds.includes("billet") && ALL.test(text))) {
-    const raw = objects.filter((o) => o.kind === "billet" && o.state === "raw" && o.at === "parts_table");
+  const machine = scene.locations.find((l) => l.kind === "machine");
+  if (TEND.test(text) || (machine && target === machine.id && kinds.some((k) => machine.accepts.includes(k)) && ALL.test(text))) {
+    if (!machine) {
+      return ask(lang, {
+        en: "There's no machine in this cell to tend.",
+        ms: "Tiada mesin dalam sel ini untuk dikendalikan.",
+        zh: "这个工作单元里没有机床可以上下料。",
+      });
+    }
+    // The raw parts wait on the first table that holds any the machine accepts.
+    const tables = scene.locations.filter((l) => l.kind === "table");
+    const isRaw = (o: SceneObject, at: string) => o.state === "raw" && o.at === at && machine.accepts.includes(o.kind);
+    const table = tables.find((t) => objects.some((o) => isRaw(o, t.id))) ?? tables[0];
+    if (!table) {
+      return ask(lang, {
+        en: "There's no table of raw parts for the machine in this cell.",
+        ms: "Tiada meja bahan mentah untuk mesin dalam sel ini.",
+        zh: "这个工作单元里没有给机床供料的零件台。",
+      });
+    }
+    const raw = objects.filter((o) => isRaw(o, table.id));
     const countMatch = text.match(COUNT);
     const n = countMatch ? toNumber(countMatch[1]) : SINGLE.test(text) ? 1 : raw.length;
     const steps: Step[] = [];
-    const inMachine = objects.find((o) => o.at === "cnc");
+    const cycle = (): Step => ({ op: "machine", seconds: MACHINE_SECONDS.default, ...(machine.id === "cnc" ? {} : { station: machine.id }) });
+    const inMachine = objects.find((o) => o.at === machine.id);
     if (inMachine) {
-      if (inMachine.state === "raw") steps.push({ op: "machine", seconds: MACHINE_SECONDS.default });
-      const slot = sim.freeSlot("parts_table");
+      if (inMachine.state === "raw") steps.push(cycle());
+      const slot = sim.freeSlot(table.id);
       if (slot !== null) {
-        steps.push({ op: "pick", object: inMachine.id }, { op: "place", location: "parts_table", slot });
-        sim.move(inMachine.id, "parts_table", slot);
+        steps.push({ op: "pick", object: inMachine.id }, { op: "place", location: table.id, slot });
+        sim.move(inMachine.id, table.id, slot);
       }
     }
     const batch = raw.slice(0, n);
@@ -434,26 +580,29 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
       const nest = sim.where(b.id).slot;
       steps.push(
         { op: "pick", object: b.id },
-        { op: "place", location: "cnc" },
-        { op: "machine", seconds: MACHINE_SECONDS.default },
+        { op: "place", location: machine.id },
+        cycle(),
         { op: "pick", object: b.id },
-        { op: "place", location: "parts_table", slot: nest },
+        { op: "place", location: table.id, slot: nest },
       );
     }
     const m = batch.length + (inMachine?.state === "raw" ? 1 : 0);
+    const partKind = (batch[0] ?? inMachine)?.kind ?? "billet";
     if (m === 0) {
       return ask(lang, {
-        en: "All the billets are already machined. Reset the cell for a fresh batch.",
-        ms: "Semua bilet sudah diproses. Set semula sel untuk kelompok baharu.",
-        zh: "所有坯料都已经加工好了。重置工作单元即可换一批新的。",
+        en: `All the ${kindName(partKind, 2, "en")} are already machined. Reset the cell for a fresh batch.`,
+        ms: `Semua ${kindName(partKind, 2, "ms")} sudah diproses. Set semula sel untuk kelompok baharu.`,
+        zh: `所有${kindName(partKind, 2, "zh")}都已经加工好了。重置工作单元即可换一批新的。`,
       });
     }
+    const unit = partKind === "billet" ? "根" : "个";
+    const mname: Text = machine.id === "cnc" ? { en: "the CNC", ms: "CNC", zh: "机床" } : { en: pname(machine.id, "en"), ms: pname(machine.id, "ms"), zh: pname(machine.id, "zh") };
     return done(
       lang,
       {
-        en: `Tending the CNC: I'll load ${m === 1 ? "a billet" : `${m} billets`} one at a time, run a ${MACHINE_SECONDS.default}-second cycle with the hatch shut, and put each finished part back in its nest.`,
-        ms: `Mengendalikan CNC: saya muatkan ${m} bilet satu demi satu, jalankan kitaran ${MACHINE_SECONDS.default} saat dengan penutup tertutup, dan letak semula setiap komponen siap di tempatnya.`,
-        zh: `开始给机床上下料：我会逐个装入${m}根坯料，关门加工${MACHINE_SECONDS.default}秒，再把加工好的零件放回原位。`,
+        en: `Tending ${mname.en}: I'll load ${m === 1 ? `a ${kindName(partKind, 1, "en")}` : `${m} ${kindName(partKind, m, "en")}`} one at a time, run a ${MACHINE_SECONDS.default}-second cycle with the hatch shut, and put each finished part back in its nest.`,
+        ms: `Mengendalikan ${mname.ms}: saya muatkan ${m} ${kindName(partKind, m, "ms")} satu demi satu, jalankan kitaran ${MACHINE_SECONDS.default} saat dengan penutup tertutup, dan letak semula setiap komponen siap di tempatnya.`,
+        zh: `开始给${mname.zh}上下料：我会逐个装入${m}${unit}${kindName(partKind, m, "zh")}，关门加工${MACHINE_SECONDS.default}秒，再把加工好的零件放回原位。`,
       },
       steps,
       speed,
@@ -463,29 +612,63 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   // Sort boxes by colour, damaged ones to the bin
   if (SORT.test(text)) {
     const boxes = objects.filter((o) => o.kind === "box");
-    const jobs: Job[] = boxes.map((o) =>
-      o.condition === "damaged"
-        ? { id: o.id, loc: "reject_bin" }
-        : { id: o.id, loc: SORT_SLOTS[o.color ?? "red"][0], slot: SORT_SLOTS[o.color ?? "red"][1] },
-    );
+    const standard = scene.locations.some((l) => l.id === "pallet_a") && scene.locations.some((l) => l.id === "pallet_b");
+    const sortPallets = scene.locations.filter((l) => l.kind === "pallet");
+    const sortBin = standard ? scene.locations.find((l) => l.id === "reject_bin") : scene.locations.find((l) => l.kind === "bin");
+    if (!standard && (boxes.length === 0 || sortPallets.length === 0)) {
+      return ask(lang, {
+        en: "I need boxes and at least one pallet in the cell to sort by colour.",
+        ms: "Saya perlukan kotak dan sekurang-kurangnya satu palet dalam sel untuk mengasingkan ikut warna.",
+        zh: "按颜色分拣需要工作单元里有箱子和至少一个托盘。",
+      });
+    }
+    // Another layout: one slot per colour, handed out pallet by pallet.
+    const routes = new Map<Color, [string, number | undefined]>();
+    if (!standard) {
+      const used = new Map<string, number>();
+      for (const [c] of COLORS) {
+        if (!boxes.some((o) => (o.color ?? "red") === c && !(sortBin && o.condition === "damaged"))) continue;
+        const pallet = sortPallets[routes.size % sortPallets.length];
+        const n = used.get(pallet.id) ?? 0;
+        used.set(pallet.id, n + 1);
+        routes.set(c, [pallet.id, n < pallet.slots ? n : undefined]);
+      }
+    }
+    const jobs: Job[] = boxes.map((o) => {
+      if (o.condition === "damaged" && sortBin) return { id: o.id, loc: sortBin.id };
+      const colour = o.color ?? "red";
+      if (standard) return { id: o.id, loc: SORT_SLOTS[colour][0], slot: SORT_SLOTS[colour][1] };
+      const [loc, slot] = routes.get(colour)!;
+      return { id: o.id, loc, slot };
+    });
     const { steps, stuck } = schedule(sim, jobs);
     const damaged = boxes.filter((o) => o.condition === "damaged").length;
+    const binName: Text = sortBin ? { en: pname(sortBin.id, "en"), ms: pname(sortBin.id, "ms"), zh: pname(sortBin.id, "zh") } : { en: "", ms: "", zh: "" };
+    const plan = (l: Lang) =>
+      [...routes].map(([c, [loc]]) => (l === "en" ? `${COLOR_NAMES.en[c]} to ${pname(loc, "en")}` : l === "ms" ? `${COLOR_NAMES.ms[c]} ke ${pname(loc, "ms")}` : `${COLOR_NAMES.zh[c]}放${pname(loc, "zh")}`)).join(l === "zh" ? "，" : ", ");
     return done(
       lang,
-      {
-        en: `Sorting by colour: red and yellow to pallet A, blue and green to pallet B, one stack per colour${damaged ? ", and the damaged box into the reject bin" : ""}. The fragile box goes last so it stays on top.${stuck.length ? " A few boxes have nowhere to go." : ""}`,
-        ms: `Mengasingkan ikut warna: merah dan kuning ke palet A, biru dan hijau ke palet B, satu timbunan setiap warna${damaged ? ", dan kotak rosak ke tong reject" : ""}. Kotak mudah pecah diletak terakhir supaya kekal di atas.`,
-        zh: `按颜色分拣：红色和黄色放A号托盘，蓝色和绿色放B号托盘，每种颜色一摞${damaged ? "，损坏的箱子放进废料箱" : ""}。易碎箱最后放，保证在最上面。`,
-      },
+      standard
+        ? {
+            en: `Sorting by colour: red and yellow to pallet A, blue and green to pallet B, one stack per colour${damaged ? ", and the damaged box into the reject bin" : ""}. The fragile box goes last so it stays on top.${stuck.length ? " A few boxes have nowhere to go." : ""}`,
+            ms: `Mengasingkan ikut warna: merah dan kuning ke palet A, biru dan hijau ke palet B, satu timbunan setiap warna${damaged ? ", dan kotak rosak ke tong reject" : ""}. Kotak mudah pecah diletak terakhir supaya kekal di atas.`,
+            zh: `按颜色分拣：红色和黄色放A号托盘，蓝色和绿色放B号托盘，每种颜色一摞${damaged ? "，损坏的箱子放进废料箱" : ""}。易碎箱最后放，保证在最上面。`,
+          }
+        : {
+            en: `Sorting by colour: ${plan("en")}, one stack per colour${damaged && sortBin ? `, and the damaged ${damaged === 1 ? "box" : "boxes"} into ${binName.en}` : ""}. The fragile box goes last so it stays on top.${stuck.length ? " A few boxes have nowhere to go." : ""}`,
+            ms: `Mengasingkan ikut warna: ${plan("ms")}, satu timbunan setiap warna${damaged && sortBin ? `, dan kotak rosak ke ${binName.ms}` : ""}. Kotak mudah pecah diletak terakhir supaya kekal di atas.`,
+            zh: `按颜色分拣：${plan("zh")}，每种颜色一摞${damaged && sortBin ? `，损坏的箱子放进${binName.zh}` : ""}。易碎箱最后放，保证在最上面。`,
+          },
       steps,
       speed,
     );
   }
 
   // Damaged boxes to the reject bin
-  if (DAMAGED.test(text) && (!target || target === "reject_bin")) {
-    const damaged = objects.filter((o) => o.condition === "damaged" && o.at !== "reject_bin");
-    const { steps } = schedule(sim, damaged.map((o) => ({ id: o.id, loc: "reject_bin" })));
+  const rejectBin = scene.locations.find((l) => l.id === "reject_bin") ?? scene.locations.find((l) => l.kind === "bin");
+  if (DAMAGED.test(text) && rejectBin && (!target || target === rejectBin.id)) {
+    const damaged = objects.filter((o) => o.condition === "damaged" && o.at !== rejectBin.id);
+    const { steps } = schedule(sim, damaged.map((o) => ({ id: o.id, loc: rejectBin.id })));
     if (damaged.length === 0) {
       return ask(lang, {
         en: "The camera hasn't flagged any damaged boxes outside the reject bin.",
@@ -508,7 +691,7 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   // Moving things
   const clearing = CLEAR.test(text) && (Boolean(source) || targets.length > 0);
   const from = source ?? (clearing ? targets[0] : undefined);
-  const dest = clearing && !source && targets.length === 1 ? "conveyor" : target === from ? undefined : target;
+  const dest = clearing && !source && targets.length === 1 ? scene.locations.find((l) => l.kind === "conveyor")?.id ?? "conveyor" : target === from ? undefined : target;
   const countMatch = text.match(COUNT);
   const wantsAll = ALL.test(text) || clearing;
   const single = !countMatch && SINGLE.test(text);
@@ -519,17 +702,27 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     return ask(lang, ASK_TEXT, speed);
   }
 
-  const accepts = scene.locations.find((l) => l.id === dest)?.accepts ?? [];
-  const wantedKinds: ObjectKind[] = kinds.length ? kinds : ["box", "crate", "billet"].filter((k) => accepts.includes(k as ObjectKind)) as ObjectKind[];
+  const destLoc = scene.locations.find((l) => l.id === dest);
+  const accepts = destLoc?.accepts ?? [];
+  const everyKind = scene.parts ? Object.keys(scene.parts) : ["box", "crate", "billet"];
+  const wantedKinds: ObjectKind[] = kinds.length ? kinds : everyKind.filter((k) => accepts.includes(k));
   const misfit = wantedKinds.filter((k) => !accepts.includes(k));
   if (misfit.length && wantedKinds.length === misfit.length) {
+    const standard = ["conveyor", "pallet_a", "pallet_b", "reject_bin", "parts_table", "cnc"].every((id) => scene.locations.some((l) => l.id === id));
+    const takes = accepts.map((k) => kindName(k, 2, lang)).join(lang === "zh" ? "、" : ", ");
     return ask(
       lang,
-      {
-        en: `${cap(kindName(misfit[0], 2, "en"))} don't go on ${PLACE_NAMES.en[dest]}. Boxes go on the conveyor, pallets or bin; billets go on the parts table, in the CNC or in the bin.`,
-        ms: `${cap(kindName(misfit[0], 2, "ms"))} tidak sesuai di ${PLACE_NAMES.ms[dest]}. Kotak di konveyor, palet atau tong; bilet di meja komponen, CNC atau tong.`,
-        zh: `${kindName(misfit[0], 2, "zh")}不能放到${PLACE_NAMES.zh[dest]}。箱子放传送带、托盘或废料箱；坯料放零件台、机床或废料箱。`,
-      },
+      standard
+        ? {
+            en: `${cap(kindName(misfit[0], 2, "en"))} don't go on ${pname(dest, "en")}. Boxes go on the conveyor, pallets or bin; billets go on the parts table, in the CNC or in the bin.`,
+            ms: `${cap(kindName(misfit[0], 2, "ms"))} tidak sesuai di ${pname(dest, "ms")}. Kotak di konveyor, palet atau tong; bilet di meja komponen, CNC atau tong.`,
+            zh: `${kindName(misfit[0], 2, "zh")}不能放到${pname(dest, "zh")}。箱子放传送带、托盘或废料箱；坯料放零件台、机床或废料箱。`,
+          }
+        : {
+            en: `${cap(kindName(misfit[0], 2, "en"))} don't go on ${pname(dest, "en")}.${takes ? ` It takes ${takes}.` : ""}`,
+            ms: `${cap(kindName(misfit[0], 2, "ms"))} tidak sesuai di ${pname(dest, "ms")}.${takes ? ` Ia menerima ${takes}.` : ""}`,
+            zh: `${kindName(misfit[0], 2, "zh")}不能放到${pname(dest, "zh")}。${takes ? `这里可以放${takes}。` : ""}`,
+          },
       speed,
     );
   }
@@ -542,19 +735,19 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     .filter((o) => !FRAGILE.test(text) || o.fragile)
     .sort((a, b) => (b.layer ?? 0) - (a.layer ?? 0));
 
-  const heavy = picked.filter((o) => o.weight_kg > PAYLOAD);
-  const skipDamaged = !DAMAGED.test(text) && dest !== "reject_bin";
+  const heavy = picked.filter((o) => o.weight_kg > scene.robot.payload_kg);
+  const skipDamaged = !DAMAGED.test(text) && destLoc?.kind !== "bin";
   const damaged = skipDamaged ? picked.filter((o) => o.condition === "damaged") : [];
   picked = picked.filter((o) => !heavy.includes(o) && !damaged.includes(o));
   if (countMatch) picked = picked.slice(0, toNumber(countMatch[1]));
   else if (single) picked = picked.slice(0, 1);
 
   if (picked.length === 0) {
-    if (heavy.length) return planOffline(lang === "zh" ? "能不能搬板条箱" : lang === "ms" ? "boleh angkat peti" : "can you lift the crate", scene);
+    if (heavy.length) return answer(lang, liftReply(scene, true));
     return ask(lang, {
-      en: `I can't find anything like that which isn't already on ${PLACE_NAMES.en[dest]}.`,
-      ms: `Tiada benda seperti itu yang belum berada di ${PLACE_NAMES.ms[dest]}.`,
-      zh: `找不到还没在${PLACE_NAMES.zh[dest]}上的这类物品。`,
+      en: `I can't find anything like that which isn't already on ${pname(dest, "en")}.`,
+      ms: `Tiada benda seperti itu yang belum berada di ${pname(dest, "ms")}.`,
+      zh: `找不到还没在${pname(dest, "zh")}上的这类物品。`,
     }, speed);
   }
 
@@ -565,7 +758,7 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   const n = picked.length - stuck.length;
   const kind = picked[0].kind;
   const colourText = colours.map((c) => COLOR_NAMES[lang][c]).join(lang === "zh" ? "和" : lang === "ms" ? " dan " : " and ");
-  const where = PLACE_NAMES[lang][dest];
+  const where = pname(dest);
   const fragile = picked.some((o) => o.fragile);
   const notes: Text = { en: "", ms: "", zh: "" };
   if (fragile) {
@@ -579,9 +772,17 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     notes.zh += " 损坏的箱子没有搬，说“把损坏的箱子扔掉”即可放进废料箱。";
   }
   if (heavy.length) {
-    notes.en += ` The 14 kg crate stays put: it's over my ${PAYLOAD} kg payload.`;
-    notes.ms += ` Peti 14 kg tidak diangkat: melebihi muatan ${PAYLOAD} kg.`;
-    notes.zh += ` 14公斤的板条箱超过${PAYLOAD}公斤负载，不搬。`;
+    const payload = kgText(scene.robot.payload_kg);
+    const weight = kgText(Math.max(...heavy.map((o) => o.weight_kg)));
+    if (heavy.every((o) => o.kind === "crate")) {
+      notes.en += ` The ${weight} kg crate stays put: it's over my ${payload} kg payload.`;
+      notes.ms += ` Peti ${weight} kg tidak diangkat: melebihi muatan ${payload} kg.`;
+      notes.zh += ` ${weight}公斤的板条箱超过${payload}公斤负载，不搬。`;
+    } else {
+      notes.en += ` That weighs ${weight} kg, over my ${payload} kg payload, so it stays put.`;
+      notes.ms += ` Itu berat ${weight} kg, melebihi muatan ${payload} kg, jadi tidak diangkat.`;
+      notes.zh += ` 那个重${weight}公斤，超过我${payload}公斤的负载，不搬。`;
+    }
   }
   if (stuck.length) {
     notes.en += ` ${cap(where)} runs out of room, so ${stuck.length} stay${stuck.length === 1 ? "s" : ""} where ${stuck.length === 1 ? "it is" : "they are"}.`;
@@ -606,11 +807,419 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   );
 }
 
-function inOn(location: string): string {
-  return location === "reject_bin" || location === "cnc" ? "in" : "on";
+function inOn(location: string, scene: SceneDescription): string {
+  const kind = scene.locations.find((l) => l.id === location)?.kind;
+  return location === "reject_bin" || location === "cnc" || kind === "bin" || kind === "machine" ? "in" : "on";
+}
+
+/** Can the arm lift it? Names the crate and the stock weights only when the cell has them. */
+function liftReply(scene: SceneDescription, heavyAsked: boolean): Text {
+  const payload = kgText(scene.robot.payload_kg);
+  const weightOf = (kind: ObjectKind) => scene.parts?.[kind]?.weight_kg ?? scene.objects.find((o) => o.kind === kind)?.weight_kg;
+  const heaviest = scene.objects.filter((o) => o.weight_kg > scene.robot.payload_kg).sort((a, b) => b.weight_kg - a.weight_kg)[0];
+  const [crate, box, billet] = [weightOf("crate"), weightOf("box"), weightOf("billet")];
+  if (heaviest?.kind === "crate" && crate !== undefined && box !== undefined && billet !== undefined) {
+    const [c, b, t] = [kgText(crate), kgText(box), kgText(billet)];
+    return heavyAsked
+      ? {
+          en: `No. The crate weighs ${c} kg and my payload is ${payload} kg, so it needs a forklift or two people. Boxes (${b} kg) and billets (${t} kg) are fine.`,
+          ms: `Tidak. Peti itu ${c} kg dan muatan saya ${payload} kg, jadi perlukan forklift atau dua orang. Kotak (${b} kg) dan bilet (${t} kg) tiada masalah.`,
+          zh: `不行。板条箱重${c}公斤，我的负载只有${payload}公斤，需要叉车或两个人。箱子（${b}公斤）和坯料（${t}公斤）没问题。`,
+        }
+      : {
+          en: `Yes. Boxes weigh ${b} kg and billets ${t} kg, well inside my ${payload} kg payload. Only the ${c} kg crate is too heavy.`,
+          ms: `Boleh. Kotak ${b} kg dan bilet ${t} kg, jauh dalam muatan ${payload} kg saya. Hanya peti ${c} kg terlalu berat.`,
+          zh: `可以。箱子${b}公斤、坯料${t}公斤，都在我${payload}公斤的负载以内。只有${c}公斤的板条箱太重。`,
+        };
+  }
+  if (heaviest) {
+    const w = kgText(heaviest.weight_kg);
+    return heavyAsked
+      ? {
+          en: `No. That weighs ${w} kg, over my ${payload} kg payload.`,
+          ms: `Tidak. Itu berat ${w} kg, melebihi muatan ${payload} kg saya.`,
+          zh: `不行。那个重${w}公斤，超过我${payload}公斤的负载。`,
+        }
+      : {
+          en: `Yes, for most things. Only the heaviest, at ${w} kg, is over my ${payload} kg payload.`,
+          ms: `Boleh untuk kebanyakan benda. Hanya yang paling berat, ${w} kg, melebihi muatan ${payload} kg saya.`,
+          zh: `大多数都可以。只有最重的${w}公斤，超过我${payload}公斤的负载。`,
+        };
+  }
+  const most = kgText(Math.max(0, ...scene.objects.map((o) => o.weight_kg)));
+  return {
+    en: `Yes. Nothing in the cell weighs more than ${most} kg, inside my ${payload} kg payload.`,
+    ms: `Boleh. Tiada apa dalam sel yang melebihi ${most} kg, dalam muatan ${payload} kg saya.`,
+    zh: `可以。工作单元里最重的只有${most}公斤，在我${payload}公斤的负载以内。`,
+  };
 }
 
 function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+// Intents beyond moving things ---------------------------------------------------
+
+/** What planOffline has read from the sentence by the time it tries the program and edit intents. */
+interface Parsed {
+  text: string;
+  lang: Lang;
+  speed: number;
+  scene: SceneDescription;
+  colours: Color[];
+  kinds: ObjectKind[];
+  source?: string;
+  targets: string[];
+  hits: Hit[];
+}
+
+const names = (scene: SceneDescription, id: string): Text => ({
+  en: placeName(id, "en", scene),
+  ms: placeName(id, "ms", scene),
+  zh: placeName(id, "zh", scene),
+});
+
+/** "palletize the conveyor onto pallet A 3 times": the rest of the sentence is planned, then looped. */
+function repeatIntent(p: Parsed): Result | null {
+  const m = p.text.match(TIMES_EN) ?? p.text.match(TIMES_ZH);
+  if (!m) return null;
+  const times = Math.min(500, Math.max(1, toNumber(m[1] ?? m[2])));
+  const rest = p.text.replace(m[0], " ").replace(REPEAT_WORD, " ").replace(/\s+/g, " ").trim();
+  if (!rest) return ask(p.lang, ASK_TEXT, p.speed);
+  const inner = planOffline(rest, p.scene);
+  if (inner.steps.length === 0 || inner.cell_edits?.length || inner.steps.some((s) => s.op === "repeat")) return inner;
+
+  // A pick by id would find its part already moved on the second pass; only selectors and state-free steps loop.
+  if (inner.steps.some((s) => s.op === "pick" && s.object !== undefined)) {
+    const note: Text = {
+      en: " The parts can only be moved once, so I'll do a single pass.",
+      ms: " Bahagian hanya boleh dipindahkan sekali, jadi saya buat satu pusingan sahaja.",
+      zh: " 这些零件只能搬一次，所以只做一遍。",
+    };
+    return { ...inner, reply: inner.reply + note[inner.language] };
+  }
+  const body = inner.steps.at(-1)?.op === "home" ? inner.steps.slice(0, -1) : inner.steps;
+  const lead: Text = { en: `Repeating ${times} times: `, ms: `Mengulang ${times} kali: `, zh: `重复${times}次：` };
+  return { ...inner, reply: lead[inner.language] + inner.reply, steps: [{ op: "repeat", times, body }, { op: "home" }] };
+}
+
+/** Production: take parts from the source, bin the damaged, split the rest by colour, swap what fills up. */
+function productionIntent(p: Parsed): Result | null {
+  const { text, lang, scene } = p;
+  if (!PRODUCTION.test(text) && !CONTINUOUS.test(text)) return null;
+  const pallets = scene.locations.filter((l) => l.kind === "pallet");
+  const bin = scene.locations.find((l) => l.kind === "bin");
+  const feed = scene.locations.find((l) => l.source) ?? scene.locations.find((l) => l.kind === "conveyor");
+  if (!feed || pallets.length === 0) {
+    return ask(lang, {
+      en: "Production needs a station that parts arrive on and at least one pallet to fill, and this cell lacks one.",
+      ms: "Pengeluaran memerlukan stesen tempat bahagian tiba dan sekurang-kurangnya satu palet, tetapi sel ini tiada.",
+      zh: "生产需要一个来料工位和至少一个托盘，这个工作单元里没有。",
+    }, p.speed);
+  }
+  const [first, second] = pallets;
+  const heldIf = (select: Selector, location: string): Step => ({ op: "if", condition: { type: "held", select }, then: [{ op: "place", location }] });
+  const guards = [first, ...(second ? [second] : []), ...(bin ? [bin] : [])].map(
+    (l): Step => ({ op: "if", condition: { type: "full", station: l.id }, then: [{ op: "swap", station: l.id }] }),
+  );
+  const body: Step[] = [...guards, { op: "pick", select: { at: feed.id, order: "front" } }];
+  // The gripper may be empty after an `if`, so every placement is guarded by what is held.
+  if (bin) body.push(heldIf({ condition: "damaged" }, bin.id));
+  if (second) {
+    for (const color of ["red", "yellow"] as Color[]) body.push(heldIf({ color }, first.id));
+    for (const color of ["blue", "green"] as Color[]) body.push(heldIf({ color }, second.id));
+  } else body.push(heldIf({}, first.id));
+
+  const [f, a, b] = [names(scene, feed.id), names(scene, first.id), names(scene, (second ?? first).id)];
+  const d = bin ? names(scene, bin.id) : f;
+  return done(
+    lang,
+    {
+      en: `Running production: I'll take each part from ${f.en}${bin ? `, put damaged ones in ${d.en}` : ""}${second ? `, send red and yellow to ${a.en} and blue and green to ${b.en}` : `, and put the rest on ${a.en}`}. A full ${bin ? "pallet or bin" : "pallet"} is swapped for an empty one. Say "stop" to end it.`,
+      ms: `Menjalankan pengeluaran: saya ambil setiap bahagian dari ${f.ms}${bin ? `, letak yang rosak dalam ${d.ms}` : ""}${second ? `, hantar merah dan kuning ke ${a.ms} serta biru dan hijau ke ${b.ms}` : `, dan letak selebihnya di ${a.ms}`}. ${bin ? "Palet atau tong" : "Palet"} yang penuh ditukar dengan yang kosong. Kata "stop" untuk menamatkannya.`,
+      zh: `开始运行生产：我会从${f.zh}取料${bin ? `，损坏的放进${d.zh}` : ""}${second ? `，红色和黄色放${a.zh}，蓝色和绿色放${b.zh}` : `，其余放${a.zh}`}。${bin ? "托盘或料箱" : "托盘"}满了就换一个空的。说“stop”即可结束。`,
+    },
+    [{ op: "repeat", forever: true, body }],
+    800,
+  );
+}
+
+/** "Palletize the conveyor onto pallet A, 2 layers, interlocked". */
+function palletizeIntent(p: Parsed): Result | null {
+  const { text, lang, scene, colours, kinds, source, targets } = p;
+  if (!PALLETIZE.test(text) && !(STACK_WORD.test(text) && ALL.test(text) && source && colours.length === 0)) return null;
+  const kindOf = (id: string) => scene.locations.find((l) => l.id === id)?.kind;
+  let from = source ?? (targets.length > 1 ? targets[0] : undefined);
+  let to = targets.filter((t) => t !== from).at(-1);
+  // A single station named without "from" is the pallet to fill, unless it's something else.
+  if (!from && targets.length === 1 && kindOf(targets[0]) !== "pallet") {
+    from = targets[0];
+    to = undefined;
+  }
+  from = from ?? scene.locations.find((l) => l.kind === "conveyor" && l.id !== to)?.id;
+  to = to ?? scene.locations.find((l) => l.kind === "pallet" && l.id !== from)?.id;
+  if (!from || !to || from === to) {
+    return ask(lang, {
+      en: "Palletizing needs a station to take parts from and a pallet to stack them on.",
+      ms: "Menyusun atas palet memerlukan stesen sumber dan palet untuk disusun.",
+      zh: "码垛需要一个取料工位和一个用来码放的托盘。",
+    }, p.speed);
+  }
+  const select: Selector = {};
+  if (colours.length === 1) select.color = colours[0];
+  if (kinds.length === 1) select.kind = kinds[0];
+  const countMatch = text.match(COUNT);
+  const heightMatch = text.match(STACK_HEIGHT);
+  const layers = heightMatch ? toNumber(heightMatch[1]) : undefined;
+  const interlock = INTERLOCK.test(text);
+  const step: Step = {
+    op: "palletize", from, to,
+    ...(Object.keys(select).length ? { select } : {}),
+    ...(countMatch ? { count: toNumber(countMatch[1]) } : {}),
+    ...(layers ? { layers } : {}),
+    ...(interlock ? { interlock: true } : {}),
+  };
+  const [f, t] = [names(scene, from), names(scene, to)];
+  return done(
+    lang,
+    {
+      en: `Palletizing from ${f.en} onto ${t.en}${layers ? `, ${layers} ${layers === 1 ? "layer" : "layers"} high` : ""}${interlock ? ", turning every other layer so they interlock" : ""}.`,
+      ms: `Menyusun dari ${f.ms} ke atas ${t.ms}${layers ? `, ${layers} lapisan` : ""}${interlock ? ", setiap lapisan selang-seli diputar supaya saling mengunci" : ""}.`,
+      zh: `把${f.zh}的零件码垛到${t.zh}上${layers ? `，共${layers}层` : ""}${interlock ? "，隔层转90度交错码放" : ""}。`,
+    },
+    [step],
+    p.speed,
+  );
+}
+
+/** "Turn on the lamp", "wait for door open": only for signals the cell has. */
+function signalStep(text: string, scene: SceneDescription): { step: Step; reply: Text } | null {
+  const signals = scene.signals ?? [];
+  const find = (dir: "in" | "out") => signals.filter((s) => s.dir === dir && phrase(s.name).test(text)).sort((a, b) => b.name.length - a.name.length)[0];
+  const label = (name: string) => name.replace(/_/g, " ");
+  if (WAIT.test(text)) {
+    const s = find("in");
+    if (s) {
+      return {
+        step: { op: "wait_input", signal: s.name, value: true, timeout_s: 30 },
+        reply: { en: `Waiting up to 30 s for ${label(s.name)}.`, ms: `Menunggu ${label(s.name)} sehingga 30 s.`, zh: `等待${label(s.name)}，最多30秒。` },
+      };
+    }
+  }
+  const off = TURN_OFF.test(text);
+  if (off || TURN_ON.test(text)) {
+    const s = find("out");
+    if (s) {
+      return {
+        step: { op: "set_output", signal: s.name, value: !off },
+        reply: off
+          ? { en: `Turning ${label(s.name)} off.`, ms: `Mematikan ${label(s.name)}.`, zh: `关闭${label(s.name)}。` }
+          : { en: `Turning ${label(s.name)} on.`, ms: `Menghidupkan ${label(s.name)}.`, zh: `打开${label(s.name)}。` },
+      };
+    }
+  }
+  return null;
+}
+
+function signalIntent(p: Parsed): Result | null {
+  if (!p.scene.signals?.length) return null;
+  const then = THEN.exec(p.text);
+  const first = signalStep(then ? p.text.slice(0, then.index) : p.text, p.scene);
+  if (!first) return null;
+  const steps: Step[] = [first.step];
+  let reply = first.reply[p.lang];
+  let edits: CellEdit[] | undefined;
+  const tail = then ? p.text.slice(then.index + then[0].length).trim() : "";
+  if (tail) {
+    const rest = planOffline(tail, p.scene);
+    steps.push(...(rest.steps.at(-1)?.op === "home" ? rest.steps.slice(0, -1) : rest.steps));
+    edits = rest.cell_edits;
+    const more = rest.reply || rest.question;
+    if (more) reply += ` ${more}`;
+  }
+  return { ...done(p.lang, { en: reply, ms: reply, zh: reply }, steps, p.speed), ...(edits ? { cell_edits: edits } : {}) };
+}
+
+const SHAPE_NAMES: Record<TraceShape, Text> = {
+  rectangle: { en: "rectangle", ms: "segi empat", zh: "矩形" },
+  circle: { en: "circle", ms: "bulatan", zh: "圆形" },
+  line: { en: "line", ms: "garisan", zh: "直线" },
+  zigzag: { en: "zigzag", ms: "zigzag", zh: "之字形" },
+};
+
+/** "Glue a rectangle on the parts table": a path just above the station's surface. */
+function traceIntent(p: Parsed): Result | null {
+  const { text, lang, scene } = p;
+  if (!TRACE.test(text)) return null;
+  const station = p.targets.at(-1) ?? p.source;
+  if (!station) {
+    return ask(lang, {
+      en: "Which station should I trace the path on?",
+      ms: "Di stesen mana saya patut jejak laluan itu?",
+      zh: "要在哪个工位上走这条轨迹？",
+    }, p.speed);
+  }
+  const shape = TRACE_SHAPE_WORDS.find(([, re]) => re.test(text))?.[0] ?? "rectangle";
+  const signal = scene.signals?.find((s) => s.dir === "out" && /glue|dispense|tool/i.test(s.name))?.name;
+  const [s, n] = [SHAPE_NAMES[shape], names(scene, station)];
+  const step: Step = { op: "trace", station, shape, height_mm: 5, speed_mm_s: 100, ...(signal ? { signal } : {}) };
+  return done(
+    lang,
+    {
+      en: `Tracing a ${s.en} on ${n.en}, 5 mm above the surface at 100 mm/s${signal ? `, with ${signal.replace(/_/g, " ")} on` : ""}.`,
+      ms: `Menjejak ${s.ms} di ${n.ms}, 5 mm di atas permukaan pada 100 mm/s${signal ? `, dengan ${signal.replace(/_/g, " ")} dihidupkan` : ""}.`,
+      zh: `在${n.zh}上走${s.zh}轨迹，离表面5毫米，速度100 mm/s${signal ? `，同时打开${signal.replace(/_/g, " ")}` : ""}。`,
+    },
+    [step],
+    p.speed,
+  );
+}
+
+const STATION_LABELS: Record<StationKind, Text> = {
+  conveyor: { en: "conveyor", ms: "konveyor", zh: "传送带" },
+  pallet: { en: "pallet", ms: "palet", zh: "托盘" },
+  bin: { en: "bin", ms: "tong", zh: "料箱" },
+  table: { en: "table", ms: "meja", zh: "台子" },
+  machine: { en: "machine", ms: "mesin", zh: "机床" },
+};
+
+const SIDES: Record<string, Text> = {
+  front: { en: "front", ms: "depan", zh: "前" },
+  back: { en: "back", ms: "belakang", zh: "后" },
+  left: { en: "left", ms: "kiri", zh: "左" },
+  right: { en: "right", ms: "kanan", zh: "右" },
+};
+
+/** The sides named in the text, front and back first: "back-right". */
+function directions(text: string): string[] {
+  const found = new Set<string>();
+  for (const m of text.matchAll(DIRECTION)) {
+    const w = m[0].toLowerCase();
+    found.add(/^(front|forward|depan|前)$/.test(w) ? "front" : /^(back|rear|behind|belakang|后)$/.test(w) ? "back" : /^(left|kiri|左)$/.test(w) ? "left" : "right");
+  }
+  return ["front", "back", "left", "right"].filter((d) => found.has(d));
+}
+
+const sideText = (dirs: string[], lang: Lang): string =>
+  lang === "en" ? dirs.join("-") : dirs.map((d) => SIDES[d][lang]).join(lang === "ms" ? " " : "");
+
+/** The id for a new station: its name as written, or the next free <kind>_<n> (pallet_c after pallet_a, pallet_b). */
+function newStationId(kind: StationKind, name: string | undefined, scene: SceneDescription): string {
+  const taken = new Set(scene.locations.map((l) => l.id));
+  const given = name?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (given && ID.test(given) && !taken.has(given)) return given;
+  if (kind === "pallet") {
+    for (const letter of "abcdefghijklmnopqrstuvwxyz") if (!taken.has(`pallet_${letter}`)) return `pallet_${letter}`;
+  }
+  let n = 1;
+  while (taken.has(`${kind}_${n}`)) n++;
+  return `${kind}_${n}`;
+}
+
+/** Changes to the cell itself: stations, arm, gripper, parts, a fresh cell. Steps stay empty. */
+function editIntent(p: Parsed): Result | null {
+  const { text, lang, scene, colours, source, targets, hits } = p;
+  const edit = (e: CellEdit, reply: Text): Result => ({ ...answer(lang, reply), cell_edits: [e] });
+
+  // Station names and object words are told apart on the text with the station names blanked out.
+  let plain = text;
+  for (const h of [...hits].reverse()) plain = plain.slice(0, h.index) + " ".repeat(h.length) + plain.slice(h.index + h.length);
+  const objectKinds = kindsIn(plain, scene);
+  const objectWords = objectKinds.length > 0 || colours.length > 0 || DAMAGED.test(plain) || ALL.test(plain) || FRAGILE.test(plain);
+  const armMatch = text.match(ARM);
+  const arm = armMatch ? `UR${armMatch[1].toLowerCase()}` : undefined;
+
+  if (NEW_CELL.test(text)) {
+    return edit({ edit: "new_cell", ...(arm ? { arm } : {}) }, {
+      en: `Starting a blank cell${arm ? ` with a ${arm}` : ""}.`,
+      ms: `Memulakan sel kosong${arm ? ` dengan ${arm}` : ""}.`,
+      zh: `新建一个空白工作单元${arm ? `，使用${arm}` : ""}。`,
+    });
+  }
+  if (arm && USE_ARM.test(text)) {
+    return edit({ edit: "set_arm", arm }, { en: `Switching the arm to a ${arm}.`, ms: `Menukar lengan kepada ${arm}.`, zh: `把机械臂换成${arm}。` });
+  }
+  if (USE_ARM.test(text) && (VACUUM.test(text) || FINGERS.test(text))) {
+    const gripper = VACUUM.test(text) ? "vacuum" : "fingers";
+    return edit({ edit: "set_gripper", gripper }, gripper === "vacuum"
+      ? { en: "Fitting the vacuum gripper.", ms: "Memasang gripper vakum.", zh: "换上真空吸盘。" }
+      : { en: "Fitting the two-finger gripper.", ms: "Memasang gripper dua jari.", zh: "换上两指夹爪。" });
+  }
+
+  if (ADD_WORD.test(text)) {
+    const at = targets.at(-1) ?? source;
+    if (objectKinds.length > 0 && at) {
+      const amount = plain.match(new RegExp(NUM, "i"));
+      const count = Math.min(200, Math.max(1, amount ? toNumber(amount[1]) : 1));
+      const kind = objectKinds[0];
+      const color = colours[0];
+      const where = names(scene, at);
+      return edit(
+        {
+          edit: "add_objects", kind, at, count,
+          ...(color ? { color } : {}),
+          ...(FRAGILE.test(plain) ? { fragile: true } : {}),
+          ...(DAMAGED.test(plain) ? { damaged: true } : {}),
+        },
+        {
+          en: `Adding ${countText(count, kind, "en", color)} to ${where.en}.`,
+          ms: `Menambah ${countText(count, kind, "ms", color)} ke ${where.ms}.`,
+          zh: `在${where.zh}上添加${countText(count, kind, "zh", color)}。`,
+        },
+      );
+    }
+    // The new station is the first station word after "add", before any name or place it is next to.
+    const named = text.match(NAMED);
+    const body = named ? text.replace(named[0], " ") : text;
+    const after = body.slice(Math.max(0, body.search(ADD_WORD)));
+    const found = STATION_WORDS.map(([kind, re]) => ({ kind, at: after.search(re) })).filter((f) => f.at >= 0).sort((a, b) => a.at - b.at)[0];
+    if (found && objectKinds.length === 0) {
+      const dirs = directions(named ? plain.replace(named[0], " ") : plain);
+      const id = newStationId(found.kind, named?.[1] ?? named?.[2], scene);
+      const label = STATION_LABELS[found.kind];
+      return edit(
+        { edit: "add_station", id, kind: found.kind, ...(dirs.length ? { where: dirs.join("-") } : {}) },
+        {
+          en: `Adding a ${label.en} called ${id}${dirs.length ? `, on the ${sideText(dirs, "en")}` : ""}.`,
+          ms: `Menambah ${label.ms} ${id}${dirs.length ? ` di sebelah ${sideText(dirs, "ms")}` : ""}.`,
+          zh: `添加一个${label.zh}“${id}”${dirs.length ? `，放在${sideText(dirs, "zh")}边` : ""}。`,
+        },
+      );
+    }
+  }
+
+  const subject = targets[0] ?? source;
+  if (REMOVE_WORD.test(text) && !objectWords && subject) {
+    const n = names(scene, subject);
+    return edit({ edit: "remove_station", id: subject }, { en: `Removing ${n.en} from the cell.`, ms: `Membuang ${n.ms} dari sel.`, zh: `把${n.zh}从工作单元里删除。` });
+  }
+  if (MOVE_WORD.test(text) && !objectWords && subject) {
+    const dirs = directions(plain);
+    const distance = text.match(DISTANCE);
+    if (dirs.length === 0) return null;
+    const n = names(scene, subject);
+    if (distance) {
+      const mm = Number(distance[1]) * (/^(cm|centimet|厘米|公分)/i.test(distance[2]) ? 10 : 1);
+      const dx = (dirs.includes("right") ? 1 : 0) - (dirs.includes("left") ? 1 : 0);
+      const dz = (dirs.includes("front") ? 1 : 0) - (dirs.includes("back") ? 1 : 0);
+      return edit(
+        { edit: "move_station", id: subject, ...(dx ? { dx_mm: dx * mm } : {}), ...(dz ? { dz_mm: dz * mm } : {}) },
+        {
+          en: `Moving ${n.en} ${mm} mm ${sideText(dirs, "en")}.`,
+          ms: `Mengalih ${n.ms} ${mm} mm ke ${sideText(dirs, "ms")}.`,
+          zh: `把${n.zh}向${sideText(dirs, "zh")}移动${mm}毫米。`,
+        },
+      );
+    }
+    return edit(
+      { edit: "move_station", id: subject, where: dirs.join("-") },
+      {
+        en: `Moving ${n.en} to the ${sideText(dirs, "en")}.`,
+        ms: `Mengalih ${n.ms} ke sebelah ${sideText(dirs, "ms")}.`,
+        zh: `把${n.zh}移到${sideText(dirs, "zh")}边。`,
+      },
+    );
+  }
+  return null;
 }
 
