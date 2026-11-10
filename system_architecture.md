@@ -81,7 +81,7 @@ Read this before changing `shared/plan.ts`, `motion.ts`, `urscript.ts` or `celle
 | Running a plan | `motion.ts` `buildProgram` | An interpreter: selectors and conditions are resolved against the simulated cell as it goes. |
 | Route search | `motion.ts` `carryTo`, `heightOver` | See below. |
 | Loops and conditions in the export | `urscript.ts` | Block commands (`loop`, `if`, `else`, `end`) indent what is inside them. |
-| Applying cell edits, auto-layout | `celledit.ts` | Pure: never calls `loadCell`. |
+| Applying cell edits, auto-layout | `celledit.ts` | Never calls `loadCell`. It loads the cell's arm to work out reach and puts the one in use back when it returns. |
 | Plan, apply edits, simulate, ask again | `planner.ts` `planChecked` | Up to two retries with the simulator's findings, AI plans only. |
 | Endless programs in the Studio | `production.ts`, `main.ts` `playPass` | Played one pass at a time with `buildProgram(..., { passes: 1, from })`. |
 
@@ -111,13 +111,42 @@ A loop only repeats if every station that fills is emptied again: that is what `
 
 `carryTo` tries, in order: over at the height this route needs (`heightOver` looks only at what is
 under the tool's track), over at the cell's full clearance height, 15 cm higher, pulled in close to
-the base and turned, and by way of home. The first route `check` finds clean is used. If none is,
-it takes one that is at least reachable, so the issue reported is the collision. `home()` does the
-same with three routes. The checker (`touches`) is the only judge of what collides; the routes are
-just candidates.
+the base and turned, the same by a point half way round on each side of the base (one of them is
+the side a tall machine isn't on), and by way of home. Then all of those again coming down on the
+last leg instead of arriving high, for a small arm that can't hold its carry height far out. The
+first route `check` finds clean is used. If none is, it takes one that is at least reachable, so
+the issue reported is the collision. `home()` does the same with its own routes. The checker
+(`touches`) is the only judge of what collides; the routes are just candidates. A collision's
+`detail` names what touched what ("linear move: the forearm and CNC machine"), from `Aabb.name`.
+
+### Laying out stations (`celledit.ts`)
+
+A new station is only put where the arm can really work it. `settle()` solves the arm's pose at
+every slot, from down on a part to lifted clear above a full stack, every 25 mm, and checks its
+links against the other stations (with 30 mm to spare), the pedestal and the station's own frame;
+it also checks that the neighbours can still be worked with the new station there. A stack is
+lowered to the layers the arm can reach. `findSpot()` looks near the bearing asked for first, in
+every way the station can be fitted (`FITS`: turned a quarter, lowered, made smaller), and only then
+goes round the arm; the applied line says so when it lands on another side. Default sizes and wall
+heights scale with the arm's reach.
+
+`suit()` makes an empty station fit what is first put on it: laid out for that part, and grown
+(or slid a little in or out) to hold the number asked for, under the same checks.
+
+### Offline planner: more than one thing in a sentence
+
+- **Building:** `stationsToBuild()` reads every "a/an/another/two <station>" in a sentence, with
+  the side that follows it and "with N <parts>". "The table" still means the one already there.
+- **In turn:** jobs joined by "then" (`IN_TURN`) are planned one after another, each against the
+  cell as `after()` says the last one left it. A job that picks its parts as it runs (a loop,
+  palletizing) can only come last; the reply asks for the rest again.
+- **Words:** "them" is whatever isn't yet where it is going; "the red box" is one box.
 
 ### Arms
 
-UR5e, UR16e, UR20 and UR30 use UR's nominal kinematics with estimated link envelopes and are drawn
-procedurally (`robot.ts`). Check each on URSim before a real arm. Migration 0016 must be applied
+Every arm is drawn from UR's own link meshes (`public/models/<arm>.glb`, built by
+`scripts/ur-model.py`, which also measures the link envelopes in `arms.ts`). The UR20 and UR30
+meshes come under UR's graphical documentation terms, so `ArmSpec.notice` is shown wherever one
+is drawn. UR5e, UR16e, UR20 and UR30 use UR's nominal kinematics: check each on URSim before a
+real arm. `render.html?arm=UR20&joints=…` shows any arm alone in a pose. Migration 0016 must be applied
 before a robot of those models can be registered.
