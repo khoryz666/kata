@@ -1,4 +1,4 @@
-import { ID, type Color, type ObjectKind, type SceneDescription, type SceneLocation } from "../shared/plan.ts";
+import { ID, partOnly, type Color, type ObjectKind, type SceneDescription, type SceneLocation, type Selector } from "../shared/plan.ts";
 import { ARMS, isArmModel, type ArmModel } from "./arms.ts";
 import { REACH, currentArm, loadArm } from "./kinematics.ts";
 import { SCANNER_LIMITS, type ScannerSettings } from "./safety.ts";
@@ -61,6 +61,8 @@ export interface SignalDef {
   name: string;
   dir: "in" | "out";
   pin: number;
+  /** An input from a camera or sensor: on when the part at the pick position is like this. */
+  means?: Selector;
 }
 
 /** A named point for the tool, metres in the robot base frame (y up). */
@@ -242,6 +244,14 @@ export const DEFAULT_CELL: CellDefinition = {
   demo: true,
   // The Studio models its scanner zones: reduced speed, then a protective stop.
   safeguarding: "scanner",
+  // What the camera at the pick position tells the controller about each box.
+  signals: [
+    { name: "box_damaged", dir: "in", pin: 2, means: { condition: "damaged" } },
+    { name: "box_red", dir: "in", pin: 3, means: { color: "red" } },
+    { name: "box_yellow", dir: "in", pin: 4, means: { color: "yellow" } },
+    { name: "box_blue", dir: "in", pin: 5, means: { color: "blue" } },
+    { name: "box_green", dir: "in", pin: 6, means: { color: "green" } },
+  ],
   stations: [
     {
       id: "conveyor", kind: "conveyor", label: "Conveyor", labelMs: "Konveyor", labelZh: "传送带",
@@ -557,7 +567,7 @@ export class CellState {
         gripper: currentArm().gripper.kind === "vacuum" ? "vacuum plate (lifts by the top face)" : `two fingers, opening ${Math.round(currentArm().gripper.open * 1000)} mm`,
       },
       parts: Object.fromEntries(Object.entries(KINDS).map(([k, p]) => [k, { size_mm: [mm(p.w), mm(p.h), mm(p.d)] as [number, number, number], weight_kg: p.kg }])),
-      ...(current.signals?.length ? { signals: current.signals.map(({ name, dir }) => ({ name, dir })) } : {}),
+      ...(current.signals?.length ? { signals: current.signals.map(({ name, dir, means }) => ({ name, dir, ...(means ? { means } : {}) })) } : {}),
       ...(current.waypoints?.length ? { waypoints: current.waypoints.map((w) => w.name) } : {}),
       ...([...this.counters.keys()].some((k) => !k.startsWith("_"))
         ? { counters: Object.fromEntries([...this.counters].filter(([k]) => !k.startsWith("_"))) }
@@ -744,7 +754,10 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
       else if (g.dir !== "in" && g.dir !== "out") errors.push(`Signal ${g.name}: choose input or output.`);
       else if (!Number.isInteger(g.pin) || g.pin < 0 || g.pin > 7) errors.push(`Signal ${g.name}: the pin must be 0 to 7.`);
       else if (g.dir === "out" && g.pin === 0) errors.push(`Signal ${g.name}: output 0 is the gripper.`);
-      else signals.push({ name: g.name, dir: g.dir, pin: g.pin });
+      else {
+        const means = g.dir === "in" && g.means && typeof g.means === "object" ? partOnly(g.means) : null;
+        signals.push({ name: g.name, dir: g.dir, pin: g.pin, ...(means ? { means } : {}) });
+      }
     }
   }
   const waypoints: WaypointDef[] = [];
