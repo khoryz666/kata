@@ -55,6 +55,8 @@ export interface ArmSpec {
   visual: Record<string, [Xyz, Xyz]>;
   /** The arm's link meshes. If the file can't be loaded, robot.ts draws the arm from `links`. */
   mesh: string;
+  /** A notice the mesh's licence asks to have shown wherever the arm is drawn. */
+  notice?: string;
   /** Each moving link's mesh bounds in its own joint frame, [min, max] (measured from the GLB with the visual offsets). */
   links: Record<ArmLink, [Xyz, Xyz]>;
   /** The gripper Kata fits to this arm (see Gripper). */
@@ -95,6 +97,10 @@ function visual(shoulderOffset: number, elbowOffset: number, wrist1: number, wri
     wrist3: [wrist3, [HALF, 0, 0]],
   };
 }
+
+// The UR20 and UR30 meshes are "Graphical Documentation" under UR's own terms
+// (public/models/UR_GRAPHICAL_DOCUMENTATION_TERMS.txt), which ask for this notice.
+const UR_NOTICE = "© 2023 Universal Robots A/S. Use hereof is subject to Universal Robots A/S’ Terms and Conditions for Use of Graphical Documentation.";
 
 // Links the arms share: the UR16e has the UR10e's wrists, the UR30 the UR20's.
 const WRISTS_UR10E: Pick<Record<ArmLink, [Xyz, Xyz]>, "wrist1" | "wrist2" | "wrist3"> = {
@@ -204,6 +210,7 @@ export const ARMS: Record<ArmModel, ArmSpec> = {
     joints: chain(0.2363, 0.862, 0.7287, 0.201, 0.1593, 0.1543),
     visual: visual(0.26, 0.043, -0.0775, -0.0749, [0, 0, -0.07]),
     mesh: "/models/ur20.glb",
+    notice: UR_NOTICE,
     links: {
       upperarm: [[-0.94, -0.091, 0.128], [0.094, 0.09, 0.352]],
       forearm: [[-0.781, -0.076, -0.036], [0.078, 0.076, 0.148]],
@@ -223,6 +230,7 @@ export const ARMS: Record<ArmModel, ArmSpec> = {
     joints: chain(0.2363, 0.637, 0.5037, 0.201, 0.1593, 0.1543),
     visual: visual(0.26, 0.043, -0.0775, -0.0749, [0, 0, -0.07]),
     mesh: "/models/ur30.glb",
+    notice: UR_NOTICE,
     links: {
       upperarm: [[-0.715, -0.091, 0.128], [0.094, 0.09, 0.352]],
       forearm: [[-0.556, -0.076, -0.036], [0.078, 0.076, 0.148]],
