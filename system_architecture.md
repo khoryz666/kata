@@ -95,8 +95,14 @@ Read this before changing `shared/plan.ts`, `motion.ts`, `urscript.ts` or `celle
 - **Loops with no fixed count** (`forever`, `until <input>`): simulated pass after pass until the
   cell's `signature()` plus the arm's pose repeats. The commands between the two matching points
   become a real `while` loop. With no repeat inside `MAX_LOOPS` passes the export holds the passes
-  simulated and the note `loop_unrolled`. Routing by what a part *is* inside an exported loop needs
-  run-time pose tables; that is not built yet.
+  simulated and the note `loop_unrolled`.
+- **Loops that route parts** (`routedLoop`): a body of `if full → swap` guards, one pick by selector
+  and `if held … → place` routes is written as routines instead: `pick_<source>()`, one
+  `place_<station>_<n>()` for every place on every destination, a counter `n_<station>` each, and
+  the `held` tests read from input signals whose `means` equals the test. Every place routine starts
+  where the pick ends, finishes back over the pick position, and is checked with all the other
+  destinations full (the most that can be in its way). A `held` test with no matching input leaves
+  the loop to the repeat search, with the note `route_unmapped`.
 
 A loop only repeats if every station that fills is emptied again: that is what `swap` is for.
 `signature()` ignores object ids and (unless the body tests them) counters.
