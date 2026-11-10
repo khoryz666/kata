@@ -53,7 +53,7 @@ export interface SceneDescription {
   /** Every part kind this cell knows, with its size and weight. */
   parts?: Record<string, { size_mm: [number, number, number]; weight_kg: number }>;
   /** Named digital signals the program may read or drive. */
-  signals?: { name: string; dir: "in" | "out" }[];
+  signals?: { name: string; dir: "in" | "out"; means?: Selector }[];
   /** Named positions the arm can be sent to. */
   waypoints?: string[];
   counters?: Record<string, number>;
@@ -163,7 +163,8 @@ export type CellEdit =
   | { edit: "define_part"; kind: string; size_mm: [number, number, number]; weight_kg: number; shape?: "box" | "cylinder"; color?: string }
   | { edit: "add_objects"; kind: ObjectKind; at: string; count: number; color?: Color; fragile?: boolean; damaged?: boolean }
   | { edit: "remove_objects"; select: Selector }
-  | { edit: "add_signal"; name: string; dir: "in" | "out"; pin?: number }
+  /** means: for an input from a camera or sensor, what kind of part it reports ("this part is damaged", "this part is red"). */
+  | { edit: "add_signal"; name: string; dir: "in" | "out"; pin?: number; means?: Selector }
   | { edit: "add_waypoint"; name: string; xyz_mm: [number, number, number] };
 
 export const EDIT_KINDS = [
@@ -317,6 +318,7 @@ const EDIT_SCHEMA = {
     select: SELECTOR_SCHEMA,
     dir: { type: "string", enum: ["in", "out"] },
     pin: { type: "integer" },
+    means: SELECTOR_SCHEMA,
     xyz_mm: { type: "array", items: { type: "number" } },
   },
   required: ["edit"],
@@ -369,6 +371,13 @@ function cleanSelector(raw: unknown): Selector | null {
   if (r.state === "raw" || r.state === "finished") out.state = r.state;
   if (r.order === "front" || r.order === "top" || r.order === "nearest" || r.order === "farthest") out.order = r.order;
   return out;
+}
+
+/** What a selector says about the part itself, without where it is or which one to take. Null if it says nothing. */
+export function partOnly(sel: Selector | null | undefined): Selector | null {
+  if (!sel) return null;
+  const { at: _at, order: _order, ...part } = sel;
+  return Object.keys(part).length ? part : null;
 }
 
 function cleanCondition(raw: unknown, known: Known): Condition | null {
@@ -600,7 +609,8 @@ function cleanEdits(raw: unknown): CellEdit[] {
       }));
     } else if (r.edit === "remove_objects") out.push({ edit: "remove_objects", select: cleanSelector(r.select) ?? {} });
     else if (r.edit === "add_signal" && typeof r.name === "string" && ID.test(r.name) && (r.dir === "in" || r.dir === "out")) {
-      out.push(drop({ edit: "add_signal" as const, name: r.name, dir: r.dir, pin: int(r.pin, 0, 7) }));
+      const means = r.dir === "in" ? partOnly(cleanSelector(r.means)) : null;
+      out.push(drop({ edit: "add_signal" as const, name: r.name, dir: r.dir, pin: int(r.pin, 0, 7), means: means ?? undefined }));
     } else if (r.edit === "add_waypoint" && typeof r.name === "string" && ID.test(r.name) && triple(r.xyz_mm)) {
       out.push({ edit: "add_waypoint", name: r.name, xyz_mm: r.xyz_mm.map((v) => clamp(num(v), -3000, 3000)) as [number, number, number] });
     }
