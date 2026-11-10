@@ -4,15 +4,16 @@ import "../styles/site.css";
 import "../styles/studio.css";
 import { orbDots } from "../shared/orb.ts";
 import { initConsent } from "../site/consent.ts";
-import type { Lang, Plan } from "../shared/plan.ts";
-import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, type CellDefinition, type ObjectState } from "./cell.ts";
+import type { Condition, Lang, Plan, Selector, Step } from "../shared/plan.ts";
+import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition, type ObjectState } from "./cell.ts";
 import { isDemo } from "./demo.ts";
 import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
-import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "./motion.ts";
-import { plan, plannerMode, type PlannerMode } from "./planner.ts";
+import type { Joints, Pose } from "./kinematics.ts";
+import { HOME_JOINTS, buildProgram, describeIssue, endOf, type Program } from "./motion.ts";
+import { planChecked, plannerMode, type Checked, type PlannerMode } from "./planner.ts";
 import { initPhysics } from "./physics.ts";
 import { Player } from "./player.ts";
-import { BELT_SPEED, Production, type Cycle } from "./production.ts";
+import { BELT_SPEED, Tally, endlessLoop, feedSources } from "./production.ts";
 import { CellScene } from "./scene.ts";
 import { listen, speechSupported } from "./speech.ts";
 import { UNDO, planUndo, undoLang } from "./undo.ts";
@@ -46,6 +47,7 @@ const els = {
   kpis: $("kpis"),
   kpi: { rate: $("kpi-rate"), done: $("kpi-done"), rejected: $("kpi-rejected"), pallets: $("kpi-pallets") },
   safety: $("safety"),
+  io: $("io-chip"),
   follow: $<HTMLButtonElement>("tool-follow"),
   vision: $<HTMLButtonElement>("tool-vision"),
   labels: $<HTMLButtonElement>("tool-labels"),
@@ -71,11 +73,15 @@ let current: { plan: Plan; program: Program; instruction: string; start: CellSta
 let stopListening: (() => void) | null = null;
 // The cell as it was before the last plan that ran, for "undo".
 let lastBefore: CellState | null = null;
+// The cell as it was before the last change made to it by language, for "undo".
+let lastCell: { def: CellDefinition; state: CellState; key: string } | null = null;
+// The cell on screen: one of the built-in ones, or one built or changed by language.
+let cell: CellDefinition = DEFAULT_CELL;
 const touch = matchMedia("(pointer: coarse)").matches;
 const history: { role: "user" | "assistant"; text: string }[] = [];
-let production: Production | null = null;
+// A program that loops for ever, played one pass at a time: the loop, the tally, and where the arm is.
+let live: { again: Plan; tally: Tally; at?: { pose: Pose; joints: Joints } } | null = null;
 let stopRequested = false;
-const PRODUCE = /\b(run|start|begin)\s+(the\s+)?production\b|\bproduction mode\b|\b(jalankan|mulakan|mula)\s+pengeluaran\b|开始生产|运行生产/i;
 const STOP = /^\s*(stop|halt|stop production|berhenti|hentikan)\b|^\s*(停止|停)/i;
 
 // Render loop
@@ -89,6 +95,7 @@ requestAnimationFrame(function frame(now: number) {
   updateForce();
   scene.render(dt);
   updateSafety();
+  updateSignal();
   requestAnimationFrame(frame);
 });
 
@@ -182,55 +189,69 @@ async function send(instruction: string): Promise<void> {
   addUser(instruction);
   // On phones, drop the keyboard so the simulation is in view.
   if (touch) els.input.blur();
+  const done = () => {
+    busy = false;
+    els.send.disabled = false;
+  };
 
-  if (production) {
+  if (live) {
     if (STOP.test(instruction)) {
       stopRequested = true;
       addBot(UI[lang].stopping);
     } else addBot(UI[lang].busy);
-    busy = false;
-    els.send.disabled = false;
-    return;
-  }
-  if (PRODUCE.test(instruction)) {
-    startProduction(undoLang(instruction, lang));
-    busy = false;
-    els.send.disabled = false;
-    return;
+    return done();
   }
 
   const start = state.clone();
-  let result: Plan;
+  let result: Checked;
   if (UNDO.test(instruction)) {
     const l = undoLang(instruction, lang);
-    result = lastBefore ? planUndo(lastBefore, start, l) : planUndo(start, start, l);
+    if (lastCell) {
+      // The last thing done was a change to the cell itself: put the cell back.
+      const back = lastCell;
+      lastCell = null;
+      useCell(back.def, back.state, back.key);
+      if (l !== lang) setLang(l);
+      addBot(UI[lang].cellUndone);
+      return done();
+    }
+    const undo = lastBefore ? planUndo(lastBefore, start, l) : planUndo(start, start, l);
+    result = { plan: undo, program: undo.steps.length ? buildProgram(undo, start) : null, cell, start, applied: [], refused: [], retries: 0 };
   } else {
     const thinking = addBot(UI[lang].thinking, { thinking: true });
-    result = await plan({ instruction, scene: start.describe(), history: history.slice(-6) }, mode, () => {
-      if (isDemo) addBot(UI[lang].demoBusy);
-    });
+    result = await planChecked(
+      { instruction, scene: start.describe(), history: history.slice(-6), ...(current ? { program: current.plan.steps } : {}) },
+      mode,
+      { cell, state: start, edits: true },
+      () => {
+        if (isDemo) addBot(UI[lang].demoBusy);
+      },
+    );
     thinking.remove();
   }
+  const { plan: p, program } = result;
   history.push({ role: "user", text: instruction });
-  if (result.language !== lang) setLang(result.language);
+  if (p.language !== lang) setLang(p.language);
+  const tag = p.source === "offline" ? "offline planner" : undefined;
 
-  const tag = result.source === "offline" ? "offline planner" : undefined;
-  if (result.question || result.steps.length === 0) {
-    // Say why as well as what to do next, when the planner gives both.
-    const text = [result.reply, result.question].filter((t) => t && t.trim()).join(" ");
-    addBot(text, { tag });
-    history.push({ role: "assistant", text });
-    busy = false;
-    els.send.disabled = false;
-    return;
+  // The plan changed the cell itself: show the new cell before anything moves in it.
+  if (result.applied.length) {
+    lastCell = { def: cell, state: start, key: cellKey };
+    lastBefore = null;
+    useCell(result.cell, result.start, "custom");
   }
+  // Nothing it set out to do came off: its own account of the plan would only mislead.
+  const nothing = Boolean(p.cell_edits?.length) && !result.applied.length && !program;
+  const reply = nothing ? "" : [p.reply, p.question].filter((t) => t && t.trim()).join(" ");
+  if (reply) addBot(reply, { tag });
+  history.push({ role: "assistant", text: reply });
+  if (result.applied.length) addBot(`${UI[lang].cellUpdated} ${result.applied.join(". ")}.`);
+  const refused = [...result.refused, ...(p.refused ?? [])];
+  if (refused.length) addBot(`${UI[lang].notDone} ${refused.join(". ")}.`, { warn: true });
+  if (!program) return done();
 
-  addBot(result.reply, { tag });
-  history.push({ role: "assistant", text: result.reply });
-
-  const program = buildProgram(result, start);
   const script = toURScript(program, { instruction, generatedAt: new Date() });
-  current = { plan: result, program, instruction, start, script };
+  current = { plan: p, program, instruction, start: result.start, script };
   renderProgram();
 
   if (program.issues.length > 0) {
@@ -238,17 +259,33 @@ async function send(instruction: string): Promise<void> {
     player = null;
     scene.showPath(null);
     setPlayable(false);
+    return done();
+  }
+  if (p.source === "ai" && program.notes.includes("fragile_slow")) addBot(UI[lang].fragileSlow);
+  if (program.notes.includes("speed_capped")) addBot(UI[lang].speedCapped);
+  if (program.notes.includes("rerouted")) addBot(UI[lang].rerouted);
+  if (program.loop) addBot(UI[lang][program.loop.periodic ? "loopExact" : "loopPasses"].replace("{n}", String(program.loop.passes)));
+
+  const loop = endlessLoop(p);
+  if (loop) {
+    // It never ends, so it is played a pass at a time until someone says stop.
+    live = { again: loop.again, tally: new Tally() };
+    stopRequested = false;
+    lastBefore = null;
+    els.statsPanel.hidden = true;
+    els.kpis.hidden = false;
+    els.approve.disabled = true;
+    updateKpis();
+    scene.startFollow();
+    playPass(loop.first);
   } else {
     // The simulated result becomes the cell state the next instruction plans against.
-    lastBefore = start;
+    if (!result.applied.length) lastCell = null;
+    lastBefore = result.start;
     state = program.final;
     startPlayer();
-    if (result.source === "ai" && program.notes.includes("fragile_slow")) addBot(UI[lang].fragileSlow);
-    if (program.notes.includes("speed_capped")) addBot(UI[lang].speedCapped);
   }
-
-  busy = false;
-  els.send.disabled = false;
+  done();
 }
 
 function startPlayer(): void {
@@ -273,6 +310,50 @@ function startPlayer(): void {
   player.play();
 }
 
+const selectorText = (sel: Selector | undefined): string => {
+  const s = sel ?? {};
+  const what = [s.condition === "damaged" ? "damaged" : "", s.fragile ? "fragile" : "", s.state ?? "", s.color ?? "", (s.kind ?? "part").replace(/_/g, " ")].filter(Boolean).join(" ");
+  return s.at ? `${what} · ${LOCATION_BY_ID.get(s.at)?.label.toLowerCase() ?? s.at}` : what;
+};
+
+function conditionText(c: Condition): string {
+  const label = (id?: string) => (id ? LOCATION_BY_ID.get(id)?.label.toLowerCase() ?? id : "");
+  const text =
+    c.type === "input" ? `${c.signal} is ${c.is === false ? "off" : "on"}`
+    : c.type === "count" ? `${selectorText(c.select)} count ${c.cmp ?? ">="} ${c.value ?? 1}`
+    : c.type === "full" ? `${label(c.station)} is full`
+    : c.type === "empty" ? `${label(c.station)} is empty`
+    : c.type === "counter" ? `${c.name} ${c.cmp ?? ">="} ${c.value ?? 1}`
+    : `holding ${selectorText(c.select)}`;
+  return c.not ? `not (${text})` : text;
+}
+
+/** What one step does, in the words of the plan list. */
+function stepText(s: Step): [string, string] {
+  const label = (id: string) => LOCATION_BY_ID.get(id)?.label.toLowerCase() ?? id;
+  switch (s.op) {
+    case "home": return ["HOME", "home position"];
+    case "wait": return ["WAIT", `${s.seconds} s`];
+    case "machine": return ["CYCLE", `${s.station ? label(s.station) : "CNC"} · ${s.seconds} s, hatch shut`];
+    case "pick": return ["PICK", s.object ?? `next ${selectorText(s.select)}`];
+    case "place": return ["PLACE", `${label(s.location)}${s.slot !== undefined ? ` · slot ${s.slot + 1}` : ""}${s.yaw_deg ? ` · turned ${s.yaw_deg}°` : ""}`];
+    case "throw": return ["THROW", s.location ? `${s.style} into ${label(s.location)}` : `${s.style} throw · simulation only`];
+    case "toss": return ["TOSS", `${s.height.toFixed(1)} m up and catch`];
+    case "move": return ["MOVE", s.to ? label(s.to) : `to ${s.xyz_mm?.join(", ")} mm`];
+    case "set_speed": return ["SPEED", `${s.mm_s} mm/s`];
+    case "set_output": return ["OUTPUT", `${s.signal} ${s.value ? "on" : "off"}`];
+    case "pulse_output": return ["PULSE", `${s.signal} for ${s.seconds} s`];
+    case "wait_input": return ["WAIT FOR", `${s.signal} ${s.value ? "on" : "off"}${s.timeout_s ? ` · ${s.timeout_s} s limit` : ""}`];
+    case "message": return [s.popup ? "POPUP" : "LOG", s.text];
+    case "counter": return ["COUNT", s.set !== undefined ? `${s.name} = ${s.set}` : `${s.name} + ${s.add ?? 1}`];
+    case "repeat": return ["REPEAT", s.times ? `${s.times} times` : s.until ? `until ${conditionText(s.until)}` : "for ever"];
+    case "if": return ["IF", conditionText(s.condition)];
+    case "palletize": return ["PALLETIZE", `${label(s.from)} → ${label(s.to)}${s.layers ? ` · ${s.layers} layers` : ""}${s.interlock ? " · interlocked" : ""}${s.count ? ` · ${s.count} parts` : ""}`];
+    case "trace": return ["TRACE", `${s.shape} on ${label(s.station)}${s.signal ? ` · ${s.signal} on` : ""}`];
+    case "swap": return ["SWAP", `${label(s.station)}${s.signal ? ` · wait for ${s.signal}` : ""}`];
+  }
+}
+
 function renderProgram(): void {
   if (!current) return;
   const { plan: p, program, start, script } = current;
@@ -287,55 +368,54 @@ function renderProgram(): void {
   const at = new Map([...start.objects.values()].map((o) => [o.id, o.location]));
   let held: string | null = null;
 
+  const row = (top: number, depth: number, op: string, detail: string, numbered: boolean): HTMLLIElement => {
+    const li = document.createElement("li");
+    li.dataset.step = String(top);
+    if (issueSteps.has(top)) li.classList.add("issue");
+    if (depth) li.style.paddingLeft = `${depth * 1.1}rem`;
+    li.innerHTML = `<span class="n">${numbered ? String(top + 1).padStart(2, "0") : ""}</span><span class="op">${op}</span><span></span>`;
+    li.lastElementChild!.textContent = detail;
+    return li;
+  };
+  // Loops and conditions show what is inside them, indented under their own line.
+  const nested = (steps: Step[], top: number, depth: number): HTMLLIElement[] =>
+    steps.flatMap((s) => {
+      const [op, detail] = stepText(s);
+      const own = row(top, depth, op, detail, false);
+      if (s.op === "repeat") return [own, ...nested(s.body, top, depth + 1)];
+      if (s.op === "if") return [own, ...nested(s.then, top, depth + 1), ...(s.else?.length ? [row(top, depth, "ELSE", "", false), ...nested(s.else, top, depth + 1)] : [])];
+      return [own];
+    });
+
   els.steps.replaceChildren(
-    ...p.steps.map((s, i) => {
-      const li = document.createElement("li");
-      li.dataset.step = String(i);
-      if (issueSteps.has(i)) li.classList.add("issue");
-      let op = "";
-      let detail = "";
-      if (s.op === "home") {
-        op = "HOME";
-        detail = "home position";
-      } else if (s.op === "wait") {
-        op = "WAIT";
-        detail = `${s.seconds} s`;
-      } else if (s.op === "machine") {
-        op = "CYCLE";
-        detail = `CNC · ${s.seconds} s, hatch shut`;
-      } else if (s.op === "pick") {
-        const o = start.get(s.object)!;
-        op = "PICK";
+    ...p.steps.flatMap((s, i) => {
+      let [op, detail] = stepText(s);
+      if (s.op === "pick" && s.object && start.get(s.object)) {
         held = s.object;
-        detail = `${objectName(o)} · ${LOCATION_BY_ID.get(at.get(s.object)!)?.label.toLowerCase() ?? "floor"}`;
+        detail = `${objectName(start.get(s.object)!)} · ${LOCATION_BY_ID.get(at.get(s.object)!)?.label.toLowerCase() ?? "floor"}`;
       } else if (s.op === "throw") {
-        op = "THROW";
-        const into = s.location ? LOCATION_BY_ID.get(s.location)?.label.toLowerCase() : null;
-        detail = into ? `${s.style} into ${into}` : `${s.style} throw · simulation only`;
         if (held) at.set(held, s.location ?? "floor");
         held = null;
-      } else if (s.op === "toss") {
-        op = "TOSS";
-        detail = `${s.height.toFixed(1)} m up and catch`;
-      } else {
+      } else if (s.op === "place") {
         const r = releases.get(i);
-        const loc = LOCATION_BY_ID.get(s.location)!;
-        op = "PLACE";
+        const loc = LOCATION_BY_ID.get(s.location);
         if (held) at.set(held, s.location);
         held = null;
-        detail = loc.label.toLowerCase();
-        if (r && loc.slots > 1) detail += ` · slot ${r.slot + 1}`;
-        if (r && loc.max_layers > 1) detail += ` · layer ${r.layer + 1}`;
+        detail = loc?.label.toLowerCase() ?? s.location;
+        if (r && loc && loc.slots > 1) detail += ` · slot ${r.slot + 1}`;
+        if (r && loc && loc.max_layers > 1) detail += ` · layer ${r.layer + 1}`;
+        if (s.yaw_deg) detail += ` · turned ${s.yaw_deg}°`;
       }
-      li.innerHTML = `<span class="n">${String(i + 1).padStart(2, "0")}</span><span class="op">${op}</span><span></span>`;
-      li.lastElementChild!.textContent = detail;
-      return li;
+      const own = row(i, 0, op, detail, true);
+      if (s.op === "repeat") return [own, ...nested(s.body, i, 1)];
+      if (s.op === "if") return [own, ...nested(s.then, i, 1), ...(s.else?.length ? [row(i, 0, "ELSE", "", false), ...nested(s.else, i, 1)] : [])];
+      return [own];
     }),
   );
 
   els.script.textContent = script;
   els.json.textContent = JSON.stringify(
-    { reply: p.reply, language: p.language, steps: p.steps, max_speed_mm_s: p.max_speed_mm_s, planner: p.source },
+    { reply: p.reply, language: p.language, ...(p.cell_edits ? { cell_edits: p.cell_edits } : {}), steps: p.steps, max_speed_mm_s: p.max_speed_mm_s, planner: p.source },
     null,
     2,
   );
@@ -349,8 +429,8 @@ function renderProgram(): void {
 
 function objectName(o: ObjectState): string {
   if (o.kind === "crate") return "crate";
-  if (o.kind === "billet") return `billet ${o.id.split("_")[1]}`;
-  return `${o.fragile ? "fragile " : o.damaged ? "damaged " : ""}${o.color} box`;
+  if (o.kind === "box") return `${o.fragile ? "fragile " : o.damaged ? "damaged " : ""}${o.color} box`;
+  return `${o.kind.replace(/_/g, " ")} ${o.id.split("_").at(-1)}`;
 }
 
 function setStat(el: HTMLElement, text: string, ok?: boolean): void {
@@ -464,7 +544,7 @@ els.approve.addEventListener("click", () => {
 });
 
 els.reset.addEventListener("click", () => {
-  production = null;
+  live = null;
   els.kpis.hidden = true;
   els.statsPanel.hidden = false;
   scene.setBelt(0);
@@ -480,29 +560,78 @@ els.reset.addEventListener("click", () => {
   setPlayable(false);
   for (const el of Object.values(els.stats)) setStat(el, "–");
   history.length = 0;
-  addBot(UI[lang][onBench() ? "benchReset" : "reset"]);
+  scene.showTrace(null);
+  addBot(UI[lang][onBench() ? "benchReset" : cellKey === "custom" ? "customReset" : "reset"]);
 });
 
-// Cell and arm: the UR10e palletising cell or the UR3e bench, kept in the link (?cell=bench).
+// Cell and arm: the UR10e palletising cell, the UR3e bench, or a cell built or changed by
+// language ("custom", kept in this browser). The choice is kept in the link (?cell=bench).
 const CELLS: Record<string, CellDefinition> = { demo: DEFAULT_CELL, bench: BENCH_CELL };
+const CUSTOM_KEY = "kata.cell";
 const cellPick = document.querySelector<HTMLSelectElement>("#cell-pick")!;
-function chooseCell(key: string): void {
-  const def = CELLS[key] ?? DEFAULT_CELL;
-  cellPick.value = CELLS[key] ? key : "demo";
-  cellKey = cellPick.value;
+
+/** The cell this browser last built by language, if it is still a valid one. */
+function storedCell(): CellDefinition | null {
+  try {
+    return validateCell(JSON.parse(localStorage.getItem(CUSTOM_KEY) ?? "null")).cell;
+  } catch {
+    return null;
+  }
+}
+
+function listCustom(def: CellDefinition): void {
+  let option = cellPick.querySelector<HTMLOptionElement>('option[value="custom"]');
+  if (!option) {
+    option = document.createElement("option");
+    option.value = "custom";
+    cellPick.append(option);
+  }
+  option.textContent = `${def.name} · ${def.arm ?? "UR10e"} · yours`;
+}
+
+/** Puts a cell on screen with these contents, and clears what belonged to the last one. */
+function useCell(def: CellDefinition, contents: CellState, key: string): void {
+  cell = def;
+  cellKey = key;
+  if (key === "custom") {
+    listCustom(def);
+    try {
+      localStorage.setItem(CUSTOM_KEY, JSON.stringify(def));
+    } catch {
+      // Storage blocked: the cell lasts until the page reloads.
+    }
+  }
+  cellPick.value = key;
+  state = contents.clone();
+  scene.setCell(def, state);
+  scene.setRobot(HOME_JOINTS, 0.24);
+  scene.showPath(null);
+  scene.showTrace(null);
+  player = null;
+  current = null;
+  els.program.hidden = true;
+  setPlayable(false);
   setLang(lang);
-  scene.setCell(def, new CellState(def.objects));
   document.querySelector("#arm-chip")!.textContent = `Digital twin · ${def.arm ?? "UR10e"}`;
+  const url = new URL(location.href);
+  if (key === "demo") url.searchParams.delete("cell");
+  else url.searchParams.set("cell", key);
+  window.history.replaceState(null, "", url); // "history" here is the chat
+}
+
+function chooseCell(key: string): void {
+  const def = key === "custom" ? storedCell() : CELLS[key];
+  if (!def) return chooseCell("demo");
+  useCell(def, new CellState(def.objects), key);
+  lastCell = null;
   els.reset.click();
 }
 cellPick.addEventListener("change", () => {
   chooseCell(cellPick.value);
-  addBot(greeting());
-  const url = new URL(location.href);
-  if (cellPick.value === "demo") url.searchParams.delete("cell");
-  else url.searchParams.set("cell", cellPick.value);
-  window.history.replaceState(null, "", url); // "history" here is the chat
+  addBot(cellKey === "custom" ? cell.description : greeting());
 });
+const mine = storedCell();
+if (mine) listCustom(mine);
 const askedCell = new URLSearchParams(location.search).get("cell");
 if (askedCell && askedCell !== "demo") chooseCell(askedCell);
 
@@ -589,80 +718,70 @@ if (speechSupported()) {
 
 // Production ---------------------------------------------------------------
 
-function startProduction(l: Lang): void {
-  if (l !== lang) setLang(l);
-  production = new Production();
-  stopRequested = false;
-  lastBefore = null;
-  els.statsPanel.hidden = true;
-  els.kpis.hidden = false;
-  els.approve.disabled = true;
-  updateKpis();
-  addBot(UI[lang].productionStart);
-  history.push({ role: "assistant", text: UI[lang].productionStart });
-  scene.startFollow();
-  nextCycle();
-}
-
-function nextCycle(): void {
-  if (!production) return;
-  if (stopRequested) return finishProduction();
-  const rides = production.feed(state);
+/** Plays one pass of an endless program from the cell as it is, then the next, until told to stop. */
+function playPass(pass: Plan): void {
+  if (!live) return;
+  const rides = feedSources(state);
   if (rides.length) {
     scene.arrive(
       rides.map((r) => ({ ...r, toX: state.centre(r.id)[0] })),
       BELT_SPEED,
     );
   }
-  const cycle: Cycle | null = production.next(state);
-  if (!cycle || cycle.program.issues.length > 0) return finishProduction();
-  if (cycle.event) {
-    const names: Record<string, string> = { pallet_a: "Pallet A", pallet_b: "Pallet B" };
-    addBot(cycle.event === "reject_bin" ? UI[lang].binEmptied : UI[lang].swap.replace("{pallet}", names[cycle.event]));
+  const begin = state.clone();
+  const program = buildProgram(pass, begin, { passes: 1, from: live.at });
+  if (program.issues.length > 0) {
+    addBot(`${UI[lang].blocked} ${program.issues.map((i) => describeIssue(i, lang)).join(" ")}`, { warn: true });
+    return finishLive();
   }
-  const start = state.clone();
-  current = {
-    plan: cycle.plan,
-    program: cycle.program,
-    instruction: "production cycle",
-    start,
-    script: toURScript(cycle.program, { instruction: "production cycle", generatedAt: new Date() }),
-  };
-  renderProgram();
-  player = new Player(scene, cycle.program, start);
+  for (const seg of program.segments) {
+    if (seg.kind === "swap") addBot(UI[lang].swap.replace("{pallet}", LOCATION_BY_ID.get(seg.station)?.label ?? seg.station));
+  }
+  const first = !live.at;
+  player = new Player(scene, program, begin, live.at?.joints);
   player.rate = 1.6;
-  player.onStep = highlightStep;
   player.onEnd = () => {
-    state = cycle.program.final;
-    production?.record(cycle);
+    if (!live) return;
+    state = program.final;
+    live.tally.add(program);
+    live.at = endOf(program) ?? live.at;
     updateKpis();
-    nextCycle();
+    // The export is the whole checked program; one pass watched is enough to approve it.
+    if (first && current) els.approve.disabled = Boolean(current.plan.playground || current.program.issues.length);
+    if (stopRequested) finishLive();
+    else playPass(live.again);
   };
-  scene.showPath(cycle.program.path);
+  scene.showPath(program.path);
   setPlayable(true);
   player.play();
 }
 
-function finishProduction(): void {
-  const p = production;
-  production = null;
-  scene.stopFollow();
-  if (!p) return;
+function finishLive(): void {
+  const run = live;
+  live = null;
+  if (!run) return;
   const text = UI[lang].productionStop
-    .replace("{done}", String(p.stats.palletised))
-    .replace("{rejected}", String(p.stats.rejected))
-    .replace("{pallets}", String(p.stats.pallets))
-    .replace("{rate}", String(p.perHour));
+    .replace("{done}", String(run.tally.placed))
+    .replace("{rejected}", String(run.tally.rejected))
+    .replace("{pallets}", String(run.tally.swaps))
+    .replace("{rate}", String(run.tally.perHour));
   addBot(text);
   history.push({ role: "assistant", text });
+  // Back to home from wherever the last pass ended.
+  const begin = state.clone();
+  const home = buildProgram({ reply: "", language: lang, question: null, steps: [{ op: "home" }], max_speed_mm_s: 500, source: "offline" }, begin, { from: run.at });
+  player = new Player(scene, home, begin, run.at?.joints);
+  player.onEnd = () => scene.stopFollow();
+  scene.showPath(home.path);
+  player.play();
 }
 
 function updateKpis(): void {
-  if (!production) return;
-  els.kpi.rate.textContent = production.perHour ? String(production.perHour) : "–";
-  els.kpi.done.textContent = String(production.stats.palletised);
-  els.kpi.rejected.textContent = String(production.stats.rejected);
-  els.kpi.pallets.textContent = String(production.stats.pallets);
+  if (!live) return;
+  els.kpi.rate.textContent = live.tally.perHour ? String(live.tally.perHour) : "–";
+  els.kpi.done.textContent = String(live.tally.placed);
+  els.kpi.rejected.textContent = String(live.tally.rejected);
+  els.kpi.pallets.textContent = String(live.tally.swaps);
 }
 
 // Safety and view tools ----------------------------------------------------
@@ -682,6 +801,17 @@ function updateSafety(): void {
   els.safety.hidden = !text;
   els.safety.textContent = text;
   els.safety.dataset.zone = s.zone;
+}
+
+// The signal the program is driving or waiting on, as it plays.
+let shownSignal = "";
+function updateSignal(): void {
+  const g = player?.playing ? player.signal : null;
+  const text = !g ? "" : g.wait ? `Waiting for ${g.name}` : `${g.name} ${g.value ? "on" : "off"}`;
+  if (text === shownSignal) return;
+  shownSignal = text;
+  els.io.hidden = !text;
+  els.io.textContent = text;
 }
 
 const toggle = (button: HTMLButtonElement, apply: (on: boolean) => void) => {
@@ -746,6 +876,6 @@ plannerMode().then((m) => {
   els.mode.textContent = m === "ai" ? "AI planner online" : "Offline planner";
   els.mode.className = `chip ${m === "ai" ? "chip-twin" : "chip-offline"}`;
   const q = new URLSearchParams(location.search).get("q");
-  if (q) send(q.slice(0, 500));
+  if (q) send(q.slice(0, 2000));
 });
 
