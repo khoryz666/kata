@@ -14,6 +14,7 @@ import {
   FLOOR_Y,
   KINDS,
   LOCATIONS,
+  LOCATION_BY_ID,
   PALLET_SIZE,
   PARTS_TABLE,
   PEDESTAL_HEIGHT,
@@ -42,6 +43,20 @@ const RAW = new THREE.MeshStandardMaterial({ color: 0x8e959e, roughness: 0.62, m
 const MACHINED = new THREE.MeshStandardMaterial({ color: 0xdfe3e8, roughness: 0.18, metalness: 0.95 });
 const ANODISED = new THREE.MeshStandardMaterial({ color: 0xf26a1b, roughness: 0.3, metalness: 0.6 });
 
+/** The moving parts of one machine station, and where it stands. */
+interface MachineRig {
+  hatch: THREE.Mesh;
+  spindle: THREE.Mesh;
+  beacon: THREE.MeshStandardMaterial;
+  cutLight: THREE.PointLight;
+  at: { x: number; w: number; k: number };
+}
+
+/** Whether an object sits on a station of kind conveyor, whatever the station is called. */
+function onBelt(o: ObjectState): boolean {
+  return LOCATION_BY_ID.get(o.location)?.kind === "conveyor";
+}
+
 function tag(text: string, tone: "warn" | "bad" | "info"): CSS2DObject {
   const el = document.createElement("div");
   el.className = `cell-tag cell-tag--${tone}`;
@@ -68,14 +83,12 @@ export class CellScene {
   private readonly world = new THREE.Group();
   /** Everything built for the current cell's stations; replaced by setCell(). */
   private readonly fixtures = new THREE.Group();
-  private machineAt = { x: CNC.center[0], w: CNC.size[0], k: 1 };
+  /** Every machine in the cell, by station id; refilled by buildCell(). */
+  private readonly machines = new Map<string, MachineRig>();
   private readonly meshes = new Map<string, THREE.Object3D>();
   private readonly finishedParts = new Map<string, THREE.Object3D>();
   private path: THREE.Line | null = null;
-  private hatch: THREE.Mesh | null = null;
-  private spindle: THREE.Mesh | null = null;
-  private beacon: THREE.MeshStandardMaterial | null = null;
-  private cutLight: THREE.PointLight | null = null;
+  private trace: THREE.Mesh | null = null;
 
   // Moving belt
   private readonly beltTexture = beltTexture();
@@ -242,7 +255,8 @@ export class CellScene {
   /** Switches to another cell: its stations, labels and starting objects. */
   setCell(def: CellDefinition, state: CellState): void {
     loadCell(def);
-    if (currentArm().model !== this.robot.arm.model) this.swapArm();
+    // The gripper can differ per cell on the same arm, and it is part of the robot's model.
+    if (currentArm().model !== this.robot.arm.model || this.robot.arm.gripper.kind !== currentArm().gripper.kind) this.swapArm();
     this.buildCell(def);
     this.layZones();
     this.syncObjects(state);
@@ -253,11 +267,12 @@ export class CellScene {
     this.world.remove(this.robot.root);
     this.robot = new RobotModel(currentArm());
     this.world.add(this.robot.root);
-    const small = currentArm().reach < 1;
-    this.controls.minDistance = small ? 0.7 : 1.8;
-    this.controls.target.set(0, small ? 0.45 : 0.4, 0);
-    if (small) this.camera.position.set(1.05, 1.15, 1.3);
-    else this.camera.position.set(2.6, 2.45, 3.2);
+    // Reach 0.5 (UR3e) and 1.3 (UR10e) are the two framings drawn by hand; others lie on the line between.
+    const t = (currentArm().reach - 0.5) / 0.8;
+    const lerp = (a: number, b: number) => a + (b - a) * t;
+    this.controls.minDistance = lerp(0.7, 1.8);
+    this.controls.target.set(0, lerp(0.45, 0.4), 0);
+    this.camera.position.set(lerp(1.05, 2.6), lerp(1.15, 2.45), lerp(1.3, 3.2));
     this.controls.update();
   }
 
@@ -266,19 +281,21 @@ export class CellScene {
       this.fixtures.remove(child);
       child.traverse((m) => {
         if (m instanceof CSS2DObject) m.element.remove();
-        if (m instanceof THREE.Mesh) m.geometry.dispose();
+        if (m instanceof THREE.Mesh) {
+          m.geometry.dispose();
+          for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose();
+        }
+        if (m instanceof THREE.Light) m.dispose();
       });
     }
-    this.hatch = this.spindle = null;
-    this.beacon = null;
-    this.cutLight = null;
+    this.machines.clear();
     // Base pedestal, in every cell.
     const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
     const mount = currentArm().pedestal / 2;
     this.add(new THREE.Mesh(new THREE.CylinderGeometry(mount * 0.9, mount * 1.1, PEDESTAL_HEIGHT, 48), graphite), 0, -PEDESTAL_HEIGHT / 2, 0);
     if (def.demo) {
       this.addFixtures();
-      this.addMachine({ cx: CNC.center[0], cz: CNC.center[1], w: CNC.size[0], d: CNC.size[1], bed: -0.1, wallTop: CNC.wallTop });
+      this.addMachine("cnc", { cx: CNC.center[0], cz: CNC.center[1], w: CNC.size[0], d: CNC.size[1], bed: -0.1, wallTop: CNC.wallTop });
       return;
     }
     for (const st of def.stations) this.addStation(st);
@@ -321,7 +338,7 @@ export class CellScene {
         add(this, slab(0.035, rise - 0.04, 0.035, graphite), cx + lx * (w / 2 - 0.03), (top - 0.04 + FLOOR_Y) / 2, cz + lz * (d / 2 - 0.03));
       }
     } else if (st.kind === "machine") {
-      this.addMachine({ cx, cz, w, d, bed: top, wallTop: stationWallTop(st) });
+      this.addMachine(st.id, { cx, cz, w, d, bed: top, wallTop: stationWallTop(st) });
     }
 
     // Slot markers, so people can see where things will go.
@@ -338,6 +355,12 @@ export class CellScene {
     const label = new CSS2DObject(el);
     label.position.set(cx, Math.max(top, st.kind === "bin" || st.kind === "machine" ? stationWallTop(st) : top) + 0.12, cz + d / 2 + 0.05);
     this.fixtures.add(label);
+    if (st.source) {
+      // An endless supply: say what it keeps producing, next to the name.
+      const supply = tag(`∞ ${st.source.kind}`, "info");
+      supply.position.set(label.position.x + 0.2, label.position.y, label.position.z);
+      this.fixtures.add(supply);
+    }
 
     function add(scene: CellScene, mesh: THREE.Mesh, x: number, y: number, z: number) {
       return scene.add(mesh, x, y, z);
@@ -440,7 +463,7 @@ export class CellScene {
     }
   }
 
-  private addMachine(at: { cx: number; cz: number; w: number; d: number; bed: number; wallTop: number }): void {
+  private addMachine(id: string, at: { cx: number; cz: number; w: number; d: number; bed: number; wallTop: number }): void {
     const body = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.5, metalness: 0.4 });
     const trim = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.35, metalness: 0.6 });
     const glass = new THREE.MeshStandardMaterial({
@@ -454,7 +477,6 @@ export class CellScene {
     const { cx, cz, w, d, bed, wallTop } = at;
     // Vise, column and spindle are drawn for cell 1's 0.56 m machine and scale with smaller ones.
     const k = Math.min(1, w / 0.56);
-    this.machineAt = { x: cx, w, k };
     const add = this.add.bind(this);
     const slab = (sw: number, sh: number, sd: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), m);
 
@@ -493,11 +515,10 @@ export class CellScene {
     const spindle = new THREE.Mesh(new THREE.CylinderGeometry(spW / 2, (spW / 2) * (2 / 3), spH, 24), trim);
     spindle.position.set(spC[0] - headC[0], spC[1] - headC[1], spC[2] - headC[2]);
     arm.add(spindle);
-    this.spindle = spindle;
 
     // Sliding roof hatch: open while the arm loads, shut while cutting
-    this.hatch = add(slab(w, 0.012, d, glass), cx, wallTop + 0.006, cz);
-    this.hatch.castShadow = false;
+    const hatch = add(slab(w, 0.012, d, glass), cx, wallTop + 0.006, cz);
+    hatch.castShadow = false;
 
     // Status beacon on a base atop the front corner post, sized to the machine, and the glow of the cut
     // The light box holds base (bottom quarter) and lamp together; its height is 0.08·s.
@@ -505,28 +526,29 @@ export class CellScene {
     const lightBottom = parts.light.min[1];
     const s = (parts.light.max[1] - lightBottom) / 0.08;
     add(new THREE.Mesh(new THREE.CylinderGeometry(0.02 * s, 0.022 * s, 0.02 * s, 20), trim), lx, lightBottom + 0.01 * s, lz);
-    this.beacon = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.8 });
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.018 * s, 0.018 * s, 0.06 * s, 20), this.beacon), lx, lightBottom + 0.05 * s, lz);
-    this.cutLight = new THREE.PointLight(0xffb27a, 0, 0.9, 2);
-    this.cutLight.position.set(cx, bed + 0.12, cz);
-    this.fixtures.add(this.cutLight);
-    this.setMachine(1, 0, 0);
+    const beacon = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.8 });
+    add(new THREE.Mesh(new THREE.CylinderGeometry(0.018 * s, 0.018 * s, 0.06 * s, 20), beacon), lx, lightBottom + 0.05 * s, lz);
+    const cutLight = new THREE.PointLight(0xffb27a, 0, 0.9, 2);
+    cutLight.position.set(cx, bed + 0.12, cz);
+    this.fixtures.add(cutLight);
+    this.machines.set(id, { hatch, spindle, beacon, cutLight, at: { x: cx, w, k } });
+    this.setMachine(1, 0, 0, id);
   }
 
-  /** hatch: 1 open, 0 shut. spindle: 1 while cutting. */
-  setMachine(hatch: number, spindle: number, time: number): void {
-    const { x: cx, w, k } = this.machineAt;
-    if (this.hatch) this.hatch.position.x = cx - hatch * (w - 0.04);
-    if (this.spindle) {
-      this.spindle.position.y = (-0.13 - spindle * 0.1) * k;
-      this.spindle.rotation.y = time * 40 * spindle;
-    }
-    if (this.beacon) {
+  /** hatch: 1 open, 0 shut. spindle: 1 while cutting. With a station id it drives that machine, else all of them. */
+  setMachine(hatch: number, spindle: number, time: number, station?: string): void {
+    const rigs = station === undefined ? [...this.machines.values()] : [this.machines.get(station)];
+    for (const rig of rigs) {
+      if (!rig) continue;
+      const { x: cx, w, k } = rig.at;
+      rig.hatch.position.x = cx - hatch * (w - 0.04);
+      rig.spindle.position.y = (-0.13 - spindle * 0.1) * k;
+      rig.spindle.rotation.y = time * 40 * spindle;
       const colour = spindle ? 0xf26a1b : 0xffffff;
-      this.beacon.color.setHex(colour);
-      this.beacon.emissive.setHex(colour);
+      rig.beacon.color.setHex(colour);
+      rig.beacon.emissive.setHex(colour);
+      rig.cutLight.intensity = spindle ? 1.4 + Math.sin(time * 37) * 0.5 : 0;
     }
-    if (this.cutLight) this.cutLight.intensity = spindle ? 1.4 + Math.sin(time * 37) * 0.5 : 0;
   }
 
   /** Real lighting from a machine-shop HDRI, and textured boxes and crate. */
@@ -560,10 +582,12 @@ export class CellScene {
   }
 
   private makeObject(o: ObjectState): THREE.Object3D {
-    const k = KINDS[o.kind];
+    // A kind the cell no longer defines is drawn as a box rather than failing.
+    const k = KINDS[o.kind] ?? KINDS.box;
     const template = o.kind === "box" ? this.templates.box : o.kind === "crate" ? this.templates.crate : undefined;
     if (template) {
       const group = template.clone();
+      group.userData.kind = o.kind;
       if (o.kind === "box") {
         // Coloured strapping and a sticker keep each box's colour readable on cardboard.
         const colour = new THREE.MeshStandardMaterial({ color: BOX_COLORS[o.color ?? "red"], roughness: 0.55 });
@@ -594,13 +618,26 @@ export class CellScene {
       return group;
     }
     let mesh: THREE.Mesh;
-    if (o.kind === "billet") {
-      mesh = new THREE.Mesh(new THREE.CylinderGeometry(k.w / 2, k.w / 2, k.h, 32), RAW);
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(k.w / 2 + 0.002, k.w / 2 + 0.002, 0.018, 32), ANODISED);
-      band.position.y = k.h * 0.18;
-      band.visible = false;
-      mesh.add(band);
-      this.finishedParts.set(o.id, band);
+    if (o.kind !== "box" && o.kind !== "crate") {
+      // Billets and any part kind a cell defines. Bare metal unless the part has a colour of its own.
+      const tint = k.tint ? new THREE.Color(k.tint) : o.color ? new THREE.Color(BOX_COLORS[o.color]) : null;
+      const raw = tint ? new THREE.MeshStandardMaterial({ color: tint, roughness: 0.55, metalness: 0.1 }) : RAW;
+      const turned = k.shape === "cylinder";
+      mesh = new THREE.Mesh(turned ? new THREE.CylinderGeometry(k.w / 2, k.w / 2, k.h, 32) : new THREE.BoxGeometry(k.w, k.h, k.d), raw);
+      // sync swaps between these two as the part is machined
+      mesh.userData.raw = raw;
+      if (turned) {
+        const band = new THREE.Mesh(new THREE.CylinderGeometry(k.w / 2 + 0.002, k.w / 2 + 0.002, 0.018, 32), ANODISED);
+        band.position.y = k.h * 0.18;
+        band.visible = false;
+        mesh.add(band);
+        this.finishedParts.set(o.id, band);
+      }
+      if (o.fragile || o.damaged) {
+        const t = tag(o.fragile ? "Fragile" : "Damaged", o.fragile ? "warn" : "bad");
+        t.position.y = k.h / 2 + 0.06;
+        mesh.add(t);
+      }
     } else if (o.kind === "crate") {
       mesh = new THREE.Mesh(
         new THREE.BoxGeometry(k.w, k.h, k.d),
@@ -642,9 +679,20 @@ export class CellScene {
         mesh.add(dent);
       }
     }
+    mesh.userData.kind = o.kind;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     return mesh;
+  }
+
+  /** Takes an object's mesh out of the scene, with its labels. */
+  private dropMesh(id: string, mesh: THREE.Object3D): void {
+    this.world.remove(mesh);
+    mesh.traverse((m) => {
+      if (m instanceof CSS2DObject) m.element.remove();
+    });
+    this.meshes.delete(id);
+    this.finishedParts.delete(id);
   }
 
   /** Makes the object meshes match a cell state, adding and removing as needed. */
@@ -652,15 +700,15 @@ export class CellScene {
     this.lastState = state;
     for (const [id, mesh] of this.meshes) {
       if (state.objects.has(id)) continue;
-      this.world.remove(mesh);
-      mesh.traverse((m) => {
-        if (m instanceof CSS2DObject) m.element.remove();
-      });
-      this.meshes.delete(id);
-      this.finishedParts.delete(id);
+      this.dropMesh(id, mesh);
     }
     for (const o of state.objects.values()) {
       let mesh = this.meshes.get(o.id);
+      // The same id can come back as another kind when the cell is edited.
+      if (mesh && mesh.userData.kind !== o.kind) {
+        this.dropMesh(o.id, mesh);
+        mesh = undefined;
+      }
       if (!mesh) {
         mesh = this.makeObject(o);
         this.meshes.set(o.id, mesh);
@@ -668,16 +716,16 @@ export class CellScene {
       }
       mesh.position.set(...state.centre(o.id));
       if (o.location === "floor" && o.pose) mesh.quaternion.set(o.pose[3], o.pose[4], o.pose[5], o.pose[6]);
-      else mesh.rotation.set(0, 0, 0);
-      if (o.location === "conveyor" && this.arrivals.has(o.id)) this.applyRide(o.id, mesh);
+      else mesh.rotation.set(0, o.yaw ?? 0, 0);
+      if (onBelt(o) && this.arrivals.has(o.id)) this.applyRide(o.id, mesh);
       else {
         this.arrivals.delete(o.id);
         mesh.visible = true;
       }
-      if (o.kind === "billet") {
-        const band = this.finishedParts.get(o.id)!;
-        band.visible = Boolean(o.finished);
-        (mesh as THREE.Mesh).material = o.finished ? MACHINED : RAW;
+      if (o.kind !== "box" && o.kind !== "crate") {
+        const band = this.finishedParts.get(o.id);
+        if (band) band.visible = Boolean(o.finished);
+        (mesh as THREE.Mesh).material = o.finished ? MACHINED : (mesh.userData.raw as THREE.Material);
       }
     }
   }
@@ -729,6 +777,23 @@ export class CellScene {
     );
     this.path.computeLineDistances();
     this.world.add(this.path);
+  }
+
+  /** The path the tool actually took, as a bright bead in the robot base frame; null clears it. */
+  showTrace(points: [number, number, number][] | null): void {
+    if (this.trace) {
+      this.world.remove(this.trace);
+      this.trace.geometry.dispose();
+      (this.trace.material as THREE.Material).dispose();
+      this.trace = null;
+    }
+    if (!points || points.length < 2) return;
+    // Lines are one pixel wide in WebGL, so the bead is a thin tube, lifted a little clear of showPath's line.
+    // Tension 0 keeps the corners of a traced rectangle square.
+    const curve = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x, y + 0.004, z)), false, "catmullrom", 0);
+    const geometry = new THREE.TubeGeometry(curve, Math.min(2048, points.length * 2), 0.003, 6, false);
+    this.trace = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0xf26a1b }));
+    this.world.add(this.trace);
   }
 
   /** Boxes ride the belt from where they were to their new slot, new ones leaving the hood in turn. */
