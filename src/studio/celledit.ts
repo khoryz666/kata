@@ -166,7 +166,8 @@ function acceptsFor(cell: CellDefinition, e: Edit<"add_station">): string[] {
   const known = knownKinds(cell);
   const asked = (e.accepts ?? []).filter((k) => known.includes(k));
   const own = Object.keys(cell.parts ?? {});
-  const usual = e.kind === "table" || e.kind === "machine" ? ["billet", ...own] : known.filter((k) => k !== "billet");
+  // Tables and machines take small parts; everything else takes whatever the cell has.
+  const usual = e.kind === "table" || e.kind === "machine" ? ["billet", ...own] : known;
   const accepts = asked.length ? asked : usual;
   return e.source !== undefined && !accepts.includes(e.source) ? [...accepts, e.source] : accepts;
 }
@@ -349,7 +350,7 @@ function addObjects(cell: CellDefinition, e: Edit<"add_objects">): Outcome {
     }
   }
   if (!added) return no(`No room on ${st.label} for ${e.kind}`);
-  return ok(added < count ? `Added ${added} of ${count} ${e.kind} to ${st.label}; only ${added} fit` : `Added ${added} ${e.kind} to ${st.label}`);
+  return ok(added < count ? `Added ${added} of ${count} ${e.kind}s to ${st.label}; only ${added} fit` : `Added ${added} ${e.kind}${added === 1 ? "" : "s"} to ${st.label}`);
 }
 
 function removeObjects(cell: CellDefinition, e: Edit<"remove_objects">): Outcome {
