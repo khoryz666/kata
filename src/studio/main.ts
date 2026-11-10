@@ -264,7 +264,10 @@ async function send(instruction: string): Promise<void> {
   if (p.source === "ai" && program.notes.includes("fragile_slow")) addBot(UI[lang].fragileSlow);
   if (program.notes.includes("speed_capped")) addBot(UI[lang].speedCapped);
   if (program.notes.includes("rerouted")) addBot(UI[lang].rerouted);
-  if (program.loop) addBot(UI[lang][program.loop.periodic ? "loopExact" : "loopPasses"].replace("{n}", String(program.loop.passes)));
+  if (program.loop) {
+    const key = program.loop.routed ? "loopRouted" : program.loop.periodic ? "loopExact" : program.notes.includes("route_unmapped") ? "loopNeedsInputs" : "loopPasses";
+    addBot(UI[lang][key].replace("{n}", String(program.loop.passes)));
+  }
 
   const loop = endlessLoop(p);
   if (loop) {
