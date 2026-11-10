@@ -13,6 +13,9 @@ const LINKS = ["shoulder", "upperarm", "forearm", "wrist1", "wrist2", "wrist3"];
 const GRIPPER = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.45, metalness: 0.6 });
 const PAD = new THREE.MeshStandardMaterial({ color: 0x0e1116, roughness: 0.9 });
 const ACCENT = new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.4, metalness: 0.4 });
+// UR's light grey shell and blue joint caps, for arms drawn without a mesh.
+const SHELL = new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.38, metalness: 0.15 });
+const CAP = new THREE.MeshStandardMaterial({ color: 0x6fb1e0, roughness: 0.38, metalness: 0.15 });
 
 function place(obj: THREE.Object3D, xyz: [number, number, number], rpy: [number, number, number]): THREE.Object3D {
   obj.position.set(...xyz);
@@ -70,13 +73,19 @@ export class RobotModel {
     this.tip.position.z = ARM.tool;
     tool0.add(this.tip);
 
+    if (!arm.mesh) {
+      this.buildProcedural();
+      this.ready = Promise.resolve();
+      return;
+    }
+    const visual = arm.visual ?? {};
     this.ready = new GLTFLoader()
       .loadAsync(arm.mesh)
       .then((gltf) => {
-        for (const name of Object.keys(arm.visual)) {
+        for (const name of Object.keys(visual)) {
           const link = gltf.scene.getObjectByName(name);
           const mount = this.mounts.get(name);
-          const offset = arm.visual[name];
+          const offset = visual[name];
           if (!link || !mount) continue;
           place(link, offset[0], offset[1]);
           link.traverse((m) => {
@@ -93,6 +102,47 @@ export class RobotModel {
         }
       })
       .catch(() => undefined);
+  }
+
+  /**
+   * An arm without a mesh, drawn from its link envelopes (arms.ts `links`) in UR's look: a base
+   * and shoulder housing, a cylinder with a blue-capped drum at each end for the two long links,
+   * and a single blue-capped drum filling each wrist's envelope.
+   */
+  private buildProcedural(): void {
+    const { links, joints } = this.arm;
+    const d1 = joints[0].xyz[2];
+    const [uLo, uHi] = links.upperarm;
+    const shoulderR = ((uHi[1] - uLo[1]) / 2) * 1.1;
+    // Cylinders are drawn along y by three.js; these turn them onto the link's x or z axis.
+    const alongX = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, 32).rotateZ(Math.PI / 2);
+    const alongZ = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, 32).rotateX(Math.PI / 2);
+
+    /** A drum along z centred at (x, y) over the envelope's z range, with a blue cap on each face. */
+    const drum = (mount: THREE.Object3D, r: number, [x, y]: [number, number], [z0, z1]: [number, number]) => {
+      mount.add(part(alongZ(r, z1 - z0), SHELL, [x, y, (z0 + z1) / 2]));
+      for (const z of [z0, z1]) mount.add(part(alongZ(r * 0.7, 0.006), CAP, [x, y, z]));
+    };
+
+    this.mounts.get("base")!.add(part(alongZ(shoulderR, d1 * 0.6), SHELL, [0, 0, d1 * 0.3]));
+    this.mounts.get("shoulder")!.add(part(alongZ(shoulderR, d1 * 0.8), SHELL, [0, 0, 0]));
+
+    for (const name of ["upperarm", "forearm", "wrist1", "wrist2", "wrist3"] as const) {
+      const mount = this.mounts.get(name)!;
+      const [lo, hi] = links[name];
+      const halfY = (hi[1] - lo[1]) / 2;
+      const midY = (lo[1] + hi[1]) / 2;
+      const zRange: [number, number] = [lo[2], hi[2]];
+      if (name === "upperarm" || name === "forearm") {
+        const x0 = lo[0] + halfY;
+        const x1 = hi[0] - halfY;
+        mount.add(part(alongX(halfY * 0.8, x1 - x0), SHELL, [(x0 + x1) / 2, midY, (lo[2] + hi[2]) / 2]));
+        drum(mount, halfY, [x0, midY], zRange);
+        drum(mount, halfY, [x1, midY], zRange);
+      } else {
+        drum(mount, Math.min((hi[0] - lo[0]) / 2, halfY), [(lo[0] + hi[0]) / 2, midY], zRange);
+      }
+    }
   }
 
   /**
