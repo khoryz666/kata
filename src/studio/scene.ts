@@ -70,6 +70,7 @@ export class CellScene {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly labels = new CSS2DRenderer();
   private readonly scene = new THREE.Scene();
+  private readonly noticeEl = document.createElement("a");
   private readonly camera = new THREE.PerspectiveCamera(38, 1, 0.05, 50);
   private key?: THREE.DirectionalLight;
   private rim?: THREE.DirectionalLight;
@@ -158,6 +159,16 @@ export class CellScene {
       '<div class="vision__bar"><span class="vision__rec"></span>CAM 1 · Infeed vision</div><div class="vision__boxes"></div>';
     this.visionBoxes = this.visionEl.querySelector(".vision__boxes")!;
     host.append(this.visionEl);
+
+    // Inline, so the notice reads the same on every page that shows a cell.
+    this.noticeEl.className = "model-notice";
+    this.noticeEl.href = "/models/UR_GRAPHICAL_DOCUMENTATION_TERMS.txt";
+    this.noticeEl.target = "_blank";
+    this.noticeEl.rel = "noopener";
+    this.noticeEl.style.cssText =
+      "position:absolute;left:16px;bottom:var(--model-notice-bottom,12px);max-width:min(60%,430px);font-size:10px;line-height:1.35;color:rgba(255,255,255,0.55);text-decoration:none;z-index:1";
+    host.append(this.noticeEl);
+    this.showNotice();
 
     this.labels.domElement.className = "cell-labels";
     host.append(this.labels.domElement);
@@ -262,11 +273,18 @@ export class CellScene {
     this.syncObjects(state);
   }
 
+  /** The copyright line some arms' meshes must be shown with (arms.ts `notice`). */
+  private showNotice(): void {
+    this.noticeEl.textContent = this.robot.arm.notice ?? "";
+    this.noticeEl.hidden = !this.robot.arm.notice;
+  }
+
   /** Puts the arm in use on the pedestal and frames it: a UR3e cell is a bench, not a room. */
   private swapArm(): void {
     this.world.remove(this.robot.root);
     this.robot = new RobotModel(currentArm());
     this.world.add(this.robot.root);
+    this.showNotice();
     // Reach 0.5 (UR3e) and 1.3 (UR10e) are the two framings drawn by hand; others lie on the line between.
     const t = (currentArm().reach - 0.5) / 0.8;
     const lerp = (a: number, b: number) => a + (b - a) * t;
