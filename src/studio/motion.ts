@@ -16,6 +16,7 @@ const GRIP_TIME = 0.4;
 /** Conveyor belt speed, m/s, for timing feeds. */
 const BELT_SPEED = 0.45;
 const CLEARANCE = 0.08;
+const LINK_WORDS = { upperarm: "upper arm", forearm: "forearm", wrist1: "wrist", wrist2: "wrist", wrist3: "wrist" } as const;
 const EPS = 0.004;
 const G = 9.81;
 
@@ -273,11 +274,13 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     issues.push({ step, kind, detail });
   };
 
+  /** What the last pose that touched something was touching: "the forearm and Conveyor 1". */
+  let touching = "";
   const hit = (label: string) => {
     const key = `${step}:${label}`;
     if (!collided.has(key)) {
       collided.add(key);
-      issues.push({ step, kind: "collision", detail: label });
+      issues.push({ step, kind: "collision", detail: touching ? `${label}: ${touching}` : label });
     }
   };
 
@@ -287,12 +290,25 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     const opening = holding ? kindOf(held()!.kind).d : currentArm().gripper.open;
     const shapes: Aabb[] = [pointBox(tip), ...gripperBoxes(currentArm(), tip, opening)];
     if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind, tip.yaw));
-    if (shapes.some((s) => obstacles.some((o) => overlaps(s, o)))) return true;
+    const what = (o: Aabb) => o.name ?? "the cell";
+    for (let i = 0; i < shapes.length; i++) {
+      const o = obstacles.find((b) => overlaps(shapes[i], b));
+      if (!o) continue;
+      touching = `${holding && i === shapes.length - 1 ? holding : "the gripper"} and ${what(o)}`;
+      return true;
+    }
     // The links themselves: upper arm, forearm and wrists.
     const links = armBoxes(q);
-    if (links.some((l) => obstacles.some((o) => orientedOverlaps(l, o.min, o.max, EPS)))) return true;
+    for (const l of links) {
+      const o = obstacles.find((b) => orientedOverlaps(l, b.min, b.max, EPS));
+      if (!o) continue;
+      touching = `the ${LINK_WORDS[l.link]} and ${what(o)}`;
+      return true;
+    }
     const upper = links.find((l) => l.link === "upperarm")!;
-    return shapes.slice(1).some((s) => orientedOverlaps(upper, s.min, s.max, EPS));
+    if (!shapes.slice(1).some((s) => orientedOverlaps(upper, s.min, s.max, EPS))) return false;
+    touching = `${holding ? holding : "the gripper"} and the arm's own upper arm`;
+    return true;
   };
 
   interface Checked {
@@ -434,8 +450,9 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   /**
    * Takes the tool to (x, z) at a carry height, at least minY up. Tries routes in turn and uses
    * the first that is clean: straight over at the height this route needs, over at the cell's
-   * full clearance height, higher still, pulled in close to the base and turned, and by way of
-   * home. If none is, it takes one it can at least reach and the collision is reported.
+   * full clearance height, higher still, pulled in close to the base and turned (straight across,
+   * then each way round the base), and by way of home. If none is, it takes one it can at least
+   * reach and the collision is reported.
    */
   const carryTo = (x: number, z: number, yaw: number, minY: number): boolean => {
     const full = safeY();
@@ -449,13 +466,34 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     const [in0, in1]: [number, number][] = [[Math.cos(a0) * r, Math.sin(a0) * r], [Math.cos(a1) * r, Math.sin(a1) * r]];
     const round = Math.min(full, heightOver(in0, in1, [x, z]));
     const homeward = Math.min(full, heightOver([HOME.x, HOME.z], [x, z]));
+    // Each way round the base, by a point half way: one of them is the side a tall machine isn't on.
+    const turn = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+    const by = (sweep: number): Leg[] => {
+      const mid: [number, number] = [Math.cos(a0 + sweep / 2) * r, Math.sin(a0 + sweep / 2) * r];
+      const h = Math.min(full, heightOver(in0, mid, in1, [x, z]));
+      const y = Math.max(h, pose.y);
+      return [
+        ...rise(h),
+        { to: { x: in0[0], y, z: in0[1], yaw: pose.yaw }, linear: false },
+        { to: { x: mid[0], y, z: mid[1], yaw }, linear: false },
+        { to: { x: in1[0], y, z: in1[1], yaw }, linear: false },
+        { to: { x, y: Math.max(h, minY), z, yaw }, linear: false },
+      ];
+    };
     const routes: Leg[][] = [
       ...(local < full - 0.02 ? [over(local)] : []),
       over(full),
       over(full + 0.15),
       [...rise(round), { to: { x: in0[0], y: Math.max(round, pose.y), z: in0[1], yaw: pose.yaw }, linear: false }, { to: { x: in1[0], y: Math.max(round, pose.y), z: in1[1], yaw }, linear: false }, { to: { x, y: Math.max(round, minY), z, yaw }, linear: false }],
+      ...(Math.abs(turn) > 0.6 ? [by(turn), by(turn - Math.sign(turn) * 2 * Math.PI)] : []),
       [...rise(homeward), { to: { ...HOME, y: Math.max(homeward, HOME.y) }, linear: false }, { to: { x, y: Math.max(homeward, minY), z, yaw }, linear: false }],
     ];
+    // The same ways again, coming down on the last leg instead of arriving high: far out, a
+    // smaller arm can't hold the height it carried at closer in.
+    for (const legs of [...routes]) {
+      const last = legs[legs.length - 1];
+      if (last.to.y > minY + 1e-3) routes.push([...legs.slice(0, -1), { to: { x, y: minY, z, yaw }, linear: false }]);
+    }
     const usual = local < full - 0.02 ? 1 : 0;
     let chosen = routes.findIndex(clean);
     if (chosen > usual) notes.add("rerouted");
@@ -637,7 +675,20 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       { to: { x: in1[0], y: Math.max(h, HOME.y), z: in1[1], yaw: 0 }, linear: false },
       { to: HOME, linear: false },
     ];
-    const routes = [local, full, round];
+    // Each way round the base by a point half way, for something tall standing between.
+    const turn = Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+    const by = (sweep: number): Leg[] => {
+      const mid: [number, number] = [Math.cos(a0 + sweep / 2) * r, Math.sin(a0 + sweep / 2) * r];
+      const hy = Math.max(pose.y, Math.min(safeY(), heightOver(in0, mid, in1, [HOME.x, HOME.z])));
+      return [
+        ...(pose.y < hy - 1e-3 ? [{ to: { ...pose, y: hy }, linear: true }] : []),
+        { to: { x: in0[0], y: hy, z: in0[1], yaw: 0 }, linear: false },
+        { to: { x: mid[0], y: hy, z: mid[1], yaw: 0 }, linear: false },
+        { to: { x: in1[0], y: Math.max(hy, HOME.y), z: in1[1], yaw: 0 }, linear: false },
+        { to: HOME, linear: false },
+      ];
+    };
+    const routes = [local, full, round, ...(Math.abs(turn) > 0.6 ? [by(turn), by(turn - Math.sign(turn) * 2 * Math.PI)] : [])];
     let chosen = routes.findIndex(clean);
     if (chosen === 2) notes.add("rerouted");
     if (chosen < 0) chosen = reachable(full) ? 1 : Math.max(0, routes.findIndex(reachable));
@@ -1174,6 +1225,15 @@ export function endOf(program: Program): { pose: Pose; joints: Joints } | undefi
 
 export function describeIssue(issue: Issue, lang: Lang): string {
   const n = issue.step + 1;
+  // "linear move: the forearm and CNC machine" names what touched what.
+  const touching = issue.kind === "collision" ? issue.detail.split(": ")[1] : undefined;
+  if (touching) {
+    return {
+      en: `Step ${n}: ${touching} would touch, and I found no way round.`,
+      ms: `Langkah ${n} akan berlanggar (${touching}), dan tiada laluan lain ditemui.`,
+      zh: `第${n}步会发生碰撞（${touching}），也找不到绕开的路线。`,
+    }[lang];
+  }
   const text: Record<Issue["kind"], Record<Lang, string>> = {
     reach: {
       en: `Step ${n} is out of the arm's reach.`,
