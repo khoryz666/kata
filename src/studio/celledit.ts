@@ -404,7 +404,7 @@ function addSignal(cell: CellDefinition, e: Edit<"add_signal">): Outcome {
     pin = [2, 3, 4, 5, 6, 7].find((p) => !taken.has(p));
     if (pin === undefined) return no(`${e.name}: no free ${e.dir === "out" ? "output" : "input"} pin left`);
   }
-  const signal: SignalDef = { name: e.name, dir: e.dir, pin };
+  const signal: SignalDef = { name: e.name, dir: e.dir, pin, ...(e.means && e.dir === "in" ? { means: e.means } : {}) };
   cell.signals = [...signals, signal];
   return ok(`Added the ${e.dir === "out" ? "output" : "input"} signal ${e.name} on pin ${pin}`);
 }
