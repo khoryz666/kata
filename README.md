@@ -4,11 +4,21 @@ Kata is the first product of [Seventh Axis](https://seventh-axis.vercel.app). *K
 
 The marketing website lives in its own repository, [seventhaxisrobots/seventh-axis](https://github.com/seventhaxisrobots/seventh-axis).
 
+## What you can say
+
+- **Tasks:** "Stack the red boxes on pallet A, three high", "Tend the CNC", "Sort by colour".
+- **Loops and production:** "Do that five times", "Palletize the conveyor onto pallet A, two layers", "Run production". A loop that comes back to where it started exports as a real URScript loop.
+- **Signals:** "Wait for door closed, then turn on the lamp". Signals are named on the cell.
+- **Paths:** "Trace a zigzag on the parts table" for glue, sealant or inspection.
+- **The cell itself:** "New cell with a UR5e", "Add a pallet on the left", "Add 4 billets to the table", "Use a vacuum gripper".
+
+The simulator checks every move, goes round obstacles where it can, and sends what it can't fix back to the planner before you see it. `system_architecture.md` has the details.
+
 ## What's here
 
 | Path | What it is |
 | --- | --- |
-| `studio.html`, `src/studio/` | The Studio, Kata's planning and simulation workspace: the 3D cell, kinematics and inverse kinematics for the UR10e, motion planning with reach, clearance and payload checks, physics, the offline planner, URScript export. Also served as the public demo at `/studio` |
+| `studio.html`, `src/studio/` | The Studio, Kata's planning and simulation workspace: the 3D cell, kinematics for six UR arms, the program interpreter with reach, clearance and payload checks and route search, cell editing by language, physics, the offline planner, URScript export. Also served as the public demo at `/studio` |
 | `app.html`, `src/app/` | The app: workspaces, robots, cells, programs, runs and team, on Supabase |
 | `api/plan.ts` | Turns an instruction and the cell state into a structured plan with Gemini |
 | `api/approve.ts`, `src/shared/approval.ts` | Signs an approval for exactly one run of one program on one robot |
@@ -49,6 +59,6 @@ The Gemini planner works for anonymous visitors only under strict limits, and on
 
 ## Credits
 
-UR10e and UR3e meshes from [Universal Robots](https://github.com/UniversalRobots/Universal_Robots_ROS2_Description) (BSD-3-Clause, see `public/models/LICENSES.txt`); boxes, crate and lighting from [Poly Haven](https://polyhaven.com) (CC0). Physics by [Rapier](https://rapier.rs) (Apache-2.0). Typefaces: Barlow and Barlow Semi Condensed (SIL Open Font License).
+UR10e and UR3e meshes (the other arms are drawn from their dimensions) from [Universal Robots](https://github.com/UniversalRobots/Universal_Robots_ROS2_Description) (BSD-3-Clause, see `public/models/LICENSES.txt`); boxes, crate and lighting from [Poly Haven](https://polyhaven.com) (CC0). Physics by [Rapier](https://rapier.rs) (Apache-2.0). Typefaces: Barlow and Barlow Semi Condensed (SIL Open Font License).
 
 Proprietary. © 2026 Seventh Axis. All rights reserved.
