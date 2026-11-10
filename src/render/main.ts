@@ -5,6 +5,7 @@
 
 import { CellScene } from "../studio/scene.ts";
 import { BENCH_CELL, CellState } from "../studio/cell.ts";
+import { isArmModel } from "../studio/arms.ts";
 import { solveIK, type Joints } from "../studio/kinematics.ts";
 import { HOME_JOINTS } from "../studio/motion.ts";
 
@@ -22,6 +23,9 @@ if (q.has("w")) Object.assign(host.style, { width: `${q.get("w")}px`, height: `$
 const scene = new CellScene(host);
 // cell=bench shows the UR3e bench cell instead of cell 1.
 if (q.get("cell") === "bench") scene.setCell(BENCH_CELL, new CellState(BENCH_CELL.objects));
+// arm=UR20 shows that arm alone on an empty floor.
+const arm = q.get("arm");
+if (isArmModel(arm)) scene.setCell({ v: 1, name: arm, description: "", arm, stations: [], objects: [] }, new CellState([]));
 // place=box_r1:pallet_a:0:0,box_b1:pallet_a:1:0 moves objects before the shot.
 const state = CellState.initial();
 for (const spec of (q.get("place") ?? "").split(",").filter(Boolean)) {
@@ -36,6 +40,8 @@ if (q.has("reach")) {
   const [x, y, z, yaw] = nums("reach", [0.5, 0.3, 0.5, 0]);
   joints = solveIK({ x, y, z, yaw }) ?? HOME_JOINTS;
 }
+// joints=0,-1.2,1.4,-1.8,-1.57,0 poses the arm directly, in radians.
+if (q.has("joints")) joints = nums("joints", [...HOME_JOINTS]).slice(0, 6) as Joints;
 scene.setRobot(joints, Number(q.get("grip") ?? 0.2));
 
 scene.photo({
