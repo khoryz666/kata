@@ -74,7 +74,13 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     `# Simulated cycle time ${program.cycleTime.toFixed(1)} s, TCP speed capped at ${program.speed} mm/s.`,
     `# Safeguarding: ${SAFEGUARDING[safeguardingOf(currentCell())].label}.`,
     "# Review in simulation on the teach pendant before running on the arm.",
-    ...(looping ? ["# The loop below is one full round of the cell, every move of it checked; it repeats exactly."] : []),
+    ...(looping && !program.loop?.routed ? ["# The loop below is one full round of the cell, every move of it checked; it repeats exactly."] : []),
+    ...(program.loop?.routed
+      ? [
+          "# The loop below decides where each part goes from the cell's inputs, and counts what it has put where.",
+          "# Every place it can make was checked with the other stations full.",
+        ]
+      : []),
     ...(program.notes.includes("loop_unrolled")
       ? ["# NOTE: the loop never came back to a state it had been in, so this holds only the passes that were simulated."]
       : []),
@@ -161,6 +167,8 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
 
   // Loops and conditions indent what is inside them.
   let depth = 0;
+  // What each open block is, so its end knows whether it needs a filler line.
+  const open: string[] = [];
   const out = lines;
   const flush = (block: string[]) => {
     out.push(...block.splice(0).map((l) => (l ? "  ".repeat(depth) + l : l)));
@@ -170,11 +178,28 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     const lines: string[] = [];
     switch (c.kind) {
       case "loop":
+        open.push("loop");
         lines.push("", c.until ? `  while not (${reads(c.until.pin, c.until.value)}):  # until ${c.until.name}` : "  while (True):");
         flush(lines);
         depth++;
         break;
+      case "def":
+        open.push("def");
+        lines.push("", `  def ${c.name}():`);
+        flush(lines);
+        depth++;
+        break;
+      case "when":
+        open.push("when");
+        lines.push(`  if ${c.expr}:${c.note ? `  # ${c.note}` : ""}`);
+        flush(lines);
+        depth++;
+        break;
+      case "raw":
+        lines.push(`  ${c.text}`);
+        break;
       case "if":
+        open.push("if");
         lines.push(`  if ${reads(c.pin, c.value)}:  # ${c.name}`);
         flush(lines);
         depth++;
@@ -185,13 +210,15 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
         flush(lines);
         depth++;
         break;
-      case "end":
-        // A body can't be empty, and a loop must let the controller breathe.
-        lines.push("  sync()");
+      case "end": {
+        // A loop must let the controller breathe, and an input condition may have an empty side.
+        const block = open.pop();
+        if (block === "loop" || block === "if") lines.push("  sync()");
         flush(lines);
         depth--;
         lines.push("  end");
         break;
+      }
       case "set_out":
         lines.push(`  set_standard_digital_out(${c.pin}, ${c.value ? "True" : "False"})  # ${c.name} ${c.value ? "on" : "off"}`);
         break;
