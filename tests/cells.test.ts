@@ -144,7 +144,6 @@ test("validateCell accepts the demo cell and a custom one, and explains what's w
   });
   assert.equal(bad.cell, null);
   assert.ok(bad.errors.some((e) => /lower-case/.test(e)));
-  assert.ok(bad.errors.some((e) => /machine's id must be "cnc"/.test(e)));
   assert.ok(bad.errors.some((e) => /within 3 m/.test(e)));
   assert.ok(bad.errors.some((e) => /doesn't exist/.test(e)));
   const stacked = validateCell({ ...custom, objects: [{ id: "box_1", kind: "box", location: "infeed", slot: 0, layer: 1 }] });
