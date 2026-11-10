@@ -107,7 +107,8 @@ test("remove_objects with a colour removes only that colour", () => {
 });
 
 test("add_signal takes the lowest free pin per direction and refuses duplicates", () => {
-  const r = applyCellEdits(DEFAULT_CELL, [
+  const { signals: _, ...bare } = DEFAULT_CELL;
+  const r = applyCellEdits(bare, [
     { edit: "add_signal", name: "alarm", dir: "out" },
     { edit: "add_signal", name: "lamp", dir: "out" },
     { edit: "add_signal", name: "door", dir: "in" },
