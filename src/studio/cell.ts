@@ -376,7 +376,10 @@ export function loadCell(def: CellDefinition): void {
   }
   FIXTURES.length = 0;
   const mount = currentArm().pedestal;
-  FIXTURES.push(...def.stations.flatMap(stationFixtures), slab(0, 0, mount, mount, FLOOR_Y, 0) /* pedestal */);
+  FIXTURES.push(
+    ...def.stations.flatMap((st) => stationFixtures(st).map((a) => ({ ...a, name: st.label }))),
+    { ...slab(0, 0, mount, mount, FLOOR_Y, 0), name: "the pedestal" },
+  );
 }
 
 export interface Aabb {
@@ -384,6 +387,8 @@ export interface Aabb {
   max: [number, number, number];
   /** Stands beside the arm's path (a machine's column and spindle head): it blocks moves but doesn't set the carry height. */
   beside?: boolean;
+  /** What it is, for saying what the arm ran into: a station's label or an object's id. */
+  name?: string;
 }
 
 /** How far a slot is from the robot's base axis, m. */
@@ -543,7 +548,7 @@ export class CellState {
 
   aabb(id: string): Aabb {
     const o = this.objects.get(id)!;
-    return aabbAt(this.centre(id), o.kind, o.yaw ?? 0);
+    return { ...aabbAt(this.centre(id), o.kind, o.yaw ?? 0), name: id };
   }
 
   /** Static geometry plus every object except the ones listed. */
