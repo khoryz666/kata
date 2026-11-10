@@ -1,6 +1,6 @@
-import { CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
-import { currentArm, forward, heldCentreY, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
-import { HOME_JOINTS, type Program, type Segment } from "./motion.ts";
+import { BOX, CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
+import { HOME_JOINTS, currentArm, forward, heldCentreY, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import type { Program, Segment } from "./motion.ts";
 import { SETTLE, wrenchAt, type Wrench } from "./forces.ts";
 import { progress } from "./profile.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
@@ -22,6 +22,8 @@ export class Player {
   rate = 1;
   onStep: (step: number | null) => void = () => {};
   onEnd: () => void = () => {};
+  /** The signal being driven or waited for at this moment, for the readout. */
+  signal: { name: string; value: boolean; wait: boolean } | null = null;
 
   private readonly starts: number[] = [];
   private readonly jointsBefore: Joints[] = [];
@@ -31,9 +33,11 @@ export class Player {
     private readonly scene: CellScene,
     private readonly program: Program,
     private readonly start: CellState,
+    /** Where the arm is when the program begins: home, or where the last one left it. */
+    private readonly from: Joints = HOME_JOINTS,
   ) {
     let t = 0;
-    let joints = HOME_JOINTS;
+    let joints = from;
     for (const seg of program.segments) {
       this.starts.push(t);
       this.jointsBefore.push(joints);
@@ -74,7 +78,12 @@ export class Player {
     // Fully open for the arm in use (its gripper's stroke).
     const OPEN = currentArm().gripper.open;
     let gripper = OPEN;
-    let joints = HOME_JOINTS;
+    let joints = this.from;
+    // Which machine is busy, the signal being driven or waited for, and the bead of a traced path so far.
+    let machine: string | undefined;
+    let signal: { name: string; value: boolean; wait: boolean } | null = null;
+    const bead: [number, number, number][] = [];
+    const dOf = (id: string) => (KINDS[state.get(id)?.kind ?? "box"] ?? BOX).d;
     let step: number | null = null;
     let hatch = 1;
     let spindle = 0;
@@ -92,19 +101,29 @@ export class Player {
       joints = this.jointsAt(seg, i, p);
 
       if (seg.kind === "grip") {
-        const closed = KINDS[state.get(seg.object)!.kind].d;
+        const closed = dOf(seg.object);
         gripper = OPEN + (closed - OPEN) * ease(p);
         held = seg.object;
       } else if (seg.kind === "release") {
-        const closed = KINDS[state.get(seg.object)!.kind].d;
+        const closed = dOf(seg.object);
         gripper = closed + (OPEN - closed) * ease(p);
         if (p > 0.5) {
-          state.move(seg.object, seg.location, seg.slot, seg.layer);
+          state.move(seg.object, seg.location, seg.slot, seg.layer, seg.yaw ?? 0);
           held = null;
         }
+      } else if (seg.kind === "supply") {
+        state.objects.set(seg.object.id, { ...seg.object });
+      } else if (seg.kind === "swap") {
+        if (p >= 0.5) state.swap(seg.station);
+      } else if (seg.kind === "io") {
+        signal = p < 1 ? { name: seg.signal, value: seg.value, wait: seg.wait } : null;
+      } else if (seg.kind === "movel" && seg.bead) {
+        if (!bead.length) bead.push([seg.from.x, seg.from.y, seg.from.z]);
+        const e = seg.ramp > 0 ? progress(seg, p * seg.duration) : p;
+        bead.push([seg.from.x + (seg.to.x - seg.from.x) * e, seg.from.y + (seg.to.y - seg.from.y) * e, seg.from.z + (seg.to.z - seg.from.z) * e]);
       } else if (seg.kind === "throw") {
         const t = p * seg.duration;
-        const closed = KINDS[state.get(seg.object)!.kind].d;
+        const closed = dOf(seg.object);
         gripper = closed + (OPEN - closed) * ease(Math.min(1, t / 0.12));
         held = null;
         if (seg.frames) {
@@ -125,12 +144,12 @@ export class Player {
         const inAir = t > launch && t < launch + seg.flight;
         const dip = t < launch ? Math.sin((t / launch) * Math.PI) * 0.05 : t > launch + seg.flight ? Math.sin(((t - launch - seg.flight) / 0.18) * Math.PI) * 0.05 : 0;
         joints = solveIK({ ...seg.at, y: seg.at.y - Math.max(0, dip) }) ?? joints;
-        const closed = KINDS[state.get(seg.object)!.kind].d;
+        const closed = dOf(seg.object);
         gripper = inAir ? Math.max(closed, OPEN * 0.75) : closed;
         if (inAir) {
           const f = t - launch;
           const vy = Math.sqrt(2 * G * seg.height);
-          const h = KINDS[state.get(seg.object)!.kind].h;
+          const h = (KINDS[state.get(seg.object)!.kind] ?? BOX).h;
           const y = heldCentreY(seg.at.y, h) + vy * f - (G * f * f) / 2;
           airborne = { id: seg.object, pos: [seg.at.x, y, seg.at.z], yaw: f * 5, pitch: (f / seg.flight) * Math.PI * 2 };
         }
@@ -148,14 +167,17 @@ export class Player {
         const close = Math.min(HATCH_TIME, seg.duration / 3);
         hatch = t < close ? 1 - ease(t / close) : t > seg.duration - close ? ease((t - (seg.duration - close)) / close) : 0;
         spindle = t > close && t < seg.duration - close ? 1 : 0;
-        if (p >= 1) state.finish(seg.object);
+        machine = seg.station;
+        if (p >= 1) for (const o of state.objects.values()) if (o.location === seg.station) o.finished = true;
       }
     }
     if (this.time >= this.duration) step = null;
 
     this.scene.setRobot(joints, gripper);
-    this.scene.setMachine(hatch, spindle, this.time);
+    this.scene.setMachine(hatch, spindle, this.time, machine);
     this.scene.syncObjects(state);
+    this.scene.showTrace(bead.length > 1 ? bead : null);
+    this.signal = signal;
     for (const [id, x] of riding) {
       const [, y, z] = state.centre(id);
       this.scene.placeObject(id, [x, y, z]);
@@ -165,7 +187,7 @@ export class Player {
       else this.scene.placeObject(airborne.id, airborne.pos, airborne.yaw, airborne.pitch);
     } else if (held) {
       const tip = forward(joints);
-      const h = KINDS[state.get(held)!.kind].h;
+      const h = (KINDS[state.get(held)!.kind] ?? BOX).h;
       this.scene.placeObject(held, [tip.x, heldCentreY(tip.y, h), tip.z], tip.yaw);
     }
     if (step !== this.lastStep) {
