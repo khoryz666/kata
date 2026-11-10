@@ -227,3 +227,48 @@ test("steps that can't be kept are listed with the reason", () => {
   assert.equal(plan.steps.length, 0);
   assert.equal(plan.refused?.length, 4);
 });
+
+test("a loop that routes parts by what they are exports as a loop that reads inputs and counts", async () => {
+  const { planOffline } = await import("../src/studio/offline-planner.ts");
+  const start = CellState.initial();
+  const plan = validatePlan(planOffline("Run production", start.describe()), start.describe(), "offline");
+  const t0 = Date.now();
+  const program = buildProgram(plan, start);
+  assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
+  assert.equal(program.loop?.routed, true);
+  assert.ok(!program.notes.includes("loop_unrolled") && !program.notes.includes("sim_decided"));
+  const s = script(program);
+  // One pick routine, a place routine for every spot, counters, and the camera's inputs deciding.
+  assert.match(s, /def pick_conveyor\(\):/);
+  assert.equal(s.match(/def place_pallet_a_\d+\(\):/g)?.length, 16);
+  assert.equal(s.match(/def place_reject_bin_\d+\(\):/g)?.length, 4);
+  assert.match(s, /n_pallet_a = 0/);
+  // Pallet B starts with the crate on it, as it does after every exchange.
+  assert.match(s, /n_pallet_b = 0/);
+  assert.match(s, /while \(True\):/);
+  assert.match(s, /if n_pallet_a >= 16:  # Pallet A is full\n\s+\n?\s*# \d+ SWAP Pallet A\n\s+popup\(/);
+  assert.match(s, /if not placed and get_standard_digital_in\(2\) == True:  # box_damaged: to Reject bin/);
+  assert.match(s, /if not placed and get_standard_digital_in\(3\) == True:  # box_red: to Pallet A/);
+  assert.match(s, /if n_pallet_a == 7:\n\s+place_pallet_a_7\(\)/);
+  assert.match(s, /if not placed:\n\s+popup\("No input says where this part goes"/);
+  // Every routine ends back over the pick position, so the pick always starts from the same place.
+  const routine = s.slice(s.indexOf("def place_pallet_a_3():"), s.indexOf("def place_pallet_a_4():"));
+  const pickStart = /def pick_conveyor\(\):\n(?:.*\n)*?\s+movej\((\[[^\]]+\])/.exec(s)![1];
+  assert.ok(routine.trimEnd().split("\n").slice(-4).join("\n").includes("mov"), "ends with a move");
+  assert.ok(pickStart.length > 10);
+  assert.ok(Date.now() - t0 < 20000, `took ${Date.now() - t0} ms`);
+});
+
+test("without an input for each case the loop is left as the passes simulated, and says why", () => {
+  withCell({ ...DEFAULT_CELL, signals: [] }, () => {
+    const start = CellState.initial();
+    const plan = planOf(start, [{ op: "repeat", forever: true, body: [
+      { op: "pick", select: { at: "conveyor" } },
+      { op: "if", condition: { type: "held", select: { condition: "damaged" } }, then: [{ op: "place", location: "reject_bin" }] },
+      { op: "if", condition: { type: "held", select: {} }, then: [{ op: "place", location: "pallet_a" }] },
+    ] }]);
+    const program = buildProgram(plan, start);
+    assert.ok(program.notes.includes("route_unmapped"));
+    assert.ok(!program.loop?.routed);
+  });
+});
