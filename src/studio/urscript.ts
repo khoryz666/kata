@@ -59,9 +59,14 @@ export function maxLinearSpeed(script: string): number {
   return max;
 }
 
+/** A digital input compared with the value that is being waited or tested for. */
+const reads = (pin: number, value: boolean) => `get_standard_digital_in(${pin}) == ${value ? "True" : "False"}`;
+
 export function toURScript(program: Program, meta: ScriptMeta): string {
   const { kind, partInput } = currentArm().gripper;
   const vacuum = kind === "vacuum";
+  const counters = [...new Set(program.commands.flatMap((c) => (c.kind === "counter" ? [c.name] : [])))];
+  const looping = program.commands.some((c) => c.kind === "loop");
   const lines = [
     "# Seventh Axis program",
     `# Generated ${meta.generatedAt.toISOString()} from:`,
@@ -69,6 +74,16 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     `# Simulated cycle time ${program.cycleTime.toFixed(1)} s, TCP speed capped at ${program.speed} mm/s.`,
     `# Safeguarding: ${SAFEGUARDING[safeguardingOf(currentCell())].label}.`,
     "# Review in simulation on the teach pendant before running on the arm.",
+    ...(looping ? ["# The loop below is one full round of the cell, every move of it checked; it repeats exactly."] : []),
+    ...(program.notes.includes("loop_unrolled")
+      ? ["# NOTE: the loop never came back to a state it had been in, so this holds only the passes that were simulated."]
+      : []),
+    ...(program.notes.includes("branch_unchecked")
+      ? ["# NOTE: one side of an input condition moves parts; the moves after it were checked for the other side only."]
+      : []),
+    ...(program.notes.includes("sim_decided")
+      ? ["# NOTE: some decisions (counts, full or empty stations, what a part is) were made in simulation, not read from sensors."]
+      : []),
     "",
     "def seventh_axis_program():",
     `  set_tcp(p[0, 0, ${fmt(ARM.tool)}, 0, 0, 0])`,
@@ -77,6 +92,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     `  a_lin = ${LIN_ACCEL}  # m/s^2`,
     `  a_joint = ${JOINT_ACCEL}  # rad/s^2`,
     `  v_joint = ${JOINT_SPEED}  # rad/s`,
+    ...counters.map((name) => `  global c_${name} = 0`),
     "",
     "",
     `  # Force/torque: the ${currentArm().model}'s built-in flange sensor. Strict on a real arm; on URSim`,
@@ -119,6 +135,19 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "    end",
     "    return False",
     "  end",
+    "  # Wait for an input; with a limit, stop the program if it never comes.",
+    "  def wait_in(n, value, limit, name):",
+    "    waited = 0",
+    "    while get_standard_digital_in(n) != value:",
+    "      sync()",
+    "      waited = waited + get_steptime()",
+    "      if limit > 0 and waited > limit:",
+    "        textmsg(str_cat(name, \": no signal in time\"))",
+    "        popup(str_cat(name, \": no signal in time\"), title=\"Seventh Axis\", error=True, blocking=False)",
+    "        halt",
+    "      end",
+    "    end",
+    "  end",
     "  # Mass in the gripper from the force since the sensor was zeroed at the grip.",
     "  def weighed_kg():",
     "    sleep(0.3)",
@@ -130,9 +159,51 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "  movej(home, a=a_joint, v=v_joint)",
   ];
 
+  // Loops and conditions indent what is inside them.
+  let depth = 0;
+  const out = lines;
+  const flush = (block: string[]) => {
+    out.push(...block.splice(0).map((l) => (l ? "  ".repeat(depth) + l : l)));
+  };
   for (let i = 0; i < program.commands.length; i++) {
     const c = program.commands[i];
+    const lines: string[] = [];
     switch (c.kind) {
+      case "loop":
+        lines.push("", c.until ? `  while not (${reads(c.until.pin, c.until.value)}):  # until ${c.until.name}` : "  while (True):");
+        flush(lines);
+        depth++;
+        break;
+      case "if":
+        lines.push(`  if ${reads(c.pin, c.value)}:  # ${c.name}`);
+        flush(lines);
+        depth++;
+        break;
+      case "else":
+        depth--;
+        lines.push("  else:");
+        flush(lines);
+        depth++;
+        break;
+      case "end":
+        // A body can't be empty, and a loop must let the controller breathe.
+        lines.push("  sync()");
+        flush(lines);
+        depth--;
+        lines.push("  end");
+        break;
+      case "set_out":
+        lines.push(`  set_standard_digital_out(${c.pin}, ${c.value ? "True" : "False"})  # ${c.name} ${c.value ? "on" : "off"}`);
+        break;
+      case "wait_in":
+        lines.push(`  wait_in(${c.pin}, ${c.value ? "True" : "False"}, ${c.timeout ?? 0}, "${c.name}")`);
+        break;
+      case "popup":
+        lines.push(c.blocking ? `  popup("${c.text}", title="Seventh Axis", blocking=True)` : `  textmsg("${c.text}")`);
+        break;
+      case "counter":
+        lines.push(c.set !== undefined ? `  c_${c.name} = ${c.set}` : `  c_${c.name} = c_${c.name} + ${c.add}`, `  textmsg("${c.name}: ", c_${c.name})`);
+        break;
       case "comment":
         lines.push("", `  # ${c.text}`);
         break;
@@ -208,15 +279,16 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
       }
       case "cycle":
         lines.push(
-          "  set_digital_out(1, True)  # CNC cycle start",
+          `  set_digital_out(${c.start}, True)  # ${c.station === "cnc" ? "CNC" : c.station} cycle start`,
           "  sleep(0.20)",
-          "  set_digital_out(1, False)",
-          `  while not get_digital_in(1):  # wait for cycle complete, about ${c.seconds.toFixed(0)} s in simulation`,
+          `  set_digital_out(${c.start}, False)`,
+          `  while not get_digital_in(${c.done}):  # wait for cycle complete, about ${c.seconds.toFixed(0)} s in simulation`,
           "    sync()",
           "  end",
         );
         break;
     }
+    flush(lines);
   }
 
   lines.push("end", "", "seventh_axis_program()", "");
