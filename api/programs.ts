@@ -23,7 +23,7 @@ export async function POST(req: Request): Promise<Response> {
   }
   const { orgId, cellId, instruction, plan: raw, objects } = body;
   if (typeof orgId !== "string" || !UUID.test(orgId)) return json({ error: "invalid_input" }, 400);
-  if (typeof instruction !== "string" || !instruction.trim() || instruction.length > 600) return json({ error: "invalid_input" }, 400);
+  if (typeof instruction !== "string" || !instruction.trim() || instruction.length > 2000) return json({ error: "invalid_input" }, 400);
   if (cellId !== undefined && cellId !== null && (typeof cellId !== "string" || !UUID.test(cellId))) return json({ error: "invalid_input" }, 400);
 
   const role = await roleIn(orgId, user.id);
@@ -58,6 +58,8 @@ export async function POST(req: Request): Promise<Response> {
   } finally {
     loadCell(DEFAULT_CELL);
   }
+  // A program is saved for the cell as it stands; a plan that also redraws the cell is for the Studio.
+  if (plan.cell_edits?.length) return json({ error: "cell_edits", detail: "Change the cell on the Cells page, then plan the program for it." }, 422);
   if (plan.playground) return json({ error: "playground", detail: "Throws and tosses are simulation only and never go to a robot." }, 422);
   if (!plan.steps.length) return json({ error: "empty_plan" }, 422);
   const { data, error } = await admin()
