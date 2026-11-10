@@ -6,7 +6,7 @@ import type { Plan } from "../../shared/plan.ts";
 import { CellState, DEFAULT_CELL, feedConveyor, type CellDefinition } from "../../studio/cell.ts";
 import type { Color } from "../../shared/plan.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "../../studio/motion.ts";
-import { plan as makePlan, plannerMode, type PlannerMode } from "../../studio/planner.ts";
+import { planChecked, plannerMode, type PlannerMode } from "../../studio/planner.ts";
 import { Player } from "../../studio/player.ts";
 import type { Joints } from "../../studio/kinematics.ts";
 import { busy, errorText, h, toast, when } from "../dom.ts";
@@ -72,7 +72,7 @@ export async function programView(root: HTMLElement): Promise<void> {
 
   const cellSelect = h("select", { "aria-label": "Cell" });
   const robotSelect = h("select", { "aria-label": "Robot" });
-  const input = h("textarea", { rows: 3, maxlength: 600, placeholder: 'e.g. "Stack the red boxes on pallet A, three high" or "Susun kotak merah atas palet A"' });
+  const input = h("textarea", { rows: 3, maxlength: 2000, placeholder: 'e.g. "Stack the red boxes on pallet A, three high" or "Susun kotak merah atas palet A"' });
   const planBtn = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Plan it");
   const result = h("div", { class: "result" });
   const cellBar = h("div", { class: "cellbar" });
@@ -259,15 +259,20 @@ export async function programView(root: HTMLElement): Promise<void> {
     await busy(planBtn, "Planning…", async () => {
       start = cellNow.clone();
       scene.syncObjects(cellNow);
-      const plan = await makePlan({ instruction, scene: start.describe() }, mode ?? "offline");
+      // The simulator's findings go back to the planner before anything is shown; cells are edited on their own page.
+      const checked = await planChecked(
+        { instruction, scene: start.describe(), ...(current ? { program: current.plan.steps } : {}) },
+        mode ?? "offline",
+        { cell: cellDef(), state: start, edits: false },
+      );
+      const { plan, program } = checked;
       saved = null;
-      if (!plan.steps.length) {
+      if (!program) {
         current = null;
         player = null;
-        renderResult(plan.question ?? plan.reply);
+        renderResult([plan.question ?? plan.reply, ...checked.refused].filter(Boolean).join(" "));
         return;
       }
-      const program = buildProgram(plan, start);
       current = { plan, program, instruction, start: start.clone() };
       simulate();
     });
