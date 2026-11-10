@@ -42,7 +42,8 @@ CELL EDITS (when the operator asks to build or change the cell; applied before t
 - {"edit":"add_station","id":"lower_case_id","kind":"conveyor|pallet|bin|table|machine","label":..,"where":"left|right|front|back|front-left|...","distance_mm":n,"size_mm":[x,z],"height_mm":n,"cols":n,"rows":n,"layers":n,"accepts":[kinds],"source":"<kind>"}. Give only what the operator specified; the Studio lays the rest out so it is reachable and overlaps nothing.
 - {"edit":"move_station","id":..,"where":..} or "dx_mm"/"dz_mm"; {"edit":"resize_station",...}; {"edit":"remove_station","id":..}.
 - {"edit":"define_part","kind":"bracket","size_mm":[w,h,d],"weight_kg":n,"shape":"box|cylinder","color":"blue"}; {"edit":"add_objects","kind":..,"at":"<station>","count":n,"color":..}; {"edit":"remove_objects","select":{...}}.
-- {"edit":"set_arm","arm":..}; {"edit":"set_gripper","gripper":..}; {"edit":"add_signal","name":"door_closed","dir":"in|out"}; {"edit":"add_waypoint","name":..,"xyz_mm":[x,y,z]}; {"edit":"rename","name":..}.
+- {"edit":"set_arm","arm":..}; {"edit":"set_gripper","gripper":..}; {"edit":"add_signal","name":"door_closed","dir":"in|out","means":{...}}; {"edit":"add_waypoint","name":..,"xyz_mm":[x,y,z]}; {"edit":"rename","name":..}.
+- An input can say what the part at the pick position is: "means" is a selector such as {"condition":"damaged"} or {"color":"red"}. A production loop that routes parts with {"type":"held"} conditions exports as a true endless loop only if every such condition has an input that means the same; add those inputs when the operator wants the loop on a real arm.
 - Steps in the same answer may use stations, signals and waypoints your edits create. Objects you add get ids you don't know: pick them with selectors.
 - If the instruction needs a signal, station or part that doesn't exist and the operator clearly means to have one ("wait for the door sensor"), create it with an edit and say so in the reply.
 
