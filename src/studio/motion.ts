@@ -1,4 +1,4 @@
-import type { Condition, Lang, ObjectKind, Plan, Selector, Step, ThrowStyle, TraceShape } from "../shared/plan.ts";
+import { partOnly, type Condition, type Lang, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
 import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
 import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, currentArm, forward, heldCentreY, jointDistance, lerpJoints, orientedOverlaps, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { gripperBoxes } from "./gripper.ts";
@@ -142,7 +142,14 @@ export type Command =
   | ({ kind: "wait_in"; value: boolean; timeout?: number } & Pin)
   /** blocking: a pendant popup the operator must acknowledge; otherwise a line in the log. */
   | { kind: "popup"; text: string; blocking: boolean }
-  | { kind: "counter"; name: string; set?: number; add?: number };
+  | { kind: "counter"; name: string; set?: number; add?: number }
+  // A loop that routes parts at run time is written as routines and a little bookkeeping.
+  /** A routine: everything up to the matching "end" is its body. */
+  | { kind: "def"; name: string }
+  /** A condition on the program's own variables; closed by "end". */
+  | { kind: "when"; expr: string; note?: string }
+  /** One line as it stands: a call, an assignment. */
+  | { kind: "raw"; text: string };
 
 export interface Issue {
   step: number;
@@ -156,7 +163,7 @@ export interface Issue {
  * that simulation didn't follow moves things, so what comes after was checked for the other side only.
  * sim_decided: a condition was decided from what the simulator knows about the parts.
  */
-export type Note = "fragile_slow" | "speed_capped" | "loop_unrolled" | "branch_unchecked" | "rerouted" | "sim_decided";
+export type Note = "fragile_slow" | "speed_capped" | "loop_unrolled" | "branch_unchecked" | "rerouted" | "sim_decided" | "route_unmapped";
 
 export interface Program {
   segments: Segment[];
@@ -169,7 +176,7 @@ export interface Program {
   path: [number, number, number][];
   final: CellState;
   /** The last loop without a fixed count: whether it repeats exactly, and how many passes were simulated. */
-  loop?: { periodic: boolean; passes: number };
+  loop?: { periodic: boolean; passes: number; /** Decides where parts go from inputs, with a routine for every place. */ routed?: boolean };
   /** Parts set down (other than in bins), parts dropped in bins, and stations swapped. */
   stats: { placed: number; rejected: number; swaps: number };
 }
@@ -664,12 +671,12 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   };
 
   /** A loop with no fixed count: round until the cell and the arm are back where a pass began, and mark that stretch as the loop. */
-  const loopUntilRepeat = (body: Step[], until?: Pin & { value: boolean }) => {
+  const loopUntilRepeat = (body: Step[], until?: Pin & { value: boolean }, most = MAX_LOOPS) => {
     // What the body's decisions can depend on: the cell, the gripper, where the arm is, and (if it reads them) its counters.
     const counted = JSON.stringify(body).includes('"type":"counter"');
     const mark = () => `${state.signature(counted)}#${holding ? 1 : 0}#${[pose.x, pose.y, pose.z, pose.yaw].map((v) => v.toFixed(3)).join(",")}`;
     const seen = new Map<string, number>();
-    const limit = options.passes ?? MAX_LOOPS;
+    const limit = options.passes ?? most;
     let passes = 0;
     let from = -1;
     for (; passes < limit && !failed() && actions < MAX_ACTIONS; passes++) {
@@ -691,6 +698,183 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       commands.push({ kind: "end" });
       commands.splice(from, 0, { kind: "loop", ...(until ? { until } : {}) });
     } else if (options.passes === undefined && !failed()) notes.add("loop_unrolled");
+  };
+
+  /**
+   * A loop that sends each part somewhere according to what it is, written so the controller can
+   * run it for ever: the "is it damaged, is it red" questions become inputs (signals whose
+   * `means` matches), each destination gets a counter, and there is one checked routine for
+   * every place a part can go. Each routine starts where a pick ends and finishes back over the
+   * pick position, and is checked with every other destination full, the most there can be in
+   * its way. Null when the loop isn't of that shape or an input is missing.
+   */
+  const routedLoop = (body: Step[], until?: Pin & { value: boolean }): Command[] | null => {
+    type Route = { station: string; test?: Pin & { value: boolean } };
+    const guards: Extract<Step, { op: "swap" }>[] = [];
+    const counters: Extract<Step, { op: "counter" }>[] = [];
+    const routes: Route[] = [];
+    let source: string | undefined;
+    for (const s of body) {
+      const only = s.op === "if" && !s.else?.length && s.then.length === 1 ? s.then[0] : null;
+      if (s.op === "counter") counters.push(s);
+      else if (s.op === "if" && s.condition.type === "full" && !s.condition.not && only?.op === "swap" && only.station === s.condition.station && !source) guards.push(only);
+      else if (s.op === "pick" && s.select?.at && !source) source = s.select.at;
+      else if (s.op === "place" && source && s.slot === undefined && !s.yaw_deg) routes.push({ station: s.location });
+      else if (s.op === "if" && s.condition.type === "held" && only?.op === "place" && source && only.slot === undefined && !only.yaw_deg) {
+        const part = partOnly(s.condition.select);
+        // "Holding anything" is always true here; anything else needs an input that reports it.
+        if (!part) routes.push({ station: only.location });
+        else {
+          const same = (a: Selector) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(part).sort());
+          const signal = [...signals.values()].find((g) => g.dir === "in" && g.means && same(g.means));
+          if (!signal) {
+            notes.add("route_unmapped");
+            return null;
+          }
+          routes.push({ station: only.location, test: { pin: signal.pin, name: signal.name, value: !s.condition.not } });
+        }
+      } else return null;
+    }
+    const from = source ? LOCATION_BY_ID.get(source) : undefined;
+    if (!from || !routes.some((r) => r.test) || routes.some((r) => !LOCATION_BY_ID.has(r.station))) return null;
+    const kind = from.supply?.kind ?? [...state.objects.values()].find((o) => o.location === from.id)?.kind;
+    if (!kind) return null;
+    const k = kindOf(kind);
+    const [px, pz] = from.slotXZ[0];
+    const above: Pose = { x: px, y: from.surface + k.h + CLEARANCE, z: pz, yaw: 0 };
+    const aboveJoints = solveIK(above);
+    if (!aboveJoints) return null;
+
+    const begin = snapshot();
+    const wasSilent = silent;
+    silent = true;
+    const part = (id: string, location: string, slot: number, layer: number): ObjectState => ({ id, kind, location, slot, layer, ...(kind === "box" ? { color: "red" as const } : {}) });
+    const stations = [...new Set(routes.map((r) => r.station))];
+    // Each destination as it is after an exchange, and how many parts it then takes.
+    const empty = begin.state.clone();
+    for (const o of [...empty.objects.values()]) if (o.location === from.id) empty.objects.delete(o.id);
+    for (const id of stations) empty.swap(id);
+    const fill = (cell: CellState, id: string, n: number): number => {
+      let i = 0;
+      for (; i < n; i++) {
+        const at = cell.chooseSlot(id);
+        if (!at) break;
+        cell.objects.set(`_${id}_${i}`, part(`_${id}_${i}`, id, at.slot, at.layer));
+      }
+      return i;
+    };
+    const room = new Map(stations.map((id) => [id, fill(empty.clone(), id, 200)]));
+    /** The cell with `n` parts on `id`, every other destination full, and the next part waiting at the pick position. */
+    const cellWith = (id: string | null, n: number): CellState => {
+      const cell = empty.clone();
+      for (const other of stations) fill(cell, other, other === id ? n : room.get(other)!);
+      cell.objects.set("_next", part("_next", from.id, 0, 0));
+      return cell;
+    };
+    const capture = (fn: () => void): Command[] => {
+      const at = commands.length;
+      fn();
+      return commands.splice(at);
+    };
+    const backOver = () => {
+      if (carryTo(above.x, above.z, above.yaw, above.y) && pose.y > above.y + 1e-3) moveL(above, false);
+    };
+    const out: Command[] = [];
+
+    // The pick: always the same, from over the pick position.
+    state = cellWith(null, 0);
+    state.objects.set(kind, { ...state.get("_next")!, id: kind });
+    state.objects.delete("_next");
+    pose = above;
+    joints = aboveJoints;
+    holding = null;
+    out.push({ kind: "def", name: `pick_${from.id}` }, ...capture(() => pick(kind)), { kind: "end" });
+    const lifted = { pose, joints };
+
+    // One routine for each place on each destination.
+    for (const id of stations) {
+      for (let n = 0; n < room.get(id)!; n++) {
+        state = cellWith(id, n);
+        state.objects.set(kind, part(kind, from.id, 0, 0));
+        state.objects.delete("_next");
+        ({ pose, joints } = lifted);
+        holding = kind;
+        const moves = capture(() => {
+          if (!place(id, undefined, 0)) return;
+          state.objects.set("_next", part("_next", from.id, 0, 0));
+          backOver();
+        });
+        out.push({ kind: "def", name: `place_${id}_${n}` }, ...moves, { kind: "end" });
+      }
+    }
+
+    // How full each destination is as the loop starts; one that matches no count is exchanged first.
+    const starts = new Map(
+      stations.map((id) => {
+        const here = (cell: CellState) => [...cell.objects.values()].filter((o) => o.location === id).map((o) => `${o.kind}|${o.slot}|${o.layer}`).sort().join(";");
+        const now = here(begin.state);
+        for (let n = 0; n <= room.get(id)!; n++) {
+          const cell = empty.clone();
+          fill(cell, id, n);
+          if (here(cell) === now) return [id, n] as const;
+        }
+        return [id, room.get(id)!] as const;
+      }),
+    );
+
+    // From wherever the arm is to over the pick position, in the cell as it really is.
+    restore(begin);
+    silent = true;
+    const approach = capture(backOver);
+    const swaps = new Map(guards.map((g) => [g.station, capture(() => exec(g))]));
+    restore(begin);
+    silent = wasSilent;
+
+    out.push({ kind: "comment", text: "How many parts are on each destination" });
+    for (const id of stations) out.push({ kind: "raw", text: `n_${id} = ${starts.get(id)}` });
+    out.push(...approach, { kind: "loop", ...(until ? { until } : {}) });
+    for (const id of stations) {
+      const exchange = swaps.get(id);
+      if (!exchange) continue;
+      out.push({ kind: "when", expr: `n_${id} >= ${room.get(id)}`, note: `${LOCATION_BY_ID.get(id)!.label} is full` }, ...exchange, { kind: "raw", text: `n_${id} = 0` }, { kind: "end" });
+    }
+    out.push({ kind: "raw", text: `pick_${from.id}()` }, { kind: "raw", text: "placed = False" });
+    for (const r of routes) {
+      const label = LOCATION_BY_ID.get(r.station)!.label;
+      const test = r.test ? ` and get_standard_digital_in(${r.test.pin}) == ${r.test.value ? "True" : "False"}` : "";
+      out.push({ kind: "when", expr: `not placed${test}`, note: r.test ? `${r.test.name}: to ${label}` : `everything else: to ${label}` });
+      for (let n = 0; n < room.get(r.station)!; n++) {
+        out.push({ kind: "when", expr: `n_${r.station} == ${n}` }, { kind: "raw", text: `place_${r.station}_${n}()` }, { kind: "end" });
+      }
+      out.push(
+        { kind: "when", expr: `n_${r.station} >= ${room.get(r.station)}` },
+        { kind: "popup", text: `${label} is full`, blocking: true },
+        { kind: "raw", text: "halt" },
+        { kind: "end" },
+        { kind: "raw", text: `n_${r.station} = n_${r.station} + 1` },
+        { kind: "raw", text: "placed = True" },
+        { kind: "end" },
+      );
+    }
+    out.push({ kind: "when", expr: "not placed" }, { kind: "popup", text: "No input says where this part goes", blocking: true }, { kind: "raw", text: "halt" }, { kind: "end" });
+    for (const c of counters) out.push({ kind: "counter", name: c.name, ...(c.set !== undefined ? { set: c.set } : { add: c.add ?? 1 }) });
+    out.push({ kind: "end" });
+    return out;
+  };
+
+  /** A loop with no fixed count: written to route by inputs where it can be, else found by simulating until it repeats. */
+  const anyLoop = (body: Step[], until?: Pin & { value: boolean }) => {
+    const routed = options.passes === undefined ? routedLoop(body, until) : null;
+    if (!routed) return loopUntilRepeat(body, until);
+    // A few passes are still simulated, for the picture and the cycle time; the program is the routed one.
+    const at = commands.length;
+    const decided = notes.has("sim_decided");
+    loopUntilRepeat(body, until, 3);
+    commands.length = at;
+    commands.push(...routed);
+    notes.delete("loop_unrolled");
+    if (!decided) notes.delete("sim_decided");
+    loop = { periodic: true, passes: loop?.passes ?? 0, routed: true };
   };
 
   const exec = (s: Step): void => {
@@ -832,8 +1016,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
         }
       } else if (s.until) {
         const p = pin(s.until.signal!, "in");
-        if (p !== null) loopUntilRepeat(s.body, { pin: p, name: s.until.signal!, value: (s.until.is !== false) !== Boolean(s.until.not) });
-      } else loopUntilRepeat(s.body);
+        if (p !== null) anyLoop(s.body, { pin: p, name: s.until.signal!, value: (s.until.is !== false) !== Boolean(s.until.not) });
+      } else anyLoop(s.body);
     } else if (s.op === "if") {
       if (s.condition.type !== "input") {
         run(holds(s.condition) ? s.then : s.else ?? [], false);
