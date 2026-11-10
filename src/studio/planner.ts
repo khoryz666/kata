@@ -1,6 +1,9 @@
-import { validatePlan, type Plan, type PlanRequest } from "../shared/plan.ts";
+import { validatePlan, type Plan, type PlanRequest, type Step } from "../shared/plan.ts";
 import { db } from "../app/supabase.ts";
+import { CellState, loadCell, type CellDefinition } from "./cell.ts";
+import { applyCellEdits } from "./celledit.ts";
 import { isDemo } from "./demo.ts";
+import { buildProgram, describeIssue, type Program } from "./motion.ts";
 import { planOffline } from "./offline-planner.ts";
 
 export type PlannerMode = "ai" | "offline";
@@ -40,4 +43,78 @@ export async function plan(request: PlanRequest, mode: PlannerMode, onBusy?: () 
     }
   }
   return validatePlan(planOffline(request.instruction, request.scene), request.scene, "offline");
+}
+
+/** A plan, the cell it applies to (after any edits it made), and its simulation. */
+export interface Checked {
+  plan: Plan;
+  /** Null when the plan has no steps. */
+  program: Program | null;
+  cell: CellDefinition;
+  /** The cell's contents before the program runs. */
+  start: CellState;
+  /** What the plan's cell edits did, in plain words. */
+  applied: string[];
+  refused: string[];
+  /** How many times the planner was asked again after the simulator found problems. */
+  retries: number;
+}
+
+/** How many times the planner gets to fix what the simulator found. */
+const RETRIES = 2;
+
+/**
+ * Plans an instruction, applies any changes it makes to the cell, and simulates it. When
+ * the simulator finds problems with an AI plan, they go back to the planner for another
+ * try before the operator sees anything. On return the cell given back is the one loaded.
+ */
+export async function planChecked(
+  request: PlanRequest,
+  mode: PlannerMode,
+  at: { cell: CellDefinition; state: CellState; edits: boolean },
+  onBusy?: () => void,
+): Promise<Checked> {
+  let issues: string[] = [];
+  for (let retries = 0; ; retries++) {
+    loadCell(at.cell);
+    const raw = await plan(issues.length ? { ...request, issues } : request, mode, onBusy);
+    const checked = check(raw, at);
+    const problems = [
+      ...checked.refused,
+      ...(checked.plan.refused ?? []).map((r) => `Refused: ${r}`),
+      ...(checked.program?.issues ?? []).map((i) => `${describeIssue(i, "en")} (${i.detail}; step ${i.step + 1} is ${brief(checked.plan.steps[i.step])})`),
+    ];
+    if (!problems.length || raw.source !== "ai" || raw.playground || retries >= RETRIES) return { ...checked, retries };
+    issues = problems.slice(0, 8);
+  }
+}
+
+/** Applies a plan's cell edits and simulates its steps in the resulting cell. */
+function check(raw: Plan, at: { cell: CellDefinition; state: CellState; edits: boolean }): Omit<Checked, "retries"> {
+  let cell = at.cell;
+  let start = at.state.clone();
+  let applied: string[] = [];
+  let refused: string[] = [];
+  if (raw.cell_edits?.length) {
+    if (at.edits) {
+      const result = applyCellEdits(cell, raw.cell_edits, [...start.objects.values()]);
+      ({ applied, refused } = result);
+      if (applied.length) {
+        cell = result.cell;
+        loadCell(cell);
+        start = new CellState(cell.objects);
+      }
+    } else refused = ["Cells are changed on the Cells page, not from a program."];
+  }
+  // Against the cell as it now is: steps for a station that could not be built are refused here.
+  const { cell_edits, refused: dropped, ...steps } = raw;
+  const again = validatePlan(steps, start.describe(), raw.source);
+  const all = [...(dropped ?? []), ...(again.refused ?? [])];
+  const plan: Plan = { ...again, ...(cell_edits ? { cell_edits } : {}), ...(all.length ? { refused: all } : {}) };
+  const program = plan.steps.length ? buildProgram(plan, start) : null;
+  return { plan, program, cell, start, applied, refused };
+}
+
+function brief(step: Step | undefined): string {
+  return step ? JSON.stringify(step).slice(0, 160) : "missing";
 }
