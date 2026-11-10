@@ -22,7 +22,7 @@ export interface PartDef {
 export const BUILTIN_KINDS: Record<string, PartDef> = {
   box: { w: 0.26, h: 0.18, d: 0.2, kg: 4.5 },
   crate: { w: 0.26, h: 0.18, d: 0.2, kg: 14 },
-  billet: { w: 0.09, h: 0.14, d: 0.09, kg: 1.2 },
+  billet: { w: 0.09, h: 0.14, d: 0.09, kg: 1.2, shape: "cylinder" },
 };
 /** Every part kind of the cell in use: the built-ins plus the cell's own. Refilled in place by loadCell(). */
 export const KINDS: Record<ObjectKind, PartDef> = { ...BUILTIN_KINDS };
@@ -767,7 +767,8 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
       }
   }
   const stations = Array.isArray(def.stations) ? def.stations : [];
-  if (!stations.length || stations.length > 24) errors.push("A cell needs 1 to 24 stations.");
+  // An empty cell is a fair place to start building one from.
+  if (stations.length > 24) errors.push("A cell can have at most 24 stations.");
   const slotsOf = new Map<string, { slots: number; layers: number; accepts: ObjectKind[] }>();
   stations.forEach((st, i) => {
     const name = `Station ${i + 1}${typeof st?.label === "string" && st.label ? ` (${st.label})` : ""}`;
