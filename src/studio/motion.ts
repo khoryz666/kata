@@ -1,13 +1,13 @@
-import type { Lang, ObjectKind, Plan, ThrowStyle } from "../shared/plan.ts";
-import { CellState, FLOOR_Y, KINDS, LOCATION_BY_ID, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO } from "./cell.ts";
+import type { Condition, Lang, ObjectKind, Plan, Selector, Step, ThrowStyle, TraceShape } from "../shared/plan.ts";
+import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
 import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, currentArm, forward, heldCentreY, jointDistance, lerpJoints, orientedOverlaps, solveIK, type Joints, type Pose } from "./kinematics.ts";
 import { gripperBoxes } from "./gripper.ts";
 import { APPROACH_SPEED, FRAGILE_SPEED, JOINT_ACCEL, JOINT_SPEED, JOINT_SPEED_SLOW, LIN_ACCEL, TOUCH_SPEED, trapezoid } from "./profile.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
-// Turns a validated plan into timed robot motion, checking reach, clearance,
-// payload and fit along the way. The same program drives the animation and
-// the exported controller code.
+// Runs a validated plan against the simulated cell: loops, conditions and selectors
+// are resolved as it goes, and every motion is checked for reach, clearance, payload
+// and fit. The same program drives the animation and the exported controller code.
 
 // Home belongs to the arm in use (arms.ts); re-exported so the bindings follow loadArm().
 export { HOME, HOME_JOINTS } from "./kinematics.ts";
@@ -36,6 +36,12 @@ const WEIGH_LIFT = 0.03;
 const WEIGH_TIME = 0.3;
 /** Weighed mass must be within this fraction of the expected mass. */
 export const WEIGH_TOLERANCE = 0.3;
+/** A simulated wait for an input, and for the operator at a pallet swap, s. */
+const INPUT_TIME = 0.6;
+const SWAP_TIME = 1.5;
+/** A traced path runs this fast and this far over the surface unless the step says otherwise. */
+const TRACE_SPEED = 0.1;
+const TRACE_HEIGHT = 0.005;
 
 /** Contact limit for a touchdown on this arm: never more than half the sensor's range. */
 export function touchLimit(fragile: boolean): number {
@@ -49,6 +55,10 @@ export function canWeigh(kg: number): boolean {
 
 /** Playground towers may go this many layers high (reach permitting). */
 export const TOWER_LAYERS = 8;
+/** How many times round a loop that has no fixed count is simulated while looking for the point it repeats. */
+export const MAX_LOOPS = 40;
+/** A program may make this many picks, places and moves in all before it is cut short. */
+const MAX_ACTIONS = 1500;
 
 // Where free throws go: direction (radians, from +x towards +z), distance, extra height of the arc and spin.
 const THROWS: Record<ThrowStyle, { dir: number; dist: number; apex: number; spin: number; swing: number }> = {
@@ -60,17 +70,24 @@ const THROWS: Record<ThrowStyle, { dir: number; dist: number; apex: number; spin
 export type Segment =
   /** ramp: seconds spent speeding up (and again slowing down) in a trapezoidal move (profile.ts); 0 for a scripted swing. */
   | { kind: "movej"; from: Joints; to: Joints; duration: number; ramp: number; step: number }
-  | { kind: "movel"; from: Pose; to: Pose; duration: number; ramp: number; step: number }
+  /** bead: a traced path, drawn as it is laid. */
+  | { kind: "movel"; from: Pose; to: Pose; duration: number; ramp: number; step: number; bead?: boolean }
   | { kind: "grip"; object: string; duration: number; step: number }
   /** The last few centimetres of a place, ended by contact force. */
   | { kind: "touchdown"; from: Pose; to: Pose; object: string; limit: number; duration: number; ramp: number; step: number }
   /** Held still after a pick while the flange sensor weighs the part. */
   | { kind: "weigh"; object: string; kg: number; duration: number; step: number }
-  | { kind: "release"; object: string; location: string; slot: number; layer: number; duration: number; step: number }
+  | { kind: "release"; object: string; location: string; slot: number; layer: number; yaw?: number; duration: number; step: number }
   | { kind: "wait"; duration: number; step: number }
-  | { kind: "machine"; object: string; duration: number; step: number }
+  | { kind: "machine"; object: string; station: string; duration: number; step: number }
   /** The belt brings boxes forward to the pick position. */
   | { kind: "feed"; station: string; moves: { id: string; fromSlot: number; toSlot: number }[]; duration: number; step: number }
+  /** A part arrives at a station that has a source. */
+  | { kind: "supply"; object: ObjectState; duration: number; step: number }
+  /** A full pallet is exchanged, or a tray reloaded. */
+  | { kind: "swap"; station: string; duration: number; step: number }
+  /** An output switched, or an input waited for. */
+  | { kind: "io"; signal: string; value: boolean; wait: boolean; duration: number; step: number }
   | {
       kind: "throw";
       object: string;
@@ -88,6 +105,12 @@ export type Segment =
       step: number;
     }
   | { kind: "toss"; object: string; at: Pose; height: number; flight: number; duration: number; step: number };
+
+/** A digital input as the controller knows it. */
+export interface Pin {
+  pin: number;
+  name: string;
+}
 
 export type Command =
   | { kind: "comment"; text: string }
@@ -107,15 +130,33 @@ export type Command =
   /** Move slowly towards pose (TOUCH_OVERSHOOT past it) until limit newtons of contact. */
   | { kind: "touchdown"; pose: Pose; object: string; limit: number }
   | { kind: "feed"; station: string; io: ConveyorIO }
-  | { kind: "cycle"; seconds: number };
+  /** start / done: the machine's cycle-start output and cycle-done input. */
+  | { kind: "cycle"; seconds: number; start: number; done: number; station: string }
+  // Structure: everything up to the matching "end" is the body.
+  /** Round and round: for ever, or until an input reads `value`. */
+  | { kind: "loop"; until?: Pin & { value: boolean } }
+  | ({ kind: "if"; value: boolean } & Pin)
+  | { kind: "else" }
+  | { kind: "end" }
+  | ({ kind: "set_out"; value: boolean } & Pin)
+  | ({ kind: "wait_in"; value: boolean; timeout?: number } & Pin)
+  /** blocking: a pendant popup the operator must acknowledge; otherwise a line in the log. */
+  | { kind: "popup"; text: string; blocking: boolean }
+  | { kind: "counter"; name: string; set?: number; add?: number };
 
 export interface Issue {
   step: number;
-  kind: "reach" | "blocked" | "full" | "collision" | "payload" | "fit" | "fragile" | "machine";
+  kind: "reach" | "blocked" | "full" | "collision" | "payload" | "fit" | "fragile" | "machine" | "empty" | "signal" | "grip" | "loop" | "holding";
   detail: string;
 }
 
-export type Note = "fragile_slow" | "speed_capped";
+/**
+ * loop_unrolled: a loop never came back to a state it had been in, so the export holds the passes
+ * that were simulated rather than a true loop. branch_unchecked: the side of an input condition
+ * that simulation didn't follow moves things, so what comes after was checked for the other side only.
+ * sim_decided: a condition was decided from what the simulator knows about the parts.
+ */
+export type Note = "fragile_slow" | "speed_capped" | "loop_unrolled" | "branch_unchecked" | "rerouted" | "sim_decided";
 
 export interface Program {
   segments: Segment[];
@@ -127,31 +168,103 @@ export interface Program {
   speed: number;
   path: [number, number, number][];
   final: CellState;
+  /** The last loop without a fixed count: whether it repeats exactly, and how many passes were simulated. */
+  loop?: { periodic: boolean; passes: number };
+  /** Parts set down (other than in bins), parts dropped in bins, and stations swapped. */
+  stats: { placed: number; rejected: number; swaps: number };
 }
 
-export function buildProgram(plan: Plan, start: CellState): Program {
-  const state = start.clone();
-  const segments: Segment[] = [];
+export interface BuildOptions {
+  /** Run loops that have no fixed count exactly this many times, without looking for a repeat (live production). */
+  passes?: number;
+  /** Where the arm is when the program starts (home when not given). */
+  from?: { pose: Pose; joints: Joints };
+}
+
+/** One motion of a route: a joint move or a straight line to a pose. */
+interface Leg {
+  to: Pose;
+  linear: boolean;
+  slow?: boolean;
+  /** Objects the gripper is allowed to be around (the one being picked or just released). */
+  ignore?: string[];
+  /** Tool speed for this leg, m/s. */
+  v?: number;
+  bead?: boolean;
+}
+
+export function matches(o: ObjectState, sel: Selector): boolean {
+  return (
+    (!sel.kind || o.kind === sel.kind) &&
+    (!sel.color || o.color === sel.color) &&
+    (!sel.at || o.location === sel.at) &&
+    (sel.fragile === undefined || Boolean(o.fragile) === sel.fragile) &&
+    (!sel.condition || (sel.condition === "damaged") === Boolean(o.damaged)) &&
+    (!sel.state || (sel.state === "finished") === Boolean(o.finished))
+  );
+}
+
+const reachOut = (state: CellState, id: string) => {
+  const [x, , z] = state.centre(id);
+  return Math.hypot(x, z);
+};
+
+/** The object a selector means right now: something the arm could actually take (on top, and at the front of a robot-run belt). */
+export function selectObject(state: CellState, sel: Selector): ObjectState | null {
+  const found = [...state.objects.values()].filter((o) => {
+    if (!matches(o, sel) || !state.isTopmost(o.id)) return false;
+    if (o.location === "floor") return Boolean(o.pose && isGrabbable(o.pose));
+    const loc = LOCATION_BY_ID.get(o.location);
+    if (!loc) return false;
+    // A machine's own part isn't "the next part" unless the selector asks for that station.
+    if (loc.kind === "machine" && sel.at !== loc.id) return false;
+    return !loc.io || o.slot === Math.min(...[...state.objects.values()].filter((b) => b.location === loc.id).map((b) => b.slot));
+  });
+  const order = sel.order ?? "front";
+  found.sort((a, b) =>
+    order === "top" ? b.layer - a.layer || a.slot - b.slot
+    : order === "nearest" ? reachOut(state, a.id) - reachOut(state, b.id)
+    : order === "farthest" ? reachOut(state, b.id) - reachOut(state, a.id)
+    : a.slot - b.slot || b.layer - a.layer,
+  );
+  return found[0] ?? null;
+}
+
+export function buildProgram(plan: Plan, start: CellState, options: BuildOptions = {}): Program {
+  let state = start.clone();
+  let segments: Segment[] = [];
   const commands: Command[] = [];
   const issues: Issue[] = [];
   const notes = new Set<Note>();
-  const path: [number, number, number][] = [];
+  let path: [number, number, number][] = [];
   // The cell's safeguarding caps the speed whatever the plan asks for.
   const speedCap = SAFEGUARDING[safeguardingOf(currentCell())].maxSpeed;
-  const planSpeed = Math.min(plan.max_speed_mm_s, speedCap) / 1000;
+  let planSpeed = Math.min(plan.max_speed_mm_s, speedCap) / 1000;
+  let topSpeed = planSpeed;
   if (plan.max_speed_mm_s > speedCap && plan.steps.length) notes.add("speed_capped");
   const collided = new Set<string>();
+  const signals = new Map((currentCell().signals ?? []).map((s) => [s.name, s]));
+  const waypoints = new Map((currentCell().waypoints ?? []).map((w) => [w.name, w.at]));
 
-  let pose: Pose = HOME;
-  let joints: Joints = HOME_JOINTS;
+  let pose: Pose = options.from?.pose ?? HOME;
+  let joints: Joints = options.from?.joints ?? HOME_JOINTS;
   let holding: string | null = null;
   let step = 0;
+  let actions = 0;
+  let loop: Program["loop"];
+  // While trying the side of a condition that simulation doesn't follow, nothing is shown.
+  let silent = false;
 
   const held = () => (holding ? state.get(holding)! : null);
-  const heldH = () => (holding ? KINDS[held()!.kind].h : 0);
+  const kindOf = (kind: ObjectKind) => KINDS[kind] ?? BOX;
+  const heldH = () => (holding ? kindOf(held()!.kind).h : 0);
   const gentle = () => Boolean(held()?.fragile) && planSpeed > FRAGILE_SPEED;
   const speed = () => (gentle() ? FRAGILE_SPEED : planSpeed);
   const safeY = () => state.highestTop(holding ? [holding] : []) + heldH() + CLEARANCE;
+  const failed = () => issues.some((i) => i.kind !== "collision");
+  const fail = (kind: Issue["kind"], detail: string) => {
+    issues.push({ step, kind, detail });
+  };
 
   const hit = (label: string) => {
     const key = `${step}:${label}`;
@@ -161,298 +274,691 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     }
   };
 
-  /** The arm at joints q (fingertip at tip) against the cell, and its gripper and load against its own upper arm. */
-  const clearOf = (tip: Pose, q: Joints, obstacles: Aabb[], label: string) => {
-    // The fingertip, the gripper itself (closed on what it holds, otherwise open), and the held part.
-    const opening = holding ? KINDS[held()!.kind].d : currentArm().gripper.open;
+  /** Whether the arm at joints q (fingertip at tip) touches the cell, or its gripper and load its own upper arm. */
+  const touches = (tip: Pose, q: Joints, obstacles: Aabb[]): boolean => {
+    // The fingertip, the gripper itself (closed on what it holds, otherwise open), and the held part at its real turn.
+    const opening = holding ? kindOf(held()!.kind).d : currentArm().gripper.open;
     const shapes: Aabb[] = [pointBox(tip), ...gripperBoxes(currentArm(), tip, opening)];
-    if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind));
-    if (shapes.some((s) => obstacles.some((o) => overlaps(s, o)))) return hit(label);
+    if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind, tip.yaw));
+    if (shapes.some((s) => obstacles.some((o) => overlaps(s, o)))) return true;
     // The links themselves: upper arm, forearm and wrists.
     const links = armBoxes(q);
-    if (links.some((l) => obstacles.some((o) => orientedOverlaps(l, o.min, o.max, EPS)))) return hit(label);
+    if (links.some((l) => obstacles.some((o) => orientedOverlaps(l, o.min, o.max, EPS)))) return true;
     const upper = links.find((l) => l.link === "upperarm")!;
-    if (shapes.slice(1).some((s) => orientedOverlaps(upper, s.min, s.max, EPS))) hit(label);
+    return shapes.slice(1).some((s) => orientedOverlaps(upper, s.min, s.max, EPS));
   };
 
-  const moveL = (to: Pose, slow: boolean, ignore: string[] = [], contact?: { object: string; limit: number }) => {
-    const dist = Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z);
-    if (dist < 1e-4) return;
-    const obstacles = state.obstacles([...ignore, ...(holding ? [holding] : [])]);
-    const samples = Math.max(2, Math.ceil(dist / 0.02));
-    for (let i = 1; i <= samples; i++) {
-      const t = i / samples;
-      const p = { x: lerp(pose.x, to.x, t), y: lerp(pose.y, to.y, t), z: lerp(pose.z, to.z, t), yaw: to.yaw };
-      const q = solveIK(p);
-      if (!q) {
-        issues.push({ step, kind: "reach", detail: "out of reach" });
-        return;
+  interface Checked {
+    reachable: boolean;
+    hits: boolean;
+    joints: Joints;
+    /** Distance: metres for a line, radians of the slowest joint for a joint move. */
+    travel: number;
+    points: [number, number, number][];
+  }
+
+  /** Follows one leg from a pose without committing to it. */
+  const check = (from: { pose: Pose; joints: Joints }, leg: Leg): Checked => {
+    const obstacles = state.obstacles([...(leg.ignore ?? []), ...(holding ? [holding] : [])]);
+    const points: [number, number, number][] = [];
+    let hits = false;
+    if (leg.linear) {
+      const { to } = leg;
+      const dist = Math.hypot(to.x - from.pose.x, to.y - from.pose.y, to.z - from.pose.z);
+      const samples = Math.max(2, Math.ceil(dist / 0.02));
+      for (let i = 1; i <= samples; i++) {
+        const t = i / samples;
+        const p = { x: lerp(from.pose.x, to.x, t), y: lerp(from.pose.y, to.y, t), z: lerp(from.pose.z, to.z, t), yaw: to.yaw };
+        const q = solveIK(p);
+        if (!q) return { reachable: false, hits, joints: from.joints, travel: dist, points };
+        hits ||= touches(p, q, obstacles);
+        if (i % 3 === 0 || i === samples) points.push([p.x, p.y, p.z]);
       }
-      clearOf(p, q, obstacles, "linear move");
-      if (i % 3 === 0 || i === samples) path.push([p.x, p.y, p.z]);
+      return { reachable: true, hits, joints: solveIK(to)!, travel: dist, points };
     }
-    if (gentle()) notes.add("fragile_slow");
-    if (contact) {
-      // A crawl, so the force check can stop the arm within a few millimetres; then a moment to read the force.
-      const prof = trapezoid(dist, TOUCH_SPEED, LIN_ACCEL);
-      segments.push({ kind: "touchdown", from: pose, to, ...contact, duration: prof.duration + 0.25, ramp: prof.ramp, step });
-      commands.push({ kind: "touchdown", pose: to, ...contact });
-    } else {
-      const v = slow ? Math.min(speed(), APPROACH_SPEED) : speed();
-      const prof = trapezoid(dist, v, LIN_ACCEL);
-      segments.push({ kind: "movel", from: pose, to, duration: prof.duration, ramp: prof.ramp, step });
-      commands.push({ kind: "movel", pose: to, v });
-    }
-    pose = to;
-    joints = solveIK(to)!;
-  };
-
-  const moveJ = (to: Pose) => {
-    const target = solveIK(to);
-    if (!target) {
-      issues.push({ step, kind: "reach", detail: "out of reach" });
-      return;
-    }
-    const obstacles = state.obstacles(holding ? [holding] : []);
-    const dq = jointDistance(joints, target);
+    const target = solveIK(leg.to);
+    if (!target) return { reachable: false, hits, joints: from.joints, travel: 0, points };
+    const dq = jointDistance(from.joints, target);
     const samples = Math.max(4, Math.ceil(dq / 0.05));
     for (let i = 1; i <= samples; i++) {
-      const q = lerpJoints(joints, target, i / samples);
+      const q = lerpJoints(from.joints, target, i / samples);
       const p = forward(q);
-      clearOf(p, q, obstacles, "joint move");
-      if (i % 2 === 0 || i === samples) path.push([p.x, p.y, p.z]);
+      hits ||= touches(p, q, obstacles);
+      if (i % 2 === 0 || i === samples) points.push([p.x, p.y, p.z]);
     }
+    return { reachable: true, hits, joints: target, travel: dq, points };
+  };
+
+  /** Makes one leg, recording what it does and anything it hits. False if it can't be reached. */
+  const go = (leg: Leg, contact?: { object: string; limit: number }): boolean => {
+    const { to } = leg;
+    if (leg.linear && Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z) < 1e-4 && Math.abs(to.yaw - pose.yaw) < 1e-4) return true;
+    const c = check({ pose, joints }, leg);
+    if (!c.reachable) {
+      fail("reach", "out of reach");
+      return false;
+    }
+    if (c.hits) hit(leg.linear ? "linear move" : "joint move");
+    path.push(...c.points);
     if (gentle()) notes.add("fragile_slow");
-    // movej sets joint speed, not TCP speed. With the tool about 70% of the reach out, this keeps the
-    // tool near the plan's speed limit; fragile loads get UR's slower joint speed on top.
-    const v = Math.min(gentle() ? JOINT_SPEED_SLOW : JOINT_SPEED, speed() / (0.7 * REACH));
-    const prof = trapezoid(dq, v, JOINT_ACCEL);
-    segments.push({ kind: "movej", from: joints, to: target, duration: prof.duration, ramp: prof.ramp, step });
-    commands.push({ kind: "movej", pose: to, joints: target, v });
+    if (leg.linear && contact) {
+      // A crawl, so the force check can stop the arm within a few millimetres; then a moment to read the force.
+      const prof = trapezoid(c.travel, TOUCH_SPEED, LIN_ACCEL);
+      segments.push({ kind: "touchdown", from: pose, to, ...contact, duration: prof.duration + 0.25, ramp: prof.ramp, step });
+      commands.push({ kind: "touchdown", pose: to, ...contact });
+    } else if (leg.linear) {
+      const v = leg.v ?? (leg.slow ? Math.min(speed(), APPROACH_SPEED) : speed());
+      const prof = trapezoid(c.travel, v, LIN_ACCEL);
+      segments.push({ kind: "movel", from: pose, to, duration: prof.duration, ramp: prof.ramp, step, ...(leg.bead ? { bead: true } : {}) });
+      commands.push({ kind: "movel", pose: to, v });
+    } else {
+      // movej sets joint speed, not TCP speed. With the tool about 70% of the reach out, this keeps the
+      // tool near the plan's speed limit; fragile loads get UR's slower joint speed on top.
+      const v = Math.min(gentle() ? JOINT_SPEED_SLOW : JOINT_SPEED, speed() / (0.7 * REACH));
+      const prof = trapezoid(c.travel, v, JOINT_ACCEL);
+      segments.push({ kind: "movej", from: joints, to: c.joints, duration: prof.duration, ramp: prof.ramp, step });
+      commands.push({ kind: "movej", pose: to, joints: c.joints, v });
+    }
     pose = to;
-    joints = target;
+    joints = c.joints;
+    actions++;
+    return true;
   };
 
-  const rise = () => {
-    const y = safeY();
-    if (pose.y < y - 1e-3) moveL({ ...pose, y }, false);
+  const moveL = (to: Pose, slow: boolean, ignore: string[] = [], contact?: { object: string; limit: number }) => go({ to, linear: true, slow, ignore }, contact);
+  const moveJ = (to: Pose) => go({ to, linear: false });
+
+  /** Whether every leg of a route can be reached without touching anything. */
+  const clean = (legs: Leg[]): boolean => {
+    let at = { pose, joints };
+    for (const leg of legs) {
+      const c = check(at, leg);
+      if (!c.reachable || c.hits) return false;
+      at = { pose: leg.to, joints: c.joints };
+    }
+    return true;
   };
 
-  path.push([pose.x, pose.y, pose.z]);
-  plan.steps.forEach((s, index) => {
-    step = index;
-    if (issues.some((i) => i.kind !== "collision")) return;
+  /** Whether every leg of a route can at least be reached. */
+  const reachable = (legs: Leg[]): boolean => {
+    let at = { pose, joints };
+    for (const leg of legs) {
+      const c = check(at, leg);
+      if (!c.reachable) return false;
+      at = { pose: leg.to, joints: c.joints };
+    }
+    return true;
+  };
 
-    if (s.op === "home") {
-      commands.push({ kind: "comment", text: `${pad(index)} HOME` });
-      rise();
-      // Above home height (a tall stack), cross over first so the open fingers don't sweep the stack.
-      const over = { ...HOME, y: pose.y };
-      if (pose.y > HOME.y + 1e-3 && lineInReach(pose, over)) moveL(over, false);
-      moveJ(HOME);
-    } else if (s.op === "pick") {
-      commands.push({ kind: "comment", text: `${pad(index)} PICK ${s.object}` });
-      const obj = state.get(s.object)!;
-      const kg = KINDS[obj.kind].kg;
-      if (kg > PAYLOAD_KG) {
-        issues.push({ step, kind: "payload", detail: `${s.object} weighs ${kg} kg` });
-        return;
-      }
-      if (obj.location === "floor" && obj.pose && !isGrabbable(obj.pose)) {
-        issues.push({ step, kind: "blocked", detail: `${s.object} is lying on its side or out of reach` });
-        return;
-      }
-      if (!state.isTopmost(s.object)) {
-        issues.push({ step, kind: "blocked", detail: `${s.object} has something on top` });
-        return;
-      }
-      // A robot-run conveyor: only the front box can be picked, and the belt runs until it's at the pick position.
-      const belt = LOCATION_BY_ID.get(obj.location);
-      if (belt?.io) {
-        const front = [...state.objects.values()].filter((o) => o.location === belt.id).sort((a, b) => a.slot - b.slot)[0];
-        if (front?.id !== s.object) {
-          issues.push({ step, kind: "blocked", detail: `${s.object} isn't at the front of the belt` });
-          return;
+  /**
+   * The carry height a route over these points (x, z) actually needs: over whatever lies under
+   * the tool's track, rather than over the tallest thing in the whole cell. Between points the
+   * track is taken as a joint move's: the bearing and the distance from the base both sweep evenly.
+   */
+  const heightOver = (...via: [number, number][]): number => {
+    const k = holding ? kindOf(held()!.kind) : null;
+    const plate = currentArm().gripper.plate;
+    // Half the widest thing being carried, plus a margin for the arc a joint move really takes.
+    const half = Math.max(k ? Math.hypot(k.w, k.d) / 2 : 0, plate ? Math.hypot(plate[0], plate[1]) / 2 : currentArm().gripper.open / 2 + 0.04) + 0.1;
+    const obstacles = state.obstacles(holding ? [holding] : []).filter((o) => !o.beside);
+    let top = FLOOR_Y;
+    let [fx, fz] = [pose.x, pose.z];
+    for (const [x, z] of via) {
+      const r0 = Math.hypot(fx, fz);
+      const r1 = Math.hypot(x, z);
+      const a0 = Math.atan2(fz, fx);
+      const turn = Math.atan2(z, x) - a0;
+      const a1 = a0 + Math.atan2(Math.sin(turn), Math.cos(turn));
+      for (let i = 0; i <= 16; i++) {
+        const r = lerp(r0, r1, i / 16);
+        const a = lerp(a0, a1, i / 16);
+        const [px, pz] = [Math.cos(a) * r, Math.sin(a) * r];
+        for (const o of obstacles) {
+          const dx = Math.max(o.min[0] - px, 0, px - o.max[0]);
+          const dz = Math.max(o.min[2] - pz, 0, pz - o.max[2]);
+          if (Math.hypot(dx, dz) < half) top = Math.max(top, o.max[1]);
         }
-        const moves = compactConveyor(state, belt.id);
-        const travel = moves.length ? Math.abs(belt.slotXZ[moves[0].fromSlot][0] - belt.slotXZ[0][0]) : 0;
-        commands.push({ kind: "feed", station: belt.id, io: belt.io });
-        segments.push({ kind: "feed", station: belt.id, moves, duration: travel / BELT_SPEED + 0.3, step });
       }
-      const [x, y, z] = state.centre(s.object);
-      const top = y + KINDS[obj.kind].h / 2;
-      rise();
-      moveJ({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 });
-      // Down until the fingers straddle the top of the box.
-      moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true, [s.object]);
-      // Zero the sensor with the fingers around the part, so the lift reads only its weight.
-      segments.push({ kind: "grip", object: s.object, duration: GRIP_TIME, step });
-      commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME });
-      holding = s.object;
-      if (canWeigh(kg)) {
-        moveL({ x, y: top - ARM.grip + WEIGH_LIFT, z, yaw: 0 }, true);
-        segments.push({ kind: "weigh", object: s.object, kg, duration: WEIGH_TIME, step });
-        commands.push({ kind: "weigh", object: s.object, kg });
+      [fx, fz] = [x, z];
+    }
+    return top + heldH() + CLEARANCE;
+  };
+
+  /**
+   * Takes the tool to (x, z) at a carry height, at least minY up. Tries routes in turn and uses
+   * the first that is clean: straight over at the height this route needs, over at the cell's
+   * full clearance height, higher still, pulled in close to the base and turned, and by way of
+   * home. If none is, it takes one it can at least reach and the collision is reported.
+   */
+  const carryTo = (x: number, z: number, yaw: number, minY: number): boolean => {
+    const full = safeY();
+    const rise = (h: number): Leg[] => (pose.y < h - 1e-3 ? [{ to: { ...pose, y: h }, linear: true }] : []);
+    const over = (h: number): Leg[] => [...rise(h), { to: { x, y: Math.max(h, minY), z, yaw }, linear: false }];
+    const local = heightOver([x, z]);
+    // Round an obstacle rather than over it: in close to the base, no higher than that track needs.
+    const r = Math.max(currentArm().minRadius + 0.12, 0.4 * REACH);
+    const a0 = Math.atan2(pose.z, pose.x);
+    const a1 = Math.atan2(z, x);
+    const [in0, in1]: [number, number][] = [[Math.cos(a0) * r, Math.sin(a0) * r], [Math.cos(a1) * r, Math.sin(a1) * r]];
+    const round = Math.min(full, heightOver(in0, in1, [x, z]));
+    const homeward = Math.min(full, heightOver([HOME.x, HOME.z], [x, z]));
+    const routes: Leg[][] = [
+      ...(local < full - 0.02 ? [over(local)] : []),
+      over(full),
+      over(full + 0.15),
+      [...rise(round), { to: { x: in0[0], y: Math.max(round, pose.y), z: in0[1], yaw: pose.yaw }, linear: false }, { to: { x: in1[0], y: Math.max(round, pose.y), z: in1[1], yaw }, linear: false }, { to: { x, y: Math.max(round, minY), z, yaw }, linear: false }],
+      [...rise(homeward), { to: { ...HOME, y: Math.max(homeward, HOME.y) }, linear: false }, { to: { x, y: Math.max(homeward, minY), z, yaw }, linear: false }],
+    ];
+    const usual = local < full - 0.02 ? 1 : 0;
+    let chosen = routes.findIndex(clean);
+    if (chosen > usual) notes.add("rerouted");
+    // Nothing clean: the usual way if it can be reached, else any way that can, so the collision is what gets reported.
+    if (chosen < 0) chosen = reachable(routes[usual]) ? usual : Math.max(usual, routes.findIndex(reachable));
+    return routes[chosen].every((leg) => go(leg));
+  };
+
+  const pin = (name: string, dir: "in" | "out"): number | null => {
+    const s = signals.get(name);
+    if (!s) fail("signal", `there is no signal called ${name}`);
+    else if (s.dir !== dir) fail("signal", `${name} is an ${s.dir === "in" ? "input" : "output"}`);
+    else return s.pin;
+    return null;
+  };
+
+  /** A condition the simulator can decide. Inputs are read on the real controller; here they read as expected. */
+  const holds = (c: Condition): boolean => {
+    const cmp = (a: number) => {
+      const b = c.value ?? 1;
+      return c.cmp === "<" ? a < b : c.cmp === "<=" ? a <= b : c.cmp === "==" ? a === b : c.cmp === "!=" ? a !== b : c.cmp === ">" ? a > b : a >= b;
+    };
+    let result = true;
+    if (c.type === "count") result = cmp([...state.objects.values()].filter((o) => matches(o, c.select ?? {})).length);
+    else if (c.type === "full") result = state.chooseSlot(c.station!) === null;
+    else if (c.type === "empty") result = ![...state.objects.values()].some((o) => o.location === c.station);
+    else if (c.type === "counter") result = cmp(state.counters.get(c.name!) ?? 0);
+    else if (c.type === "held") result = Boolean(holding) && matches(held()!, c.select ?? {});
+    if (c.type !== "input" && c.type !== "counter") notes.add("sim_decided");
+    return c.not ? !result : result;
+  };
+
+  // Steps ------------------------------------------------------------------
+
+  const pick = (id: string): boolean => {
+    const obj = state.get(id)!;
+    const k = kindOf(obj.kind);
+    commands.push({ kind: "comment", text: `${pad(step)} PICK ${id}` });
+    if (holding) {
+      fail("holding", "the gripper is already holding something");
+      return false;
+    }
+    if (k.kg > PAYLOAD_KG) {
+      fail("payload", `${id} weighs ${k.kg} kg`);
+      return false;
+    }
+    const g = currentArm().gripper;
+    if (g.kind === "fingers" && k.d > g.open + 1e-6) {
+      fail("grip", `${id} is ${Math.round(k.d * 1000)} mm across and the fingers open ${Math.round(g.open * 1000)} mm`);
+      return false;
+    }
+    if (obj.location === "floor" && obj.pose && !isGrabbable(obj.pose)) {
+      fail("blocked", `${id} is lying on its side or out of reach`);
+      return false;
+    }
+    if (!state.isTopmost(id)) {
+      fail("blocked", `${id} has something on top`);
+      return false;
+    }
+    // A robot-run conveyor: only the front box can be picked, and the belt runs until it's at the pick position.
+    const belt = LOCATION_BY_ID.get(obj.location);
+    if (belt?.io) {
+      const front = [...state.objects.values()].filter((o) => o.location === belt.id).sort((a, b) => a.slot - b.slot)[0];
+      if (front?.id !== id) {
+        fail("blocked", `${id} isn't at the front of the belt`);
+        return false;
       }
-      commands.push(payloadCommand(obj.kind));
-      rise();
-    } else if (s.op === "place") {
-      const loc = LOCATION_BY_ID.get(s.location)!;
-      commands.push({ kind: "comment", text: `${pad(index)} PLACE ${holding} -> ${loc.label}` });
-      const obj = held();
-      if (!obj) return;
-      if (!loc.accepts.includes(obj.kind)) {
-        issues.push({ step, kind: "fit", detail: `${obj.kind} does not belong on ${loc.label}` });
-        return;
-      }
-      const target = state.chooseSlot(s.location, s.slot, plan.playground ? TOWER_LAYERS : undefined);
-      if (!target) {
-        issues.push({ step, kind: "full", detail: `${loc.label} has no room left` });
-        return;
-      }
-      if (!plan.playground && state.top(s.location, target.slot)?.fragile) {
-        issues.push({ step, kind: "fragile", detail: `slot ${target.slot + 1} has a fragile box on top` });
-        return;
-      }
-      const [x, y, z] = CellState.centreAt(s.location, target.slot, target.layer, obj.kind);
-      const top = y + KINDS[obj.kind].h / 2;
-      rise();
-      const bin = currentCell().stations.find((st) => st.id === s.location && st.kind === "bin");
-      if (bin) {
-        // Rejects are dropped, as at a real reject station: let go with the part's underside just over
-        // the walls rather than reach the wrist down inside past them, and the part falls into its place.
-        const h = KINDS[obj.kind].h;
-        const releaseY = Math.max(stationWallTop(bin) + DROP_CLEAR + h - ARM.grip, top - ARM.grip);
-        moveJ({ x, y: Math.max(safeY(), releaseY), z, yaw: 0 });
-        moveL({ x, y: releaseY, z, yaw: 0 }, true);
-        const from: [number, number, number] = [x, heldCentreY(releaseY, h), z];
-        const flight = Math.sqrt((2 * Math.max(0, from[1] - y)) / G);
-        segments.push({ kind: "throw", object: obj.id, from, to: [x, y, z], rest: [x, y, z], apex: from[1], flight, spin: 0, yaw: 0, landing: { location: s.location, ...target }, duration: flight, step });
-        commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
-        state.move(obj.id, s.location, target.slot, target.layer);
-        holding = null;
-        return;
-      }
-      moveJ({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 });
-      // Down at approach speed to just above the surface, then the force-limited crawl for the rest.
-      moveL({ x, y: top - ARM.grip + TOUCH_FROM, z, yaw: 0 }, true);
-      moveL({ x, y: top - ARM.grip, z, yaw: 0 }, true, [], { object: obj.id, limit: touchLimit(Boolean(obj.fragile)) });
-      segments.push({ kind: "release", object: obj.id, location: s.location, ...target, duration: GRIP_TIME, step });
+      const moves = compactConveyor(state, belt.id);
+      const travel = moves.length ? Math.abs(belt.slotXZ[moves[0].fromSlot][0] - belt.slotXZ[0][0]) : 0;
+      commands.push({ kind: "feed", station: belt.id, io: belt.io });
+      segments.push({ kind: "feed", station: belt.id, moves, duration: travel / BELT_SPEED + 0.3, step });
+    }
+    const [x, y, z] = state.centre(id);
+    const yaw = obj.location === "floor" ? 0 : obj.yaw ?? 0;
+    const top = y + k.h / 2;
+    if (!carryTo(x, z, yaw, top + CLEARANCE)) return false;
+    // Down until the fingers straddle the top of the box.
+    if (!moveL({ x, y: top - ARM.grip, z, yaw }, true, [id])) return false;
+    // Zero the sensor with the fingers around the part, so the lift reads only its weight.
+    segments.push({ kind: "grip", object: id, duration: GRIP_TIME, step });
+    commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME });
+    holding = id;
+    if (canWeigh(k.kg)) {
+      moveL({ x, y: top - ARM.grip + WEIGH_LIFT, z, yaw }, true);
+      segments.push({ kind: "weigh", object: id, kg: k.kg, duration: WEIGH_TIME, step });
+      commands.push({ kind: "weigh", object: id, kg: k.kg });
+    }
+    commands.push(payloadCommand(obj.kind));
+    // Straight up clear of its neighbours before swinging away.
+    const lift = Math.min(safeY(), top + k.h + CLEARANCE);
+    if (pose.y < lift - 1e-3) moveL({ ...pose, y: lift }, false);
+    return !failed();
+  };
+
+  const place = (location: string, slot: number | undefined, yaw: number, maxLayers?: number): boolean => {
+    const loc = LOCATION_BY_ID.get(location)!;
+    commands.push({ kind: "comment", text: `${pad(step)} PLACE ${holding} -> ${loc.label}` });
+    const obj = held();
+    if (!obj) {
+      fail("holding", "there is nothing in the gripper to put down");
+      return false;
+    }
+    const k = kindOf(obj.kind);
+    if (!loc.accepts.includes(obj.kind)) {
+      fail("fit", `${obj.kind} does not belong on ${loc.label}`);
+      return false;
+    }
+    const target = state.chooseSlot(location, slot, maxLayers ?? (plan.playground ? TOWER_LAYERS : undefined));
+    if (!target) {
+      fail("full", `${loc.label} has no room left`);
+      return false;
+    }
+    if (!plan.playground && state.top(location, target.slot)?.fragile) {
+      fail("fragile", `slot ${target.slot + 1} has a fragile box on top`);
+      return false;
+    }
+    const [x, y, z] = CellState.centreAt(location, target.slot, target.layer, obj.kind);
+    const top = y + k.h / 2;
+    const bin = currentCell().stations.find((st) => st.id === location && st.kind === "bin");
+    if (bin) {
+      // Rejects are dropped, as at a real reject station: let go with the part's underside just over
+      // the walls rather than reach the wrist down inside past them, and the part falls into its place.
+      const releaseY = Math.max(stationWallTop(bin) + DROP_CLEAR + k.h - ARM.grip, top - ARM.grip);
+      if (!carryTo(x, z, yaw, releaseY)) return false;
+      if (!moveL({ x, y: releaseY, z, yaw }, true)) return false;
+      const from: [number, number, number] = [x, heldCentreY(releaseY, k.h), z];
+      const flight = Math.sqrt((2 * Math.max(0, from[1] - y)) / G);
+      segments.push({ kind: "throw", object: obj.id, from, to: [x, y, z], rest: [x, y, z], apex: from[1], flight, spin: 0, yaw: 0, landing: { location, ...target }, duration: flight, step });
       commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
-      state.move(obj.id, s.location, target.slot, target.layer);
+      state.move(obj.id, location, target.slot, target.layer);
       holding = null;
-      // The fingers start around the box they just let go of.
-      moveL({ x, y: Math.max(safeY(), top + CLEARANCE), z, yaw: 0 }, true, [obj.id]);
+      return true;
+    }
+    if (!carryTo(x, z, yaw, top + CLEARANCE)) return false;
+    // Down at approach speed to just above the surface, then the force-limited crawl for the rest.
+    if (!moveL({ x, y: top - ARM.grip + TOUCH_FROM, z, yaw }, true)) return false;
+    if (!moveL({ x, y: top - ARM.grip, z, yaw }, true, [], { object: obj.id, limit: touchLimit(Boolean(obj.fragile)) })) return false;
+    segments.push({ kind: "release", object: obj.id, location, ...target, ...(yaw ? { yaw } : {}), duration: GRIP_TIME, step });
+    commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
+    state.move(obj.id, location, target.slot, target.layer, yaw);
+    holding = null;
+    // The fingers start around the box they just let go of.
+    moveL({ x, y: top + CLEARANCE, z, yaw }, true, [obj.id]);
+    return !failed();
+  };
+
+  /** The object a pick by selector takes; a station with a source supplies one if it has run dry. */
+  const next = (sel: Selector): ObjectState | null => {
+    const found = selectObject(state, sel);
+    if (found || !sel.at) return found;
+    const arrived = state.supply(sel.at);
+    if (!arrived) return null;
+    segments.push({ kind: "supply", object: { ...arrived }, duration: 0, step });
+    return matches(arrived, sel) ? arrived : selectObject(state, sel);
+  };
+
+  const home = () => {
+    commands.push({ kind: "comment", text: `${pad(step)} HOME` });
+    const local: Leg[] = [];
+    const up = Math.min(safeY(), heightOver([HOME.x, HOME.z]));
+    if (pose.y < up - 1e-3) local.push({ to: { ...pose, y: up }, linear: true });
+    local.push({ to: HOME, linear: false });
+    // The way it was always done: up to full clearance, across above home if that is higher, then down.
+    const full: Leg[] = [];
+    const y = Math.max(pose.y, safeY());
+    if (pose.y < y - 1e-3) full.push({ to: { ...pose, y }, linear: true });
+    const across = { ...HOME, y };
+    if (y > HOME.y + 1e-3 && lineInReach({ ...pose, y }, across)) full.push({ to: across, linear: true });
+    full.push({ to: HOME, linear: false });
+    // Or round whatever is in the way, in close to the base.
+    const r = Math.max(currentArm().minRadius + 0.12, 0.4 * REACH);
+    const a0 = Math.atan2(pose.z, pose.x);
+    const a1 = Math.atan2(HOME.z, HOME.x);
+    const [in0, in1]: [number, number][] = [[Math.cos(a0) * r, Math.sin(a0) * r], [Math.cos(a1) * r, Math.sin(a1) * r]];
+    const h = Math.max(pose.y, Math.min(safeY(), heightOver(in0, in1, [HOME.x, HOME.z])));
+    const round: Leg[] = [
+      ...(pose.y < h - 1e-3 ? [{ to: { ...pose, y: h }, linear: true }] : []),
+      { to: { x: in0[0], y: h, z: in0[1], yaw: 0 }, linear: false },
+      { to: { x: in1[0], y: Math.max(h, HOME.y), z: in1[1], yaw: 0 }, linear: false },
+      { to: HOME, linear: false },
+    ];
+    const routes = [local, full, round];
+    let chosen = routes.findIndex(clean);
+    if (chosen === 2) notes.add("rerouted");
+    if (chosen < 0) chosen = reachable(full) ? 1 : Math.max(0, routes.findIndex(reachable));
+    for (const leg of routes[chosen]) if (!go(leg)) return;
+  };
+
+  const tracePoints = (shape: TraceShape, cx: number, cz: number, w: number, d: number): [number, number][] => {
+    if (shape === "line") return [[cx - w / 2, cz], [cx + w / 2, cz]];
+    if (shape === "circle") {
+      const r = Math.min(w, d) / 2;
+      return Array.from({ length: 25 }, (_, i) => [cx + Math.cos((i / 24) * 2 * Math.PI) * r, cz + Math.sin((i / 24) * 2 * Math.PI) * r] as [number, number]);
+    }
+    if (shape === "zigzag") {
+      const rows = Math.max(2, Math.round(d / 0.04) + 1);
+      return Array.from({ length: rows }, (_, i) => {
+        const z = cz - d / 2 + (i / (rows - 1)) * d;
+        const xs = i % 2 ? [cx + w / 2, cx - w / 2] : [cx - w / 2, cx + w / 2];
+        return xs.map((x) => [x, z] as [number, number]);
+      }).flat();
+    }
+    const [x0, x1, z0, z1] = [cx - w / 2, cx + w / 2, cz - d / 2, cz + d / 2];
+    return [[x0, z0], [x1, z0], [x1, z1], [x0, z1], [x0, z0]];
+  };
+
+  /** Everything that must be put back to try the other side of a condition and then carry on from this one. */
+  const snapshot = () => ({ state: state.clone(), pose, joints, holding, planSpeed, segments: segments.length, path: path.length, actions });
+  const restore = (s: ReturnType<typeof snapshot>) => {
+    ({ state, pose, joints, holding, planSpeed, actions } = s);
+    segments = segments.slice(0, s.segments);
+    path = path.slice(0, s.path);
+  };
+
+  /** A loop with no fixed count: round until the cell and the arm are back where a pass began, and mark that stretch as the loop. */
+  const loopUntilRepeat = (body: Step[], until?: Pin & { value: boolean }) => {
+    // What the body's decisions can depend on: the cell, the gripper, where the arm is, and (if it reads them) its counters.
+    const counted = JSON.stringify(body).includes('"type":"counter"');
+    const mark = () => `${state.signature(counted)}#${holding ? 1 : 0}#${[pose.x, pose.y, pose.z, pose.yaw].map((v) => v.toFixed(3)).join(",")}`;
+    const seen = new Map<string, number>();
+    const limit = options.passes ?? MAX_LOOPS;
+    let passes = 0;
+    let from = -1;
+    for (; passes < limit && !failed() && actions < MAX_ACTIONS; passes++) {
+      if (options.passes === undefined) {
+        const sig = mark();
+        if (seen.has(sig)) {
+          from = seen.get(sig)!;
+          break;
+        }
+        seen.set(sig, commands.length);
+      }
+      const before = commands.length;
+      run(body, false);
+      // A pass that does nothing would go round for ever without showing anything.
+      if (commands.length === before) break;
+    }
+    loop = { periodic: from >= 0, passes };
+    if (from >= 0) {
+      commands.push({ kind: "end" });
+      commands.splice(from, 0, { kind: "loop", ...(until ? { until } : {}) });
+    } else if (options.passes === undefined && !failed()) notes.add("loop_unrolled");
+  };
+
+  const exec = (s: Step): void => {
+    // A plan checked against another cell can name stations this one lacks.
+    const named = s.op === "place" || s.op === "throw" ? [s.location] : s.op === "trace" || s.op === "swap" ? [s.station] : s.op === "palletize" ? [s.from, s.to] : [];
+    for (const id of named) if (id && !LOCATION_BY_ID.has(id)) return fail("reach", `there is no station called ${id}`);
+    if (s.op === "home") {
+      if (holding) fail("holding", "the gripper is still holding something");
+      else home();
+    } else if (s.op === "pick") {
+      const obj = s.object ? state.get(s.object) : next(s.select ?? {});
+      if (obj) pick(obj.id);
+      else fail("empty", s.select?.at ? `nothing to pick at ${LOCATION_BY_ID.get(s.select.at)?.label ?? s.select.at}` : "nothing like that to pick");
+    } else if (s.op === "place") {
+      place(s.location, s.slot, ((s.yaw_deg ?? 0) * Math.PI) / 180);
     } else if (s.op === "wait") {
-      commands.push({ kind: "comment", text: `${pad(index)} WAIT` }, { kind: "sleep", seconds: s.seconds });
+      commands.push({ kind: "comment", text: `${pad(step)} WAIT` }, { kind: "sleep", seconds: s.seconds });
       segments.push({ kind: "wait", duration: s.seconds, step });
-    } else if (s.op === "throw") {
-      commands.push({ kind: "comment", text: `${pad(index)} THROW (simulation only)` });
-      const obj = held();
-      if (!obj) return;
-      const k = KINDS[obj.kind];
-      const style = THROWS[s.style];
-      let land: [number, number, number];
-      let landing: { location: string; slot: number; layer: number } | null = null;
-      if (s.location) {
-        const loc = LOCATION_BY_ID.get(s.location)!;
-        if (!loc.accepts.includes(obj.kind)) {
-          issues.push({ step, kind: "fit", detail: `${obj.kind} does not belong on ${loc.label}` });
-          return;
-        }
-        const t = state.chooseSlot(s.location, undefined, TOWER_LAYERS);
-        if (!t) {
-          issues.push({ step, kind: "full", detail: `${loc.label} has no room left` });
-          return;
-        }
-        landing = { location: s.location, ...t };
-        land = CellState.centreAt(s.location, t.slot, t.layer, obj.kind);
+    } else if (s.op === "set_speed") {
+      planSpeed = Math.min(s.mm_s, speedCap) / 1000;
+      topSpeed = Math.max(topSpeed, planSpeed);
+      if (s.mm_s > speedCap) notes.add("speed_capped");
+    } else if (s.op === "set_output" || s.op === "pulse_output") {
+      const p = pin(s.signal, "out");
+      if (p === null) return;
+      if (s.op === "set_output") {
+        commands.push({ kind: "set_out", pin: p, name: s.signal, value: s.value });
+        segments.push({ kind: "io", signal: s.signal, value: s.value, wait: false, duration: 0.1, step });
       } else {
-        // Fan successive throws out so they don't all land in one spot.
-        const n = [...state.objects.values()].filter((o) => o.location === "floor").length;
-        const a = style.dir + (n % 5) * 0.22 - 0.44;
-        const d = style.dist + (n % 3) * 0.25;
-        land = [Math.cos(a) * d, FLOOR_Y + k.h / 2, Math.sin(a) * d];
+        commands.push({ kind: "set_out", pin: p, name: s.signal, value: true }, { kind: "sleep", seconds: s.seconds }, { kind: "set_out", pin: p, name: s.signal, value: false });
+        segments.push({ kind: "io", signal: s.signal, value: true, wait: false, duration: s.seconds, step }, { kind: "io", signal: s.signal, value: false, wait: false, duration: 0.05, step });
       }
-      const dir = Math.atan2(land[2], land[0]);
-      rise();
-      // Wind up behind the shoulder, then a fast swing towards the target.
-      // Wind-up and release are sized for the UR10e and scale with the arm in use.
-      const scale = REACH / 1.3;
-      moveJ({ x: Math.cos(dir + Math.PI) * 0.55 * scale, y: 0.55 * scale, z: Math.sin(dir + Math.PI) * 0.55 * scale, yaw: 0 });
-      const release: Pose = { x: Math.cos(dir) * 0.7 * scale, y: 0.72 * scale, z: Math.sin(dir) * 0.7 * scale, yaw: 0 };
-      const swingTo = solveIK(release);
-      if (!swingTo) {
-        issues.push({ step, kind: "reach", detail: "out of reach" });
+    } else if (s.op === "wait_input") {
+      const p = pin(s.signal, "in");
+      if (p === null) return;
+      commands.push({ kind: "wait_in", pin: p, name: s.signal, value: s.value, ...(s.timeout_s ? { timeout: s.timeout_s } : {}) });
+      segments.push({ kind: "io", signal: s.signal, value: s.value, wait: true, duration: INPUT_TIME, step });
+    } else if (s.op === "message") {
+      commands.push({ kind: "popup", text: s.text, blocking: Boolean(s.popup) });
+      if (s.popup) segments.push({ kind: "wait", duration: 1, step });
+    } else if (s.op === "counter") {
+      state.counters.set(s.name, s.set ?? (state.counters.get(s.name) ?? 0) + (s.add ?? 1));
+      commands.push({ kind: "counter", name: s.name, ...(s.set !== undefined ? { set: s.set } : { add: s.add ?? 1 }) });
+    } else if (s.op === "move") {
+      commands.push({ kind: "comment", text: `${pad(step)} MOVE` });
+      let target: Pose;
+      const loc = s.to ? LOCATION_BY_ID.get(s.to) : undefined;
+      if (loc) {
+        const slot = s.slot ?? 0;
+        const [x, z] = loc.slots > 1 && s.slot === undefined ? centreOf(loc.slotXZ) : loc.slotXZ[slot];
+        const tops = state.obstacles(holding ? [holding] : []).filter((o) => !o.beside && x > o.min[0] && x < o.max[0] && z > o.min[2] && z < o.max[2]).map((o) => o.max[1]);
+        target = { x, y: Math.max(loc.surface, ...tops) + heldH() + (s.above_mm ?? 100) / 1000, z, yaw: 0 };
+      } else {
+        const at = s.to ? waypoints.get(s.to) : s.xyz_mm ? (s.xyz_mm.map((v) => v / 1000) as [number, number, number]) : undefined;
+        if (!at) return fail("reach", `there is no station or waypoint called ${s.to}`);
+        target = { x: at[0], y: at[1], z: at[2], yaw: 0 };
+      }
+      if (s.linear) moveL(target, false);
+      else if (carryTo(target.x, target.z, target.yaw, target.y) && pose.y > target.y + 1e-3) moveL(target, false);
+    } else if (s.op === "machine") {
+      commands.push({ kind: "comment", text: `${pad(step)} MACHINE` });
+      const station = s.station ?? LOCATIONS.find((l) => l.kind === "machine")?.id;
+      const loc = station ? LOCATION_BY_ID.get(station) : undefined;
+      if (!loc || loc.kind !== "machine") return fail("machine", "this cell has no machine");
+      if (holding) return fail("holding", "the gripper must be empty to run the machine");
+      const parts = [...state.objects.values()].filter((o) => o.location === loc.id);
+      if (!parts.length) return fail("machine", `${loc.label} is empty`);
+      // Stand clear while the hatch is shut and the spindle runs.
+      const y = safeY();
+      if (pose.y < y - 1e-3) moveL({ ...pose, y }, false);
+      const io = loc.machine ?? MACHINE_IO;
+      commands.push({ kind: "cycle", seconds: s.seconds, start: io.start, done: io.done, station: loc.id });
+      segments.push({ kind: "machine", object: parts[0].id, station: loc.id, duration: s.seconds, step });
+      for (const p of parts) state.finish(p.id);
+    } else if (s.op === "swap") {
+      const loc = LOCATION_BY_ID.get(s.station)!;
+      commands.push({ kind: "comment", text: `${pad(step)} SWAP ${loc.label}` });
+      if (s.signal) {
+        const p = pin(s.signal, "in");
+        if (p === null) return;
+        commands.push({ kind: "wait_in", pin: p, name: s.signal, value: true });
+      } else commands.push({ kind: "popup", text: `${loc.label}: exchange it, then continue`, blocking: true });
+      segments.push({ kind: "swap", station: s.station, duration: SWAP_TIME, step });
+      state.swap(s.station);
+    } else if (s.op === "trace") {
+      const loc = LOCATION_BY_ID.get(s.station)!;
+      const st = currentCell().stations.find((x) => x.id === s.station)!;
+      commands.push({ kind: "comment", text: `${pad(step)} TRACE ${s.shape} on ${loc.label}` });
+      const out = s.signal ? pin(s.signal, "out") : null;
+      if (s.signal && out === null) return;
+      const [w, d] = s.size_mm ? [s.size_mm[0] / 1000, s.size_mm[1] / 1000] : [st.size[0] * 0.6, st.size[1] * 0.6];
+      // Over whatever is on the station, the tool (or the part it holds) this far above it.
+      const tops = [...state.objects.values()].filter((o) => o.location === s.station && o.id !== holding).map((o) => state.aabb(o.id).max[1]);
+      const y = Math.max(loc.surface, ...tops) + (s.height_mm !== undefined ? s.height_mm / 1000 : TRACE_HEIGHT) + (holding ? heldH() - ARM.grip : 0);
+      const pts = tracePoints(s.shape, st.center[0], st.center[1], w, d);
+      const v = Math.min(s.speed_mm_s !== undefined ? s.speed_mm_s / 1000 : TRACE_SPEED, planSpeed);
+      const on = [...state.objects.values()].filter((o) => o.location === s.station).map((o) => o.id);
+      if (!carryTo(pts[0][0], pts[0][1], 0, y + CLEARANCE)) return;
+      if (!moveL({ x: pts[0][0], y, z: pts[0][1], yaw: 0 }, true, on)) return;
+      for (let n = 0; n < (s.passes ?? 1); n++) {
+        if (out !== null) {
+          commands.push({ kind: "set_out", pin: out, name: s.signal!, value: true });
+          segments.push({ kind: "io", signal: s.signal!, value: true, wait: false, duration: 0.05, step });
+        }
+        const route = n % 2 ? [...pts].reverse() : pts;
+        for (const [x, z] of route.slice(1)) if (!go({ to: { x, y, z, yaw: 0 }, linear: true, v, ignore: on, bead: true })) return;
+        if (out !== null) {
+          commands.push({ kind: "set_out", pin: out, name: s.signal!, value: false });
+          segments.push({ kind: "io", signal: s.signal!, value: false, wait: false, duration: 0.05, step });
+        }
+      }
+      moveL({ ...pose, y: y + CLEARANCE }, true, on);
+    } else if (s.op === "palletize") {
+      const to = LOCATION_BY_ID.get(s.to)!;
+      const layers = Math.min(to.max_layers, s.layers ?? to.max_layers);
+      for (let n = 0; n < (s.count ?? 500) && !failed() && actions < MAX_ACTIONS; n++) {
+        // Lowest layer first, farthest slot first, never on a fragile part.
+        let best: { slot: number; layer: number } | null = null;
+        for (let slot = 0; slot < to.slots; slot++) {
+          const height = state.stack(s.to, slot).length;
+          if (height >= layers || state.top(s.to, slot)?.fragile) continue;
+          const far = (i: number) => Math.hypot(...to.slotXZ[i]);
+          if (!best || height < best.layer || (height === best.layer && far(slot) > far(best.slot))) best = { slot, layer: height };
+        }
+        if (!best) break;
+        const obj = next({ ...s.select, at: s.from });
+        if (!obj) break;
+        if (!pick(obj.id)) break;
+        place(s.to, best.slot, s.interlock && best.layer % 2 ? Math.PI / 2 : 0, layers);
+      }
+    } else if (s.op === "repeat") {
+      if (s.times) {
+        for (let n = 0; n < s.times && !failed() && actions < MAX_ACTIONS; n++) run(s.body, false);
+      } else if (s.until && s.until.type !== "input") {
+        for (let n = 0; n < 500 && !holds(s.until) && !failed() && actions < MAX_ACTIONS; n++) {
+          const before = commands.length;
+          run(s.body, false);
+          if (commands.length === before) break;
+        }
+      } else if (s.until) {
+        const p = pin(s.until.signal!, "in");
+        if (p !== null) loopUntilRepeat(s.body, { pin: p, name: s.until.signal!, value: (s.until.is !== false) !== Boolean(s.until.not) });
+      } else loopUntilRepeat(s.body);
+    } else if (s.op === "if") {
+      if (s.condition.type !== "input") {
+        run(holds(s.condition) ? s.then : s.else ?? [], false);
         return;
       }
-      segments.push({ kind: "movej", from: joints, to: swingTo, duration: style.swing, ramp: 0, step });
-      pose = release;
-      joints = swingTo;
-      const from: [number, number, number] = [release.x, heldCentreY(release.y, k.h), release.z];
-      const apex = Math.max(from[1], land[1]) + (landing ? Math.min(style.apex, 0.9) : style.apex);
-      const flight = Math.sqrt((2 * (apex - from[1])) / G) + Math.sqrt((2 * (apex - land[1])) / G);
-      const slide = landing ? 0 : 0.18;
-      const rest: [number, number, number] = [land[0] + Math.cos(dir) * slide, land[1], land[2] + Math.sin(dir) * slide];
-      const yaw = (index * 1.7) % Math.PI;
-      // Real physics: launch with the ballistic velocity for this arc and let it tumble, bounce and collide.
-      const up = Math.sqrt((2 * (apex - from[1])) / G);
-      const vy = G * up;
-      const across = [-Math.sin(dir), 0, Math.cos(dir)];
-      const frames = simulateThrow({
-        state,
-        id: obj.id,
-        from,
-        yaw,
-        velocity: [(land[0] - from[0]) / flight, vy, (land[2] - from[2]) / flight],
-        spin: [across[0] * style.spin * 0.6, (index % 2 ? 1 : -1) * 1.5, across[2] * style.spin * 0.6],
-      });
-      if (frames) {
-        const end = frames[frames.length - 1];
-        segments.push({ kind: "throw", object: obj.id, from, to: land, rest: end.p, apex, flight, spin: style.spin, yaw, landing: null, frames, duration: end.t, step });
-        state.drop(obj.id, [...end.p, ...end.q]);
-        holding = null;
-        return;
-      }
-      segments.push({
-        kind: "throw",
-        object: obj.id,
-        from,
-        to: land,
-        rest,
-        apex,
-        flight,
-        spin: style.spin,
-        yaw,
-        landing,
-        duration: flight + (landing ? 0.05 : 0.4),
-        step,
-      });
-      if (landing) state.move(obj.id, landing.location, landing.slot, landing.layer);
-      else state.drop(obj.id, [...rest, ...quatFromYaw(yaw)]);
-      holding = null;
+      // Read on the controller when the program runs. Simulation follows the "then" side and tries the other.
+      const p = pin(s.condition.signal!, "in");
+      if (p === null) return;
+      commands.push({ kind: "if", pin: p, name: s.condition.signal!, value: (s.condition.is !== false) !== Boolean(s.condition.not) });
+      const fork = snapshot();
+      const wasSilent = silent;
+      silent = true;
+      const mark = () => `${state.signature()}#${holding}`;
+      const cmdsAt = commands.length;
+      run(s.else ?? [], false);
+      const other = commands.splice(cmdsAt);
+      const otherEnd = mark();
+      restore(fork);
+      silent = wasSilent;
+      run(s.then, false);
+      if (other.length) commands.push({ kind: "else" }, ...other);
+      commands.push({ kind: "end" });
+      if (otherEnd !== mark()) notes.add("branch_unchecked");
+    } else if (s.op === "throw") {
+      throwIt(s);
     } else if (s.op === "toss") {
-      commands.push({ kind: "comment", text: `${pad(index)} TOSS (simulation only)` });
+      commands.push({ kind: "comment", text: `${pad(step)} TOSS (simulation only)` });
       const obj = held();
       if (!obj) return;
-      rise();
+      const y = safeY();
+      if (pose.y < y - 1e-3) moveL({ ...pose, y }, false);
       if (Math.hypot(pose.x - HOME.x, pose.y - HOME.y, pose.z - HOME.z) > 0.01) moveJ(HOME);
       const flight = 2 * Math.sqrt((2 * s.height) / G);
       segments.push({ kind: "toss", object: obj.id, at: pose, height: s.height, flight, duration: flight + 0.3, step });
-    } else if (s.op === "machine") {
-      commands.push({ kind: "comment", text: `${pad(index)} MACHINE` });
-      const part = state.top("cnc", 0);
-      if (!part) {
-        issues.push({ step, kind: "machine", detail: "the CNC is empty" });
+    }
+  };
+
+  const throwIt = (s: Extract<Step, { op: "throw" }>) => {
+    commands.push({ kind: "comment", text: `${pad(step)} THROW (simulation only)` });
+    const obj = held();
+    if (!obj) return;
+    const k = kindOf(obj.kind);
+    const style = THROWS[s.style];
+    let land: [number, number, number];
+    let landing: { location: string; slot: number; layer: number } | null = null;
+    if (s.location) {
+      const loc = LOCATION_BY_ID.get(s.location)!;
+      if (!loc.accepts.includes(obj.kind)) return fail("fit", `${obj.kind} does not belong on ${loc.label}`);
+      const t = state.chooseSlot(s.location, undefined, TOWER_LAYERS);
+      if (!t) return fail("full", `${loc.label} has no room left`);
+      landing = { location: s.location, ...t };
+      land = CellState.centreAt(s.location, t.slot, t.layer, obj.kind);
+    } else {
+      // Fan successive throws out so they don't all land in one spot.
+      const n = [...state.objects.values()].filter((o) => o.location === "floor").length;
+      const a = style.dir + (n % 5) * 0.22 - 0.44;
+      const d = style.dist + (n % 3) * 0.25;
+      land = [Math.cos(a) * d, FLOOR_Y + k.h / 2, Math.sin(a) * d];
+    }
+    const dir = Math.atan2(land[2], land[0]);
+    const y = safeY();
+    if (pose.y < y - 1e-3) moveL({ ...pose, y }, false);
+    // Wind up behind the shoulder, then a fast swing towards the target.
+    // Wind-up and release are sized for the UR10e and scale with the arm in use.
+    const scale = REACH / 1.3;
+    moveJ({ x: Math.cos(dir + Math.PI) * 0.55 * scale, y: 0.55 * scale, z: Math.sin(dir + Math.PI) * 0.55 * scale, yaw: 0 });
+    const release: Pose = { x: Math.cos(dir) * 0.7 * scale, y: 0.72 * scale, z: Math.sin(dir) * 0.7 * scale, yaw: 0 };
+    const swingTo = solveIK(release);
+    if (!swingTo) return fail("reach", "out of reach");
+    segments.push({ kind: "movej", from: joints, to: swingTo, duration: style.swing, ramp: 0, step });
+    pose = release;
+    joints = swingTo;
+    const from: [number, number, number] = [release.x, heldCentreY(release.y, k.h), release.z];
+    const apex = Math.max(from[1], land[1]) + (landing ? Math.min(style.apex, 0.9) : style.apex);
+    const flight = Math.sqrt((2 * (apex - from[1])) / G) + Math.sqrt((2 * (apex - land[1])) / G);
+    const slide = landing ? 0 : 0.18;
+    const rest: [number, number, number] = [land[0] + Math.cos(dir) * slide, land[1], land[2] + Math.sin(dir) * slide];
+    const yaw = (step * 1.7) % Math.PI;
+    // Real physics: launch with the ballistic velocity for this arc and let it tumble, bounce and collide.
+    const up = Math.sqrt((2 * (apex - from[1])) / G);
+    const vy = G * up;
+    const across = [-Math.sin(dir), 0, Math.cos(dir)];
+    const frames = simulateThrow({
+      state,
+      id: obj.id,
+      from,
+      yaw,
+      velocity: [(land[0] - from[0]) / flight, vy, (land[2] - from[2]) / flight],
+      spin: [across[0] * style.spin * 0.6, (step % 2 ? 1 : -1) * 1.5, across[2] * style.spin * 0.6],
+    });
+    if (frames) {
+      const end = frames[frames.length - 1];
+      segments.push({ kind: "throw", object: obj.id, from, to: land, rest: end.p, apex, flight, spin: style.spin, yaw, landing: null, frames, duration: end.t, step });
+      state.drop(obj.id, [...end.p, ...end.q]);
+      holding = null;
+      return;
+    }
+    segments.push({ kind: "throw", object: obj.id, from, to: land, rest, apex, flight, spin: style.spin, yaw, landing, duration: flight + (landing ? 0.05 : 0.4), step });
+    if (landing) state.move(obj.id, landing.location, landing.slot, landing.layer);
+    else state.drop(obj.id, [...rest, ...quatFromYaw(yaw)]);
+    holding = null;
+  };
+
+  function run(list: Step[], top: boolean): void {
+    for (let i = 0; i < list.length; i++) {
+      if (top) step = i;
+      if (failed()) return;
+      if (actions >= MAX_ACTIONS) {
+        if (!issues.some((x) => x.kind === "loop")) fail("loop", "the program is too long to simulate in one go");
         return;
       }
-      // Stand clear while the hatch is shut and the spindle runs.
-      rise();
-      commands.push({ kind: "cycle", seconds: s.seconds });
-      segments.push({ kind: "machine", object: part.id, duration: s.seconds, step });
-      state.finish(part.id);
+      exec(list[i]);
     }
-  });
+  }
+
+  path.push([pose.x, pose.y, pose.z]);
+  run(plan.steps, true);
+
+  const bins = new Set(LOCATIONS.filter((l) => l.kind === "bin").map((l) => l.id));
+  const stats = { placed: 0, rejected: 0, swaps: 0 };
+  for (const seg of segments) {
+    if (seg.kind === "swap") stats.swaps++;
+    else if (seg.kind === "release") stats.placed++;
+    else if (seg.kind === "throw" && seg.landing) stats[bins.has(seg.landing.location) ? "rejected" : "placed"]++;
+  }
 
   return {
     segments,
@@ -461,10 +967,25 @@ export function buildProgram(plan: Plan, start: CellState): Program {
     notes: [...notes],
     collisions: issues.filter((i) => i.kind === "collision").length,
     cycleTime: segments.reduce((t, s) => t + s.duration, 0),
-    speed: Math.min(plan.max_speed_mm_s, speedCap),
+    speed: Math.round(topSpeed * 1000),
     path,
     final: state,
+    ...(loop ? { loop } : {}),
+    stats,
   };
+}
+
+/** Where the arm is at the end of a program, to start the next one from. */
+export function endOf(program: Program): { pose: Pose; joints: Joints } | undefined {
+  for (let i = program.segments.length - 1; i >= 0; i--) {
+    const seg = program.segments[i];
+    if (seg.kind === "movej") return { pose: forward(seg.to), joints: seg.to };
+    if (seg.kind === "movel" || seg.kind === "touchdown") {
+      const joints = solveIK(seg.to);
+      return joints ? { pose: seg.to, joints } : undefined;
+    }
+  }
+  return undefined;
 }
 
 export function describeIssue(issue: Issue, lang: Lang): string {
@@ -486,9 +1007,9 @@ export function describeIssue(issue: Issue, lang: Lang): string {
       zh: `第${n}步：那里已经放满了。`,
     },
     collision: {
-      en: `Step ${n} would hit something in the cell.`,
-      ms: `Langkah ${n} akan melanggar sesuatu dalam sel.`,
-      zh: `第${n}步会碰到工作单元里的物体。`,
+      en: `Step ${n} would hit something in the cell, and I found no way round it.`,
+      ms: `Langkah ${n} akan melanggar sesuatu dalam sel, dan tiada laluan lain ditemui.`,
+      zh: `第${n}步会碰到工作单元里的物体，也找不到绕开的路线。`,
     },
     payload: {
       en: `Step ${n}: that weighs more than the arm's ${PAYLOAD_KG} kg payload. It needs a forklift or two people.`,
@@ -510,6 +1031,31 @@ export function describeIssue(issue: Issue, lang: Lang): string {
       ms: `Langkah ${n}: masukkan bilet ke dalam CNC dahulu.`,
       zh: `第${n}步：先把坯料装进机床再开机。`,
     },
+    empty: {
+      en: `Step ${n}: ${issue.detail}.`,
+      ms: `Langkah ${n}: tiada apa-apa untuk diambil di situ.`,
+      zh: `第${n}步：那里没有可以拿的东西。`,
+    },
+    signal: {
+      en: `Step ${n}: ${issue.detail}. Name the signal first, for example "add an input called door_closed".`,
+      ms: `Langkah ${n}: isyarat itu belum ditakrifkan dalam sel ini.`,
+      zh: `第${n}步：这个工作单元里还没有定义这个信号。`,
+    },
+    grip: {
+      en: `Step ${n}: ${issue.detail}. A vacuum gripper could take it by the top.`,
+      ms: `Langkah ${n}: benda itu terlalu lebar untuk jari pencengkam. Cuba pencengkam vakum.`,
+      zh: `第${n}步：它比夹爪的开口宽，可以换成真空吸盘。`,
+    },
+    loop: {
+      en: `Step ${n}: ${issue.detail}.`,
+      ms: `Langkah ${n}: program terlalu panjang untuk disimulasikan sekali gus.`,
+      zh: `第${n}步：程序太长，无法一次仿真完。`,
+    },
+    holding: {
+      en: `Step ${n}: ${issue.detail}.`,
+      ms: `Langkah ${n}: keadaan pencengkam tidak sesuai untuk langkah ini.`,
+      zh: `第${n}步：夹爪的状态不适合这一步。`,
+    },
   };
   return text[issue.kind][lang];
 }
@@ -522,14 +1068,19 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function centreOf(points: [number, number][]): [number, number] {
+  return [points.reduce((s, p) => s + p[0], 0) / points.length, points.reduce((s, p) => s + p[1], 0) / points.length];
+}
+
 /**
  * set_payload for the arm in use: its gripper plus, when holding one, a part of this kind. The part's
  * centre hangs ARM.tool − ARM.grip + h/2 below the flange (the gripper takes it by the top).
  */
 export function payloadCommand(kind: ObjectKind | null): Extract<Command, { kind: "payload" }> {
   const g = currentArm().gripper;
-  const part = kind ? KINDS[kind].kg : 0;
-  const partZ = kind ? ARM.tool - ARM.grip + KINDS[kind].h / 2 : 0;
+  const k = kind ? KINDS[kind] ?? BOX : null;
+  const part = k ? k.kg : 0;
+  const partZ = k ? ARM.tool - ARM.grip + k.h / 2 : 0;
   const kg = g.kg + part;
   const cogZ = (g.kg * g.cogZ + part * partZ) / kg;
   return { kind: "payload", kg: round3(kg), part, cog: [0, 0, round3(cogZ)] };
