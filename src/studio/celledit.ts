@@ -537,6 +537,12 @@ function defineParts(cell: CellDefinition, e: Edit<"define_part">): Outcome {
     ...cell.parts,
     [e.kind]: { w: w / 1000, h: h / 1000, d: d / 1000, kg: e.weight_kg, ...(e.shape ? { shape: e.shape } : {}), ...(tint ? { tint } : {}) },
   };
+  // Stations already there take the new part where it fits their slots; a machine is set up for its own.
+  for (const st of cell.stations) {
+    if (st.kind === "machine" || st.accepts.includes(e.kind)) continue;
+    const [cols, rows] = st.grid ?? [1, 1];
+    if (!st.slots?.length && w / 1000 + 0.03 <= st.size[0] / cols + 1e-9 && d / 1000 + 0.05 <= st.size[1] / rows + 1e-9) st.accepts = [...st.accepts, e.kind];
+  }
   return ok(`Defined ${e.kind}: ${w} × ${h} × ${d} mm, ${e.weight_kg} kg`);
 }
 
