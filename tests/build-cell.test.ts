@@ -173,3 +173,29 @@ test("jobs joined by 'then' are planned in turn, each against what the last one 
   const loop = talk(["Run production, then tend the CNC"]);
   assert.match(loop.turns[0].reply, /Say the rest once that is done/);
 });
+
+test("a cell's own parts, signals, waypoints and name can be given in words", () => {
+  const { turns, cell, state } = talk([
+    "new cell with a UR10e, a table in front and a pallet on the left",
+    "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg",
+    "add 6 brackets to the table",
+    "add an input called door open on pin 3",
+    "add an output called lamp",
+    "add an input called part_damaged that means damaged",
+    "add a waypoint called safe at 400, 300, 200 mm",
+    "rename the cell to Bracket line 2",
+    "move the brackets to the pallet",
+  ]);
+  assert.deepEqual(turns.flatMap((t) => t.refused), []);
+  assert.equal(cell.name, "Bracket line 2");
+  assert.deepEqual(cell.parts?.bracket, { w: 0.08, h: 0.04, d: 0.12, kg: 0.5 });
+  assert.deepEqual(cell.signals, [
+    { name: "door_open", dir: "in", pin: 3 },
+    { name: "lamp", dir: "out", pin: 2 },
+    { name: "part_damaged", dir: "in", pin: 2, means: { condition: "damaged" } },
+  ]);
+  assert.deepEqual(cell.waypoints, [{ name: "safe", at: [0.4, 0.3, 0.2] }]);
+  // The pallet was there before the part was defined, and takes it all the same.
+  clean(turns[8], "moving the new part");
+  assert.equal(at(state, "pallet_a"), 6);
+});
