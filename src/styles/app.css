@@ -558,6 +558,77 @@ code {
   color: var(--paper);
 }
 
+/* Cells: the describe box and the cell's own parts, signals and waypoints */
+.describe {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.describe__out {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.describe__out ul {
+  margin-top: 6px;
+  padding-left: 18px;
+}
+
+.vocab {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 14px;
+}
+
+.vocab ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.vocab li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The plan list and script in the side panel: the Studio's, on the panel's own background. */
+.plan-steps {
+  padding: 8px 12px;
+  max-height: 260px;
+  border-radius: 10px;
+  background: var(--graphite);
+}
+
+.plan-steps .op {
+  width: 74px;
+}
+
+.plan-details summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--mist);
+}
+
+.plan-details[open] summary {
+  margin-bottom: 8px;
+}
+
+.plan-script {
+  max-height: 320px;
+  border-radius: 10px;
+  background: var(--graphite);
+}
+
+.result__note a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 .result__actions {
   display: flex;
   flex-wrap: wrap;
