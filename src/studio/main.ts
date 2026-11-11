@@ -4,13 +4,14 @@ import "../styles/site.css";
 import "../styles/studio.css";
 import { orbDots } from "../shared/orb.ts";
 import { initConsent } from "../site/consent.ts";
-import type { Condition, Lang, Plan, Selector, Step } from "../shared/plan.ts";
-import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition, type ObjectState } from "./cell.ts";
+import type { Lang, Plan } from "../shared/plan.ts";
+import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition } from "./cell.ts";
 import { isDemo } from "./demo.ts";
 import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import type { Joints, Pose } from "./kinematics.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, endOf, type Program } from "./motion.ts";
 import { planChecked, plannerMode, type Checked, type PlannerMode } from "./planner.ts";
+import { planRows, programNotes } from "./plantext.ts";
 import { initPhysics } from "./physics.ts";
 import { Player } from "./player.ts";
 import { BELT_SPEED, Tally, endlessLoop, feedSources } from "./production.ts";
@@ -261,13 +262,7 @@ async function send(instruction: string): Promise<void> {
     setPlayable(false);
     return done();
   }
-  if (p.source === "ai" && program.notes.includes("fragile_slow")) addBot(UI[lang].fragileSlow);
-  if (program.notes.includes("speed_capped")) addBot(UI[lang].speedCapped);
-  if (program.notes.includes("rerouted")) addBot(UI[lang].rerouted);
-  if (program.loop) {
-    const key = program.loop.routed ? "loopRouted" : program.loop.periodic ? "loopExact" : program.notes.includes("route_unmapped") ? "loopNeedsInputs" : "loopPasses";
-    addBot(UI[lang][key].replace("{n}", String(program.loop.passes)));
-  }
+  for (const note of programNotes(p, program, lang)) addBot(note);
 
   const loop = endlessLoop(p);
   if (loop) {
@@ -313,106 +308,20 @@ function startPlayer(): void {
   player.play();
 }
 
-const selectorText = (sel: Selector | undefined): string => {
-  const s = sel ?? {};
-  const what = [s.condition === "damaged" ? "damaged" : "", s.fragile ? "fragile" : "", s.state ?? "", s.color ?? "", (s.kind ?? "part").replace(/_/g, " ")].filter(Boolean).join(" ");
-  return s.at ? `${what} · ${LOCATION_BY_ID.get(s.at)?.label.toLowerCase() ?? s.at}` : what;
-};
-
-function conditionText(c: Condition): string {
-  const label = (id?: string) => (id ? LOCATION_BY_ID.get(id)?.label.toLowerCase() ?? id : "");
-  const text =
-    c.type === "input" ? `${c.signal} is ${c.is === false ? "off" : "on"}`
-    : c.type === "count" ? `${selectorText(c.select)} count ${c.cmp ?? ">="} ${c.value ?? 1}`
-    : c.type === "full" ? `${label(c.station)} is full`
-    : c.type === "empty" ? `${label(c.station)} is empty`
-    : c.type === "counter" ? `${c.name} ${c.cmp ?? ">="} ${c.value ?? 1}`
-    : `holding ${selectorText(c.select)}`;
-  return c.not ? `not (${text})` : text;
-}
-
-/** What one step does, in the words of the plan list. */
-function stepText(s: Step): [string, string] {
-  const label = (id: string) => LOCATION_BY_ID.get(id)?.label.toLowerCase() ?? id;
-  switch (s.op) {
-    case "home": return ["HOME", "home position"];
-    case "wait": return ["WAIT", `${s.seconds} s`];
-    case "machine": return ["CYCLE", `${s.station ? label(s.station) : "CNC"} · ${s.seconds} s, hatch shut`];
-    case "pick": return ["PICK", s.object ?? `next ${selectorText(s.select)}`];
-    case "place": return ["PLACE", `${label(s.location)}${s.slot !== undefined ? ` · slot ${s.slot + 1}` : ""}${s.yaw_deg ? ` · turned ${s.yaw_deg}°` : ""}`];
-    case "throw": return ["THROW", s.location ? `${s.style} into ${label(s.location)}` : `${s.style} throw · simulation only`];
-    case "toss": return ["TOSS", `${s.height.toFixed(1)} m up and catch`];
-    case "move": return ["MOVE", s.to ? label(s.to) : `to ${s.xyz_mm?.join(", ")} mm`];
-    case "set_speed": return ["SPEED", `${s.mm_s} mm/s`];
-    case "set_output": return ["OUTPUT", `${s.signal} ${s.value ? "on" : "off"}`];
-    case "pulse_output": return ["PULSE", `${s.signal} for ${s.seconds} s`];
-    case "wait_input": return ["WAIT FOR", `${s.signal} ${s.value ? "on" : "off"}${s.timeout_s ? ` · ${s.timeout_s} s limit` : ""}`];
-    case "message": return [s.popup ? "POPUP" : "LOG", s.text];
-    case "counter": return ["COUNT", s.set !== undefined ? `${s.name} = ${s.set}` : `${s.name} + ${s.add ?? 1}`];
-    case "repeat": return ["REPEAT", s.times ? `${s.times} times` : s.until ? `until ${conditionText(s.until)}` : "for ever"];
-    case "if": return ["IF", conditionText(s.condition)];
-    case "palletize": return ["PALLETIZE", `${label(s.from)} → ${label(s.to)}${s.layers ? ` · ${s.layers} layers` : ""}${s.interlock ? " · interlocked" : ""}${s.count ? ` · ${s.count} parts` : ""}`];
-    case "trace": return ["TRACE", `${s.shape} on ${label(s.station)}${s.signal ? ` · ${s.signal} on` : ""}`];
-    case "swap": return ["SWAP", `${label(s.station)}${s.signal ? ` · wait for ${s.signal}` : ""}`];
-  }
-}
-
 function renderProgram(): void {
   if (!current) return;
   const { plan: p, program, start, script } = current;
   els.program.hidden = false;
 
-  const issueSteps = new Set(program.issues.map((i) => i.step));
-  const releases = new Map(
-    program.segments.flatMap((s) => (s.kind === "release" ? [[s.step, s] as const] : [])),
-  );
-
-  // Track where each object is as the plan unfolds, so every pick names its current spot.
-  const at = new Map([...start.objects.values()].map((o) => [o.id, o.location]));
-  let held: string | null = null;
-
-  const row = (top: number, depth: number, op: string, detail: string, numbered: boolean): HTMLLIElement => {
-    const li = document.createElement("li");
-    li.dataset.step = String(top);
-    if (issueSteps.has(top)) li.classList.add("issue");
-    if (depth) li.style.paddingLeft = `${depth * 1.1}rem`;
-    li.innerHTML = `<span class="n">${numbered ? String(top + 1).padStart(2, "0") : ""}</span><span class="op">${op}</span><span></span>`;
-    li.lastElementChild!.textContent = detail;
-    return li;
-  };
-  // Loops and conditions show what is inside them, indented under their own line.
-  const nested = (steps: Step[], top: number, depth: number): HTMLLIElement[] =>
-    steps.flatMap((s) => {
-      const [op, detail] = stepText(s);
-      const own = row(top, depth, op, detail, false);
-      if (s.op === "repeat") return [own, ...nested(s.body, top, depth + 1)];
-      if (s.op === "if") return [own, ...nested(s.then, top, depth + 1), ...(s.else?.length ? [row(top, depth, "ELSE", "", false), ...nested(s.else, top, depth + 1)] : [])];
-      return [own];
-    });
-
   els.steps.replaceChildren(
-    ...p.steps.flatMap((s, i) => {
-      let [op, detail] = stepText(s);
-      if (s.op === "pick" && s.object && start.get(s.object)) {
-        held = s.object;
-        detail = `${objectName(start.get(s.object)!)} · ${LOCATION_BY_ID.get(at.get(s.object)!)?.label.toLowerCase() ?? "floor"}`;
-      } else if (s.op === "throw") {
-        if (held) at.set(held, s.location ?? "floor");
-        held = null;
-      } else if (s.op === "place") {
-        const r = releases.get(i);
-        const loc = LOCATION_BY_ID.get(s.location);
-        if (held) at.set(held, s.location);
-        held = null;
-        detail = loc?.label.toLowerCase() ?? s.location;
-        if (r && loc && loc.slots > 1) detail += ` · slot ${r.slot + 1}`;
-        if (r && loc && loc.max_layers > 1) detail += ` · layer ${r.layer + 1}`;
-        if (s.yaw_deg) detail += ` · turned ${s.yaw_deg}°`;
-      }
-      const own = row(i, 0, op, detail, true);
-      if (s.op === "repeat") return [own, ...nested(s.body, i, 1)];
-      if (s.op === "if") return [own, ...nested(s.then, i, 1), ...(s.else?.length ? [row(i, 0, "ELSE", "", false), ...nested(s.else, i, 1)] : [])];
-      return [own];
+    ...planRows(p, program, start).map((r) => {
+      const li = document.createElement("li");
+      li.dataset.step = String(r.step);
+      if (r.issue) li.classList.add("issue");
+      if (r.depth) li.style.paddingLeft = `${r.depth * 1.1}rem`;
+      li.innerHTML = `<span class="n">${r.numbered ? String(r.step + 1).padStart(2, "0") : ""}</span><span class="op">${r.op}</span><span></span>`;
+      li.lastElementChild!.textContent = r.detail;
+      return li;
     }),
   );
 
@@ -428,12 +337,6 @@ function renderProgram(): void {
   setStat(els.stats.collisions, String(program.collisions), program.collisions === 0);
   setStat(els.stats.speed, `${program.speed} mm/s`);
   setStat(els.stats.cycle, `${program.cycleTime.toFixed(1)} s`);
-}
-
-function objectName(o: ObjectState): string {
-  if (o.kind === "crate") return "crate";
-  if (o.kind === "box") return `${o.fragile ? "fragile " : o.damaged ? "damaged " : ""}${o.color} box`;
-  return `${o.kind.replace(/_/g, " ")} ${o.id.split("_").at(-1)}`;
 }
 
 function setStat(el: HTMLElement, text: string, ok?: boolean): void {
