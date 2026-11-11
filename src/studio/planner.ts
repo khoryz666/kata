@@ -58,6 +58,8 @@ export interface Checked {
   refused: string[];
   /** How many times the planner was asked again after the simulator found problems. */
   retries: number;
+  /** The plan asked to change the cell where that isn't allowed; those changes were left out. */
+  wantsCell?: boolean;
 }
 
 /** How many times the planner gets to fix what the simulator found. */
@@ -104,15 +106,18 @@ function check(raw: Plan, at: { cell: CellDefinition; state: CellState; edits: b
         loadCell(cell);
         start = new CellState(cell.objects);
       }
-    } else refused = ["Cells are changed on the Cells page, not from a program."];
+    }
   }
+  // Where the cell can't be changed from here, the plan is just its steps: nothing downstream
+  // (saving, approving) should see edits that were never made.
+  const wantsCell = Boolean(raw.cell_edits?.length) && !at.edits;
   // Against the cell as it now is: steps for a station that could not be built are refused here.
   const { cell_edits, refused: dropped, ...steps } = raw;
   const again = validatePlan(steps, start.describe(), raw.source);
   const all = [...(dropped ?? []), ...(again.refused ?? [])];
-  const plan: Plan = { ...again, ...(cell_edits ? { cell_edits } : {}), ...(all.length ? { refused: all } : {}) };
+  const plan: Plan = { ...again, ...(cell_edits && at.edits ? { cell_edits } : {}), ...(all.length ? { refused: all } : {}) };
   const program = plan.steps.length ? buildProgram(plan, start) : null;
-  return { plan, program, cell, start, applied, refused };
+  return { plan, program, cell, start, applied, refused, ...(wantsCell ? { wantsCell } : {}) };
 }
 
 function brief(step: Step | undefined): string {
