@@ -1,10 +1,13 @@
-// Cells: describe the stations around a robot. The 3D preview updates as you type,
-// slots out of the arm's reach are flagged, and an online robot can be used to
-// measure a station: jog the gripper to its centre and press "Use robot position".
+// Cells: describe the stations around a robot, in words or field by field. The 3D preview
+// updates as you type, slots out of the arm's reach are flagged, and an online robot can be
+// used to measure a station: jog the gripper to its centre and press "Use robot position".
 
 import type { Color, ObjectKind } from "../../shared/plan.ts";
 import { ARM_MODELS, ARMS, type ArmModel } from "../../studio/arms.ts";
-import { DEFAULT_CELL, FLOOR_Y, KINDS, SAFEGUARDING, SAFEGUARDING_KINDS, safeguardingOf, stationSlots, validateCell, type CellDefinition, type Safeguarding, type ObjectState, type StationDef, type StationKind } from "../../studio/cell.ts";
+import { applyCellEdits, describeCell } from "../../studio/celledit.ts";
+import { plan as askPlanner, plannerMode, type PlannerMode } from "../../studio/planner.ts";
+import { selectorText } from "../../studio/plantext.ts";
+import { BUILTIN_KINDS, DEFAULT_CELL, FLOOR_Y, KINDS, SAFEGUARDING, SAFEGUARDING_KINDS, safeguardingOf, stationSlots, validateCell, type CellDefinition, type Safeguarding, type ObjectState, type StationDef, type StationKind } from "../../studio/cell.ts";
 import { forward, solveIK, type Joints } from "../../studio/kinematics.ts";
 import { SCANNER_DEFAULTS, SCANNER_LIMITS, scannerSettings, separation, type ScannerSettings } from "../../studio/safety.ts";
 import { busy, field, h, toast, when } from "../dom.ts";
@@ -22,6 +25,15 @@ const DEFAULTS: Record<StationKind, Omit<StationDef, "id" | "label" | "center">>
   machine: { kind: "machine", size: [0.56, 0.52], surface: -0.1, grid: [1, 1], maxLayers: 1, accepts: ["billet"] },
 };
 const COLOURS: Color[] = ["red", "blue", "yellow", "green"];
+const mm = (m: number) => Math.round(m * 1000);
+let mode: PlannerMode | null = null;
+
+/** What a described change did, shown above the form once it has been rebuilt for the new cell. */
+interface Report {
+  said?: string;
+  applied: string[];
+  refused: string[];
+}
 
 /** Moves a station; fixed slots move with it. */
 function setCenter(st: StationDef, center: [number, number]): void {
@@ -183,7 +195,8 @@ function validationSection(cell: CellRow, owner: boolean): HTMLElement {
   return h("section", { class: "validation" }, h("h2", { class: "side-title" }, "Safety validation"), h("p", { class: "muted" }, "Kata doesn't certify your cell. This records who validated it, and Seventh Axis checks the record."), body);
 }
 
-async function editor(root: HTMLElement, id: string | null): Promise<void> {
+/** `draft` is the cell as changed so far and not yet saved; without it, the saved cell (or a blank one). */
+async function editor(root: HTMLElement, id: string | null, draft?: CellDefinition, report?: Report): Promise<void> {
   await loadRobots();
   const existing = id ? app.cells.find((c) => c.id === id) : null;
   if (id && !existing) {
@@ -191,7 +204,7 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
     return;
   }
   const fromDemo = location.hash.includes("from=demo");
-  const def: CellDefinition = structuredClone(existing?.definition ?? (fromDemo ? { ...DEFAULT_CELL, name: "Copy of demo cell", demo: undefined } : BLANK));
+  const def: CellDefinition = structuredClone(draft ?? existing?.definition ?? (fromDemo ? { ...DEFAULT_CELL, name: "Copy of demo cell", demo: undefined } : BLANK));
   delete def.demo;
   const editable = canOperate();
 
@@ -208,6 +221,130 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
     def.arm = arm.value as ArmModel;
     refresh();
   });
+  // The end effector: each arm has its usual one, and either can be fitted.
+  const usual = () => (ARMS[def.arm ?? "UR10e"].gripper.kind === "vacuum" ? "vacuum plate" : "two fingers");
+  const gripper = h(
+    "select",
+    { disabled: !editable },
+    h("option", { value: "", selected: !def.gripper }, `Usual for this arm (${usual()})`),
+    h("option", { value: "vacuum", selected: def.gripper === "vacuum" }, "Vacuum plate"),
+    h("option", { value: "fingers", selected: def.gripper === "fingers" }, "Two fingers"),
+  );
+  gripper.addEventListener("change", () => {
+    if (gripper.value) def.gripper = gripper.value as "vacuum" | "fingers";
+    else delete def.gripper;
+    refresh();
+  });
+  arm.addEventListener("change", () => (gripper.options[0].textContent = `Usual for this arm (${usual()})`));
+
+  // ---- Describing the cell in words -------------------------------------------------
+  const say = h("textarea", {
+    id: "describe",
+    rows: 3,
+    maxlength: 2000,
+    disabled: !editable,
+    placeholder: 'e.g. "Add a pallet on the left and a table with 6 billets in front", "use a UR5e with fingers" or "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg"',
+  });
+  const sayBtn = h("button", { type: "submit", class: "btn btn--small btn--signal", disabled: !editable }, "Change the cell");
+  const sayOut = h("div", { class: "describe__out" });
+  const showReport = (r: Report) =>
+    sayOut.replaceChildren(
+      ...(r.said ? [h("p", { class: "result__reply" }, r.said)] : []),
+      ...(r.applied.length ? [h("div", { class: "ok" }, h("strong", {}, "Changed, not saved yet:"), h("ul", {}, ...r.applied.map((t) => h("li", {}, t))))] : []),
+      ...(r.refused.length ? [h("div", { class: "warn" }, h("strong", {}, r.applied.length ? "Part of that I couldn't do:" : "Nothing changed:"), h("ul", {}, ...r.refused.map((t) => h("li", {}, t))))] : []),
+    );
+  if (report) showReport(report);
+
+  async function describe() {
+    const text = say.value.trim();
+    if (!text) return;
+    await busy(sayBtn, "Working…", async () => {
+      def.name = name.value;
+      def.description = description.value;
+      const { cell, errors } = validateCell(def);
+      if (!cell) return showReport({ applied: [], refused: ["Fix the problems listed below first.", ...errors] });
+      // The planner reads the cell as it stands on this page, saved or not.
+      const state = showCell(cell);
+      mode ??= await plannerMode();
+      const p = await askPlanner({ instruction: text, scene: state.describe() }, mode);
+      if (!p.cell_edits?.length) {
+        const why = p.question ?? (p.steps.length ? "That is a job for the robot, not a change to the cell. Plan it on the Program page." : p.reply || "I didn't find a change to the cell in that.");
+        return showReport({ applied: [], refused: [why] });
+      }
+      const r = applyCellEdits(cell, p.cell_edits);
+      if (!r.applied.length) return showReport({ applied: [], refused: r.refused });
+      const next: CellDefinition = { ...r.cell };
+      const renamed = p.cell_edits.some((e) => e.edit === "rename" || (e.edit === "new_cell" && e.name));
+      if (!renamed) next.name = cell.name;
+      // Starting again keeps how the cell is guarded: that is about the site, not the layout.
+      if (p.cell_edits.some((e) => e.edit === "new_cell")) {
+        if (cell.safeguarding) next.safeguarding = cell.safeguarding;
+        if (cell.scanner) next.scanner = cell.scanner;
+      }
+      // A description someone wrote stays; one Kata wrote is rewritten for the new layout.
+      if (cell.description && cell.description !== describeCell(cell)) next.description = cell.description;
+      await editor(root, id, next, { said: p.reply, applied: r.applied, refused: r.refused });
+    });
+  }
+  say.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void describe();
+    }
+  });
+  const sayForm = h(
+    "form",
+    {
+      class: "ask-form describe",
+      onsubmit: (e: Event) => {
+        e.preventDefault();
+        void describe();
+      },
+    },
+    h("label", { class: "field__label", for: "describe" }, "Describe the cell, or a change to it"),
+    say,
+    h("div", { class: "ask-form__row" }, h("span", { class: "muted" }, "Stations go where the arm can reach and work them. Nothing is saved until you save the cell."), sayBtn),
+    sayOut,
+  );
+
+  // ---- The cell's own parts, signals and waypoints ----------------------------------------
+  const vocabBox = h("div", { class: "vocab" });
+  function renderVocab() {
+    const line = (text: string, remove: () => void) => {
+      const x = h("button", { type: "button", class: "linklike danger", disabled: !editable }, "Remove");
+      x.addEventListener("click", () => {
+        remove();
+        renderVocab();
+        renderStations();
+        refresh();
+      });
+      return h("li", {}, h("span", {}, text), editable ? x : null);
+    };
+    const parts = Object.entries(def.parts ?? {}).map(([kind, p]) =>
+      line(`${kind.replace(/_/g, " ")} · ${mm(p.w)} × ${mm(p.h)} × ${mm(p.d)} mm · ${p.kg} kg${p.shape === "cylinder" ? " · round" : ""}`, () => {
+        delete def.parts![kind];
+        def.objects = def.objects.filter((o) => o.kind !== kind);
+        for (const st of def.stations) st.accepts = st.accepts.filter((k) => k !== kind);
+      }),
+    );
+    const signals = (def.signals ?? []).map((g) =>
+      line(`${g.name.replace(/_/g, " ")} · ${g.dir === "in" ? "input" : "output"} ${g.pin}${g.means ? ` · on for a ${selectorText(g.means)}` : ""}`, () => {
+        def.signals = def.signals!.filter((x) => x !== g);
+      }),
+    );
+    const waypoints = (def.waypoints ?? []).map((w) =>
+      line(`${w.name.replace(/_/g, " ")} · ${w.at.map(mm).join(", ")} mm`, () => {
+        def.waypoints = def.waypoints!.filter((x) => x !== w);
+      }),
+    );
+    const group = (title: string, rows: HTMLElement[], hint: string) => h("div", { class: "vocab__group" }, h("strong", {}, title), rows.length ? h("ul", {}, ...rows) : h("p", { class: "muted" }, hint));
+    vocabBox.replaceChildren(
+      group("Parts", parts, 'Boxes, crates and billets are built in. For your own, describe it above: "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg".'),
+      group("Signals", signals, 'None yet. Describe one above: "add an input called door_open on pin 3" or "add an output called lamp".'),
+      group("Waypoints", waypoints, 'None yet. Describe one above: "add a waypoint called safe at 400, 300, 200 mm".'),
+    );
+  }
+
   const guarding = h("select", { disabled: !editable }, ...SAFEGUARDING_KINDS.map((g) => h("option", { value: g, selected: safeguardingOf(def) === g }, SAFEGUARDING[g].label)));
   const guardingField = field("Safeguarding", guarding, SAFEGUARDING[safeguardingOf(def)].help);
   // Scanner cells: the figures ISO 13855 sizes the fields from, and the worked result.
@@ -307,13 +444,13 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
       delete st.slots;
       delete st.wallTop;
       Object.assign(st, { ...DEFAULTS[k], center: st.center });
-      if (k === "machine") st.id = "cnc";
+      def.objects = def.objects.filter((o) => o.location !== st.id || st.accepts.includes(o.kind));
       renameObjects();
       renderStations();
       refresh();
     });
     const label = h("input", { type: "text", value: st.label, maxlength: 40, disabled: !editable });
-    const idInput = h("input", { type: "text", value: st.id, maxlength: 32, disabled: !editable || st.kind === "machine", pattern: "[a-z][a-z0-9_]*" });
+    const idInput = h("input", { type: "text", value: st.id, maxlength: 32, disabled: !editable, pattern: "[a-z][a-z0-9_]*" });
     label.addEventListener("input", () => {
       st.label = label.value;
       refresh();
@@ -327,33 +464,42 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
     const accepts = h(
       "span",
       { class: "checks" },
-      ...(Object.keys(KINDS) as ObjectKind[]).map((k) => {
+      ...([...Object.keys(BUILTIN_KINDS), ...Object.keys(def.parts ?? {})] as ObjectKind[]).map((k) => {
         const box = h("input", { type: "checkbox", checked: st.accepts.includes(k), disabled: !editable });
         box.addEventListener("change", () => {
           st.accepts = box.checked ? [...st.accepts, k] : st.accepts.filter((a) => a !== k);
+          if (!box.checked) def.objects = def.objects.filter((o) => o.location !== st.id || o.kind !== k);
+          renderStations();
           refresh();
         });
-        return h("label", { class: "check" }, box, k);
+        return h("label", { class: "check" }, box, k.replace(/_/g, " "));
       }),
     );
     const grid = st.grid ?? [1, 1];
     if (st.slots) delete st.grid;
 
-    // Starting boxes on this station.
-    const count = def.objects.filter((o) => o.location === st.id).length;
-    const fill = h("input", { type: "number", min: 0, max: 24, step: 1, value: count, disabled: !editable });
-    const colour = h("select", { disabled: !editable }, ...COLOURS.map((c) => h("option", { value: c }, c)));
+    // What starts on this station: so many of one part it accepts.
+    const here = def.objects.filter((o) => o.location === st.id);
+    const fill = h("input", { type: "number", min: 0, max: 200, step: 1, value: here.length, disabled: !editable });
+    const startKind = h("select", { disabled: !editable || !st.accepts.length, "aria-label": "Part" }, ...st.accepts.map((k) => h("option", { value: k, selected: here[0]?.kind === k }, k.replace(/_/g, " "))));
+    const colour = h("select", { disabled: !editable, "aria-label": "Box colour" }, ...COLOURS.map((c) => h("option", { value: c, selected: here[0]?.color === c }, c)));
+    const showColour = () => (colour.hidden = startKind.value !== "box");
+    showColour();
     const applyFill = () => {
+      showColour();
       def.objects = def.objects.filter((o) => o.location !== st.id);
       const slots = stationSlots(st).length;
-      const n = Math.max(0, Math.min(Number(fill.value) || 0, slots * st.maxLayers));
+      const part = startKind.value;
+      const n = part ? Math.max(0, Math.min(Number(fill.value) || 0, slots * st.maxLayers)) : 0;
+      fill.value = String(n);
       for (let i = 0; i < n; i++) {
-        def.objects.push({ id: "", kind: "box", color: colour.value as Color, location: st.id, slot: i % slots, layer: Math.floor(i / slots) });
+        def.objects.push({ id: "", kind: part, ...(part === "box" ? { color: colour.value as Color } : {}), location: st.id, slot: i % slots, layer: Math.floor(i / slots) });
       }
       renameObjects();
       refresh();
     };
     fill.addEventListener("change", applyFill);
+    startKind.addEventListener("change", applyFill);
     colour.addEventListener("change", applyFill);
 
     // Conveyors the robot runs: which output drives the belt and what sees the next box.
@@ -433,14 +579,14 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
               h(
                 "span",
                 { class: "pair-inputs" },
-                num(grid[0], (v) => (st.grid = [Math.round(v), (st.grid ?? grid)[1]]), 1, 1, 6),
+                num(grid[0], (v) => (st.grid = [Math.round(v), (st.grid ?? grid)[1]]), 1, 1, 12),
                 "×",
-                num(grid[1], (v) => (st.grid = [(st.grid ?? grid)[0], Math.round(v)]), 1, 1, 6),
+                num(grid[1], (v) => (st.grid = [(st.grid ?? grid)[0], Math.round(v)]), 1, 1, 12),
               ),
             ),
-        field("Layers", num(st.maxLayers, (v) => (st.maxLayers = Math.round(v)), 1, 1, 6)),
+        field("Layers", num(st.maxLayers, (v) => (st.maxLayers = Math.round(v)), 1, 1, 12)),
       ),
-      h("div", { class: "station__grid" }, field("Accepts", accepts), field("Starts with boxes", h("span", { class: "pair-inputs" }, fill, colour))),
+      h("div", { class: "station__grid" }, field("Accepts", accepts), field("Starts with", h("span", { class: "pair-inputs" }, fill, startKind, colour))),
       ioRow,
       editable ? h("div", { class: "row" }, measure, remove) : null,
     );
@@ -460,9 +606,23 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
   add.addEventListener("change", () => {
     const k = add.value as StationKind;
     if (!k) return;
-    const n = def.stations.filter((s) => s.kind === k).length + 1;
-    def.stations.push({ id: k === "machine" ? "cnc" : `${k}_${n}`, label: `${KIND_LABELS[k].replace(" (CNC)", "")} ${n}`, center: [0, 0.7], ...DEFAULTS[k] });
+    const taken = new Set(def.stations.map((s) => s.id));
+    let n = 1;
+    while (taken.has(`${k}_${n}`)) n++;
+    const station = { id: `${k}_${n}`, label: `${KIND_LABELS[k].replace(" (CNC)", "")} ${n}` };
     add.value = "";
+    // Laid out like a described one: where the arm can reach and work it, clear of the others.
+    def.name = name.value;
+    def.description = description.value;
+    const { cell } = validateCell(def);
+    const placed = cell ? applyCellEdits(cell, [{ edit: "add_station", kind: k, ...station }]) : null;
+    if (placed?.applied.length) {
+      void editor(root, id, { ...placed.cell, name: def.name, description: def.description || placed.cell.description }, { applied: placed.applied, refused: placed.refused });
+      return;
+    }
+    // No room found (or the cell has problems to fix first): put it in front, to be moved by hand.
+    def.stations.push({ ...station, center: [0, 0.7], ...DEFAULTS[k] });
+    if (placed?.refused.length) toast(`${placed.refused[0]}. It is in front of the robot for now: move it to where it fits.`, "bad");
     renderStations();
     refresh();
   });
@@ -502,14 +662,18 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
         "div",
         { class: "editor__side" },
         h("a", { href: "#/cells", class: "back" }, "← All cells"),
+        editable ? sayForm : null,
         field("Cell name", name),
         field("Description for the planner", description, "One or two sentences about the layout."),
         field("Arm", arm, "Reach and payload are checked against this arm, and its programs only run on robots of the same model."),
+        field("Gripper", gripper, "A vacuum plate lifts by the top face; fingers close on the sides and need room round the part."),
         guardingField,
         scannerBox,
         h("div", { class: "measure" }, h("span", {}, "Measure with"), robotPick),
         stationsBox,
         editable ? add : null,
+        h("h2", { class: "side-title" }, "Parts, signals and waypoints"),
+        vocabBox,
         warnBox,
         errorsBox,
         editable ? h("div", { class: "row" }, saveBtn, del) : null,
@@ -519,6 +683,7 @@ async function editor(root: HTMLElement, id: string | null): Promise<void> {
     ),
   );
   void scene;
+  renderVocab();
   renderStations();
   preview();
 }
