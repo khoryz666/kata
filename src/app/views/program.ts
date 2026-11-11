@@ -7,7 +7,9 @@ import { CellState, DEFAULT_CELL, feedConveyor, type CellDefinition } from "../.
 import type { Color } from "../../shared/plan.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "../../studio/motion.ts";
 import { planChecked, plannerMode, type PlannerMode } from "../../studio/planner.ts";
+import { planRows, programNotes } from "../../studio/plantext.ts";
 import { Player } from "../../studio/player.ts";
+import { toURScript } from "../../studio/urscript.ts";
 import type { Joints } from "../../studio/kinematics.ts";
 import { busy, errorText, h, toast, when } from "../dom.ts";
 import { fresh, listen, live, sendRun, sendStop, watch, type RunEvent } from "../live.ts";
@@ -50,7 +52,9 @@ export async function programView(root: HTMLElement): Promise<void> {
   let cellNow: CellState = CellState.initial();
   /** The state the current program was planned from. */
   let start: CellState = cellNow.clone();
-  let current: { plan: Plan; program: Program; instruction: string; start: CellState } | null = null;
+  let current: { plan: Plan; program: Program; instruction: string; start: CellState; left?: string[] } | null = null;
+  /** The plan list on screen, so the step being simulated can be marked in it. */
+  let stepList: HTMLElement | null = null;
   let saved: SavedProgram | null = null;
   let player: Player | null = null;
   let view: "sim" | "live" = "sim";
@@ -209,8 +213,11 @@ export async function programView(root: HTMLElement): Promise<void> {
     }) || cellNow.objects.size !== def.objects.length;
     const parts: Node[] = [];
     for (const st of def.stations.filter((x) => x.kind === "conveyor")) {
-      const count = h("select", { "aria-label": `How many boxes to feed onto ${st.label}` }, ...[1, 2, 3, 4, 6].map((n) => h("option", { value: n }, String(n))));
+      const count = h("select", { "aria-label": `How many to feed onto ${st.label}` }, ...[1, 2, 3, 4, 6].map((n) => h("option", { value: n }, String(n))));
       const colour = h("select", { "aria-label": "Box colour" }, ...["mixed", "red", "blue", "yellow", "green"].map((c) => h("option", { value: c }, c)));
+      // Colours are for boxes; a belt of anything else is fed its own part.
+      const carries = st.source?.kind ?? (st.accepts.includes("box") ? "box" : st.accepts[0]);
+      colour.hidden = carries !== "box";
       const feed = h("button", { type: "button", class: "btn btn--small btn--outline" }, `Feed ${st.label}`);
       feed.addEventListener("click", () => {
         if (player?.playing || activeRun) return toast("Wait for the simulation or run to finish first.", "bad");
@@ -224,7 +231,7 @@ export async function programView(root: HTMLElement): Promise<void> {
         scene.arrive(rides.map((r) => ({ ...r, toX: cellNow.centre(r.id)[0] })), 0.45);
         scene.syncObjects(cellNow);
         renderCellBar();
-        renderResult(st.io ? `Boxes on ${st.label}. On the robot, the belt runs until its sensor sees the next box.` : `Boxes fed onto ${st.label}.`);
+        renderResult(st.io ? `Fed ${st.label}. On the robot, the belt runs until its sensor sees the next part.` : `Fed ${st.label}.`);
       });
       parts.push(h("div", { class: "cellbar__row" }, count, colour, feed));
     }
@@ -267,14 +274,42 @@ export async function programView(root: HTMLElement): Promise<void> {
       );
       const { plan, program } = checked;
       saved = null;
+      // What it asked for and didn't get: steps the plan had to drop, and changes to the cell.
+      const left = [...checked.refused, ...(plan.refused ?? [])];
       if (!program) {
         current = null;
         player = null;
-        renderResult([plan.question ?? plan.reply, ...checked.refused].filter(Boolean).join(" "));
+        if (checked.wantsCell) return renderResult(undefined, cellHint());
+        renderResult([plan.question ?? plan.reply, ...left].filter(Boolean).join(" "));
         return;
       }
-      current = { plan, program, instruction, start: start.clone() };
+      current = { plan, program, instruction, start: start.clone(), left };
       simulate();
+      if (checked.wantsCell) renderResult(undefined, cellHint());
+    });
+  }
+
+  /** A request that changes the cell belongs on the Cells page, where it is saved and validated. */
+  function cellHint(): HTMLElement {
+    const href = cellId ? `#/cells/${cellId}` : "#/cells/new?from=demo";
+    return h(
+      "p",
+      { class: "result__note" },
+      "That changes the cell itself. ",
+      h("a", { href }, cellId ? "Open this cell" : "Make a cell of your own"),
+      " and describe the change there: it is saved with the cell, and programs are planned for the cell as saved.",
+    );
+  }
+
+  function markStep(step: number | null) {
+    stepList?.querySelectorAll("li").forEach((li) => {
+      const active = step !== null && li.dataset.step === String(step);
+      li.classList.toggle("active", active);
+      // Keep it in view inside the list without scrolling the page.
+      if (active && stepList) {
+        const top = li.offsetTop - stepList.offsetTop;
+        if (top < stepList.scrollTop || top + li.offsetHeight > stepList.scrollTop + stepList.clientHeight) stepList.scrollTop = top - stepList.clientHeight / 2;
+      }
     });
   }
 
@@ -282,6 +317,7 @@ export async function programView(root: HTMLElement): Promise<void> {
     if (!current) return;
     setView("sim");
     player = new Player(scene, current.program, current.start);
+    player.onStep = markStep;
     player.rate = 1.5;
     scene.showPath(current.program.path);
     player.play();
@@ -352,12 +388,15 @@ export async function programView(root: HTMLElement): Promise<void> {
   }
 
   // ---- Result panel ---------------------------------------------------------------------
-  function renderResult(note?: string) {
+  function renderResult(note?: string, extra?: Node) {
     const parts: Node[] = [];
+    stepList = null;
     if (note) parts.push(h("p", { class: "result__note" }, note));
+    if (extra) parts.push(extra);
     if (current) {
       const { plan, program } = current;
       parts.push(h("p", { class: "result__reply" }, plan.reply));
+      if (current.left?.length) parts.push(h("div", { class: "warn" }, h("strong", {}, "Part of that I couldn't do:"), h("ul", {}, ...current.left.map((t) => h("li", {}, t)))));
       const issues = saved ? saved.issues : program.issues;
       if (issues.length) {
         parts.push(
@@ -365,6 +404,30 @@ export async function programView(root: HTMLElement): Promise<void> {
         );
       } else {
         parts.push(h("p", { class: "ok" }, `Simulation passed: ${plan.steps.length} steps, ${program.cycleTime.toFixed(1)} s, no collisions.`));
+        // Slowed moves, detours, and how a loop will be written for the controller.
+        for (const text of programNotes(plan, program, plan.language)) parts.push(h("p", { class: "muted" }, text));
+      }
+
+      // The plan, step by step, and the program the controller would get.
+      stepList = h(
+        "ol",
+        { class: "steps mono plan-steps" },
+        ...planRows(plan, program, current.start).map((r) => {
+          const li = h("li", { class: r.issue ? "issue" : "" }, h("span", { class: "n" }, r.numbered ? String(r.step + 1).padStart(2, "0") : ""), h("span", { class: "op" }, r.op), h("span", {}, r.detail));
+          li.dataset.step = String(r.step);
+          if (r.depth) li.style.paddingLeft = `${r.depth * 1.1}rem`;
+          return li;
+        }),
+      );
+      parts.push(stepList);
+      if (!plan.playground) {
+        const script = h("pre", { class: "code mono plan-script" });
+        const box = h("details", { class: "plan-details" }, h("summary", {}, "URScript"), script, h("p", { class: "muted" }, "A preview. The script that gets approved is written by the server from this same plan."));
+        // Written only when someone looks: a long loop's script is a lot of text.
+        box.addEventListener("toggle", () => {
+          if (box.open && !script.textContent) script.textContent = toURScript(program, { instruction: current!.instruction, generatedAt: new Date() });
+        });
+        parts.push(box);
       }
       if (plan.playground) parts.push(h("p", { class: "muted" }, "This plan uses playground moves (throws, juggling, towers). It's simulation only and can't run on a robot."));
 
@@ -394,7 +457,7 @@ export async function programView(root: HTMLElement): Promise<void> {
         else if (r && !r.bridge_user) actions.append(h("span", { class: "muted" }, "Pair a bridge with this robot first."));
       }
       parts.push(actions);
-    } else if (!note) {
+    } else if (!note && !extra) {
       parts.push(h("p", { class: "muted" }, "Describe a task for this cell. The planner turns it into steps, the simulator checks every move, and nothing reaches a robot until someone approves it."));
     }
     result.replaceChildren(...parts);
