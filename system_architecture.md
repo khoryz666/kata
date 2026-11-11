@@ -85,6 +85,23 @@ Read this before changing `shared/plan.ts`, `motion.ts`, `urscript.ts` or `celle
 | Plan, apply edits, simulate, ask again | `planner.ts` `planChecked` | Up to two retries with the simulator's findings, AI plans only. |
 | Endless programs in the Studio | `production.ts`, `main.ts` `playPass` | Played one pass at a time with `buildProgram(..., { passes: 1, from })`. |
 
+### The app and the demo share one pipeline
+
+The signed-in app (`src/app/`) and the demo Studio (`src/studio/main.ts`) plan, check and describe
+a program with the same code: `planner.ts` `planChecked`, and `plantext.ts` for the plan list
+(`planRows`) and what the simulator has to say about a clean run (`programNotes`). Put anything
+both should show in `plantext.ts`, not in a page script.
+
+They differ in one thing: who may change the cell.
+
+- **Demo:** `planChecked(..., { edits: true })`. A request may change the cell, which lives in the browser.
+- **App, Program page:** `edits: false`. A request that changes the cell comes back with
+  `wantsCell` and no `cell_edits` in the plan, and the page points to the Cells page. A saved
+  program never carries cell edits (`api/programs.ts` refuses them).
+- **App, Cells page:** the describe box asks the planner for `cell_edits` and applies them to the
+  draft with `applyCellEdits`; the station dropdown places a new station the same way. Nothing is
+  stored until the cell is saved, and saving after sign-off needs a new validation, as before.
+
 ### What is decided where
 
 - **In simulation:** selectors, `count` / `full` / `empty` / `held` / `counter` conditions, `repeat times`
@@ -141,6 +158,8 @@ heights scale with the arm's reach.
   cell as `after()` says the last one left it. A job that picks its parts as it runs (a loop,
   palletizing) can only come last; the reply asks for the rest again.
 - **Words:** "them" is whatever isn't yet where it is going; "the red box" is one box.
+- **The cell's own vocabulary** (`defineIntent`): a part with its size and weight, a named input
+  or output (with what an input means), a waypoint, the cell's name.
 
 ### Arms
 
