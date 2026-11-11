@@ -41,6 +41,8 @@ export function showCell(def: CellDefinition): CellState {
   shownCell = def;
   const state = new CellState(def.objects);
   scene!.setCell(def, state);
+  // A cell with another arm gets a new arm on the pedestal: stand it at its own home.
+  scene!.setRobot(HOME_JOINTS, 0.24);
   scene!.showPath(null);
   return state;
 }
