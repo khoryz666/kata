@@ -922,6 +922,9 @@ export function feedConveyor(
   const queued = [...state.objects.values()].filter((o) => o.location === stationId).length;
   const infeedX = st.center[0] + st.size[0] / 2 - 0.2;
   const colours: Color[] = ["red", "blue", "yellow", "green"];
+  // What this belt carries: its source's part, else boxes if it takes them, else the first part it takes.
+  const kind = st.source?.kind ?? (st.accepts.includes("box") ? "box" : st.accepts[0]);
+  if (!kind) return [];
   let n = 0;
   for (let slot = queued; slot < loc.slots && n < count; slot++, n++) {
     let i = 1;
@@ -929,8 +932,8 @@ export function feedConveyor(
     const id = `${stationId}_f${i}`;
     state.objects.set(id, {
       id,
-      kind: "box",
-      color: colour === "mixed" ? colours[(i + slot) % colours.length] : colour,
+      kind,
+      ...(kind === "box" ? { color: colour === "mixed" ? colours[(i + slot) % colours.length] : colour } : {}),
       location: stationId,
       slot,
       layer: 0,
