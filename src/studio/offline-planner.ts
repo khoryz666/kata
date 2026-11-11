@@ -561,7 +561,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   // Programs and cell edits. These come before the playground and the generic moves, so
   // "palletize it 3 times" or "add a pallet" are never mistaken for moving boxes.
   const parsed: Parsed = { text, lang, speed, scene, colours, kinds, source, targets, hits };
-  for (const intent of [repeatIntent, productionIntent, palletizeIntent, signalIntent, traceIntent, editIntent]) {
+  for (const intent of [defineIntent, repeatIntent, productionIntent, palletizeIntent, signalIntent, traceIntent, editIntent]) {
     const result = intent(parsed);
     if (result) return result;
   }
@@ -1288,6 +1288,101 @@ const listed = (items: Text[], lang: Lang): string =>
     : items.length < 2
       ? items.map((t) => t[lang]).join("")
       : `${items.slice(0, -1).map((t) => t[lang]).join(", ")} ${lang === "ms" ? "dan" : "and"} ${items.at(-1)![lang]}`;
+
+const MAKE_WORD = /\b(add|define|create|make|new|tambah|cipta)\b|添加|新增|定义/i;
+const DIMENSIONS = /(\d+(?:\.\d+)?)\s*(?:x|×|\*|by)\s*(\d+(?:\.\d+)?)\s*(?:x|×|\*|by)\s*(\d+(?:\.\d+)?)\s*(mm|cm|m)?\b/i;
+const WEIGHT = /(\d+(?:\.\d+)?)\s*(kg|kilos?|g|grams?)\b/i;
+const POINT = /(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*(mm|cm|m)\b/i;
+const RENAME = /\b(?:rename|call|name)\s+(?:the|this|my)?\s*cell\s+(?:to\s+|as\s+)?["“']?(.+?)["”']?[.!]?$/i;
+
+/** The name after "called": its words up to where the sentence moves on, as an id. */
+function givenName(text: string): string | undefined {
+  const named = text.match(NAMED);
+  const words = (named?.[1] ?? named?.[2] ?? "").split(/\s+/);
+  const stop = words.findIndex((w) => /^(that|which|with|means?|is|are|on|pin|for|and|\d.*)$/i.test(w));
+  const name = (stop < 0 ? words : words.slice(0, stop)).join("_").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+  return name && ID.test(name) ? name : undefined;
+}
+
+/**
+ * The cell's own vocabulary: a part with its size and weight, a named signal, a named point, the
+ * cell's name. These come before everything else, so "add an input called door_open" is never
+ * read as a step that waits on it.
+ */
+function defineIntent(p: Parsed): Result | null {
+  const { text, lang, scene, colours } = p;
+  const edit = (e: CellEdit, reply: Text): Result => ({ ...answer(lang, reply), cell_edits: [e] });
+
+  const rename = text.match(RENAME);
+  if (rename) {
+    const name = rename[1].trim().slice(0, 80);
+    return edit({ edit: "rename", name }, { en: `Naming the cell "${name}".`, ms: `Menamakan sel "${name}".`, zh: `把工作单元命名为“${name}”。` });
+  }
+  if (!MAKE_WORD.test(text)) return null;
+  const name = givenName(text);
+
+  // "Add a part called bracket, 80 x 40 x 120 mm, 0.5 kg"
+  const size = text.match(DIMENSIONS);
+  const weight = text.match(WEIGHT);
+  if (size && weight && /\b(part|component|workpiece|item|product|komponen)\b|零件|工件/i.test(text)) {
+    if (!name) return ask(lang, { en: 'What is the part called? For example: "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg".', ms: "Apakah nama komponen itu?", zh: "这个零件叫什么？" });
+    const unit = (size[4] ?? "mm").toLowerCase();
+    const k = unit === "m" ? 1000 : unit === "cm" ? 10 : 1;
+    const size_mm = [Number(size[1]) * k, Number(size[2]) * k, Number(size[3]) * k] as [number, number, number];
+    const weight_kg = /^g/i.test(weight[2]) ? Number(weight[1]) / 1000 : Number(weight[1]);
+    const shape = /\b(cylind\w*|round|rod|bar|tube|silinder|bulat)\b|圆/i.test(text) ? ("cylinder" as const) : undefined;
+    return edit(
+      { edit: "define_part", kind: name, size_mm, weight_kg, ...(shape ? { shape } : {}), ...(colours[0] ? { color: colours[0] } : {}) },
+      {
+        en: `Defining the part ${name}: ${size_mm.join(" × ")} mm (width, height, depth), ${weight_kg} kg.`,
+        ms: `Mentakrifkan komponen ${name}: ${size_mm.join(" × ")} mm, ${weight_kg} kg.`,
+        zh: `定义零件${name}：${size_mm.join(" × ")}毫米，${weight_kg}公斤。`,
+      },
+    );
+  }
+
+  // "Add an input called part_damaged on pin 3 that means damaged", "add an output called lamp"
+  const signal = text.match(/\b(inputs?|outputs?|sensors?|signals?|isyarat)\b|输入|输出|信号/i);
+  if (signal && name) {
+    const dir = /output|输出/i.test(text) ? ("out" as const) : ("in" as const);
+    const pin = text.match(/\b(?:pin|input|output|di|do)\s*#?(\d)\b/i);
+    const meaning = text.match(/\b(?:means?|when|for|bermaksud)\b(.*)$/i)?.[1] ?? "";
+    const kind = kindsIn(meaning, scene)[0];
+    const colour = COLORS.find(([, re]) => re.test(meaning))?.[0];
+    const means: Selector = {
+      ...(DAMAGED.test(meaning) ? { condition: "damaged" as const } : {}),
+      ...(FRAGILE.test(meaning) ? { fragile: true } : {}),
+      ...(colour ? { color: colour } : {}),
+      ...(kind && !colour && !DAMAGED.test(meaning) ? { kind } : {}),
+    };
+    const has = dir === "in" && Object.keys(means).length > 0;
+    return edit(
+      { edit: "add_signal", name, dir, ...(pin ? { pin: Number(pin[1]) } : {}), ...(has ? { means } : {}) },
+      {
+        en: `Adding the ${dir === "in" ? "input" : "output"} ${name}${pin ? ` on pin ${pin[1]}` : ""}${has ? ", which tells the program what kind of part is at the pick position" : ""}.`,
+        ms: `Menambah ${dir === "in" ? "input" : "output"} ${name}${pin ? ` pada pin ${pin[1]}` : ""}.`,
+        zh: `添加${dir === "in" ? "输入" : "输出"}信号${name}${pin ? `，引脚${pin[1]}` : ""}。`,
+      },
+    );
+  }
+
+  // "Add a waypoint called safe at 400, 300, 200 mm" (right, up, in front of the base)
+  const point = text.match(POINT);
+  if (point && name && /\b(waypoint|point|position|pose|titik)\b|点|位置/i.test(text)) {
+    const unit = point[4].toLowerCase();
+    const k = unit === "m" ? 1000 : unit === "cm" ? 10 : 1;
+    const xyz_mm = [Number(point[1]) * k, Number(point[2]) * k, Number(point[3]) * k] as [number, number, number];
+    return edit(
+      { edit: "add_waypoint", name, xyz_mm },
+      {
+        en: `Setting the waypoint ${name} at ${xyz_mm.join(", ")} mm (right, up and in front of the base).`,
+        ms: `Menetapkan titik ${name} pada ${xyz_mm.join(", ")} mm.`,
+        zh: `把路径点${name}设在${xyz_mm.join("、")}毫米。`,
+      },
+    );
+  }
+  return null;
+}
 
 /** Changes to the cell itself: stations, arm, gripper, parts, a fresh cell. Steps stay empty. */
 function editIntent(p: Parsed): Result | null {
