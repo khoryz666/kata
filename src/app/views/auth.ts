@@ -3,31 +3,105 @@ import { signInError } from "../access.ts";
 import { db } from "../supabase.ts";
 import { initReeded } from "../../site/reeded.ts";
 
-export function signInView(root: HTMLElement): void {
-  const email = h("input", { type: "email", required: true, autocomplete: "email", placeholder: "you@factory.com.my", maxlength: 200 });
-  const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Email me a sign-in link");
-  const sent = h("p", { class: "auth__sent", hidden: true });
-  const form = h(
-    "form",
-    {
-      class: "auth__form",
-      onsubmit: async (e: Event) => {
-        e.preventDefault();
-        await busy(button, "Sending…", async () => {
-          const { error } = await db.auth.signInWithOtp({
-            email: email.value.trim(),
-            options: { emailRedirectTo: `${location.origin}/app` },
-          });
-          if (error) throw new Error(signInError(error.message));
-          sent.textContent = `Check ${email.value.trim()} for the link. Open it in this browser.`;
-          sent.hidden = false;
-        });
-      },
-    },
-    field("Work email", email),
-    button,
-    sent,
-  );
+/** Passwords: long beats clever. Supabase enforces the same minimum (Auth settings). */
+export const MIN_PASSWORD = 12;
+
+/**
+ * Sign in with email and password. The first time (or after forgetting it), people
+ * prove they own the email with a 6-digit code we email them, then choose a password.
+ * Only emails on the access list can get a code: Supabase refuses to create anyone else.
+ */
+export function signInView(root: HTMLElement, done: () => void): void {
+  const email = h("input", { type: "email", required: true, autocomplete: "username", placeholder: "you@factory.com.my", maxlength: 200 });
+  const panel = h("div", {});
+
+  const passwordStep = () => {
+    const password = h("input", { type: "password", required: true, autocomplete: "current-password", maxlength: 200 });
+    const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Sign in");
+    const firstTime = h("button", { type: "button", class: "linklike" }, "First time here, or forgot your password? Get a code by email");
+    firstTime.addEventListener("click", () => codeStep());
+    panel.replaceChildren(
+      h(
+        "form",
+        {
+          class: "auth__form",
+          onsubmit: async (e: Event) => {
+            e.preventDefault();
+            await busy(button, "Signing in…", async () => {
+              const { error } = await db.auth.signInWithPassword({ email: email.value.trim(), password: password.value });
+              if (error) {
+                throw new Error(/invalid login credentials/i.test(error.message) ? "Wrong email or password. First time here? Get a code to set your password." : signInError(error.message));
+              }
+              done();
+            });
+          },
+        },
+        field("Work email", email),
+        field("Password", password),
+        button,
+        firstTime,
+      ),
+    );
+    (email.value ? password : email).focus();
+  };
+
+  const codeStep = () => {
+    const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Email me a code");
+    const back = h("button", { type: "button", class: "linklike" }, "I have a password: sign in");
+    back.addEventListener("click", () => passwordStep());
+    panel.replaceChildren(
+      h(
+        "form",
+        {
+          class: "auth__form",
+          onsubmit: async (e: Event) => {
+            e.preventDefault();
+            await busy(button, "Sending…", async () => {
+              const { error } = await db.auth.signInWithOtp({ email: email.value.trim(), options: { shouldCreateUser: true, emailRedirectTo: `${location.origin}/app` } });
+              if (error) throw new Error(signInError(error.message));
+              verifyStep();
+            });
+          },
+        },
+        h("p", { class: "auth__sent" }, "We'll email a 6-digit code to prove the address is yours. Then you choose a password."),
+        field("Work email", email),
+        button,
+        back,
+      ),
+    );
+    email.focus();
+  };
+
+  const verifyStep = () => {
+    const code = h("input", { type: "text", required: true, inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6,8}", maxlength: 8, placeholder: "123456" });
+    const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Continue");
+    const again = h("button", { type: "button", class: "linklike" }, "Use a different email or send a new code");
+    again.addEventListener("click", () => codeStep());
+    panel.replaceChildren(
+      h(
+        "form",
+        {
+          class: "auth__form",
+          onsubmit: async (e: Event) => {
+            e.preventDefault();
+            await busy(button, "Checking…", async () => {
+              const { error } = await db.auth.verifyOtp({ email: email.value.trim(), token: code.value.trim(), type: "email" });
+              if (error) throw new Error(/expired|invalid/i.test(error.message) ? "That code is wrong or has expired. Send a new one." : error.message);
+              // Signed in: the app asks for a new password before anything else.
+              done();
+            });
+          },
+        },
+        h("p", { class: "auth__sent" }, `We sent a code to ${email.value.trim()}. It expires in an hour.`),
+        field("Code", code),
+        button,
+        again,
+      ),
+    );
+    code.focus();
+  };
+
+  passwordStep();
   root.replaceChildren(
     h(
       "div",
@@ -43,14 +117,54 @@ export function signInView(root: HTMLElement): void {
         { class: "auth" },
         h("p", { class: "eyebrow" }, "Welcome back"),
         h("h1", {}, "Sign in"),
-        h("p", { class: "auth__lede" }, "Plan, simulate, approve and run programs for your robot cells. No password: we email you a link."),
-        form,
+        h("p", { class: "auth__lede" }, "Plan, simulate, approve and run programs for your robot cells."),
+        panel,
         h("p", { class: "auth__note" }, "Kata is invite-only for now. ", h("a", { href: "https://seventh-axis.vercel.app/book" }, "Ask for access"), "."),
       ),
     ),
   );
   initReeded();
-  email.focus();
+}
+
+/**
+ * Signed in without a password of their own yet (first code sign-in, an invite link or a
+ * reset): choose one before anything else. Marked in user_metadata so it's asked once.
+ */
+export function setPasswordView(root: HTMLElement, email: string, done: () => void): void {
+  const password = h("input", { type: "password", required: true, autocomplete: "new-password", minlength: MIN_PASSWORD, maxlength: 200 });
+  const again = h("input", { type: "password", required: true, autocomplete: "new-password", minlength: MIN_PASSWORD, maxlength: 200 });
+  const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Save password");
+  root.replaceChildren(
+    h(
+      "section",
+      { class: "auth" },
+      h("p", { class: "eyebrow" }, "Kata"),
+      h("h1", {}, "Choose a password"),
+      h("p", { class: "auth__lede" }, `For ${email}. At least ${MIN_PASSWORD} characters; a few unrelated words make a strong one. You'll use it to sign in from now on.`),
+      h(
+        "form",
+        {
+          class: "auth__form",
+          onsubmit: async (e: Event) => {
+            e.preventDefault();
+            await busy(button, "Saving…", async () => {
+              if (password.value.length < MIN_PASSWORD) throw new Error(`Use at least ${MIN_PASSWORD} characters.`);
+              if (password.value !== again.value) throw new Error("The two passwords don't match.");
+              const { error } = await db.auth.updateUser({ password: password.value, data: { password_set: true } });
+              if (error) throw new Error(error.message);
+              toast("Password saved");
+              done();
+            });
+          },
+        },
+        h("input", { type: "email", autocomplete: "username", value: email, hidden: true, readonly: true }),
+        field("New password", password),
+        field("Type it again", again),
+        button,
+      ),
+    ),
+  );
+  password.focus();
 }
 
 export function createOrgView(root: HTMLElement, done: () => void): void {
