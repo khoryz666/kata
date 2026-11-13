@@ -8,7 +8,7 @@ export const MIN_PASSWORD = 12;
 
 /**
  * Sign in with email and password. The first time (or after forgetting it), people
- * prove they own the email with a 6-digit code we email them, then choose a password.
+ * prove they own the email with the sign-in email we send (its link, or its code), then choose a password.
  * Only emails on the access list can get a code: Supabase refuses to create anyone else.
  */
 export function signInView(root: HTMLElement, done: () => void): void {
@@ -63,7 +63,7 @@ export function signInView(root: HTMLElement, done: () => void): void {
             });
           },
         },
-        h("p", { class: "auth__sent" }, "We'll email a 6-digit code to prove the address is yours. Then you choose a password."),
+        h("p", { class: "auth__sent" }, "We'll send you a sign-in email to prove the address is yours. Then you choose a password."),
         field("Work email", email),
         button,
         back,
@@ -73,7 +73,7 @@ export function signInView(root: HTMLElement, done: () => void): void {
   };
 
   const verifyStep = () => {
-    const code = h("input", { type: "text", required: true, inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6,8}", maxlength: 8, placeholder: "123456" });
+    const code = h("input", { type: "text", required: true, inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6,10}", maxlength: 10, placeholder: "12345678" });
     const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Continue");
     const again = h("button", { type: "button", class: "linklike" }, "Use a different email or send a new code");
     again.addEventListener("click", () => codeStep());
@@ -92,7 +92,7 @@ export function signInView(root: HTMLElement, done: () => void): void {
             });
           },
         },
-        h("p", { class: "auth__sent" }, `We sent a code to ${email.value.trim()}. It expires in an hour.`),
+        h("p", { class: "auth__sent" }, `We emailed ${email.value.trim()}. Click the link in it (in this browser), or type the code from it here. Both expire in an hour.`),
         field("Code", code),
         button,
         again,
