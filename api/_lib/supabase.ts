@@ -28,6 +28,8 @@ export async function caller(req: Request): Promise<User | null> {
   const token = req.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   if (!token) return null;
   const { data, error } = await admin().auth.getUser(token);
+  // A bad token is the caller's problem; anything else (wrong project URL or key, an outage) is ours: log it.
+  if (error && error.status !== 401 && error.status !== 403) console.error(`caller: couldn't verify a sign-in with Supabase (${error.status ?? "no status"}): ${error.message}`);
   if (error || !data.user.email) return null;
   const { data: row } = await admin().from("allowed_emails").select("products").eq("email", data.user.email.toLowerCase()).maybeSingle();
   return (row?.products as string[] | undefined)?.includes("kata") ? data.user : null;
