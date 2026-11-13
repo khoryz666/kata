@@ -4,14 +4,14 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\vercel-supabase-env.ps1
 #
 # It needs the Vercel CLI signed in to the company account (it asks you to log in if
-# not), links this folder to kata-seventh-axis, and replaces three variables in
+# not), links this folder to the Vercel project "kata", and replaces three variables in
 # Production and Preview. A new deployment picks them up (pushing to main makes one).
 
 # Not "Stop": Windows PowerShell 5.1 turns any stderr text from a native CLI into a
 # terminating error. Failures are caught from exit codes instead.
 $ErrorActionPreference = "Continue"
 $Scope = "seventhaxisrobots-4243"
-$Project = "kata-seventh-axis"
+$Project = "kata"  # the Vercel project (its domain is kata-seventh-axis.vercel.app)
 $Names = @("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SECRET_KEY")
 $Targets = @("production", "preview")
 
