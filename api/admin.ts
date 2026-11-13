@@ -1,7 +1,7 @@
-// POST /api/admin: for admins only. The access list behind Kata and Heimdall
-// (allowed_emails): "list" everyone on the list and everyone with an account, "save"
-// an email's products (optionally emailing a sign-in invitation), "remove" an email.
-// Admins can't change their own entry, so nobody locks themselves out.
+// POST /api/admin: for admins only. The Seventh Axis access list (allowed_emails) for
+// Kata, Meridian and Loom: "list" everyone on the list and everyone with an account,
+// "save" an email's products (optionally emailing a Kata sign-in invitation), "remove"
+// an email. Admins can't change their own entry, so nobody locks themselves out.
 // API keys (Supabase Vault): "keys" lists them (never their values), "set_key"
 // checks a key with its provider and stores it, "clear_key" removes it.
 
@@ -10,21 +10,12 @@ import { audit } from "./_lib/audit.js";
 import { forgetSecrets } from "./_lib/secrets.js";
 import { admin, caller, supabaseConfigured } from "./_lib/supabase.js";
 
-/** The keys an admin can set, what uses them, and how to check one is valid. */
+/**
+ * The keys an admin can set, what uses them, and how to check one is valid. Only keys an
+ * app reads from this store belong here: Meridian and Loom read theirs from their own
+ * deployments, so setting one here wouldn't reach them.
+ */
 const KEYS: { name: string; product: string; use: string; check?: (key: string) => Promise<Response> }[] = [
-  {
-    name: "GROQ_API_KEY",
-    product: "Heimdall",
-    use: "Analyst query parsing",
-    check: (key) => fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${key}` } }),
-  },
-  {
-    name: "GFW_API_TOKEN",
-    product: "Heimdall",
-    use: "SAR detections, AIS gaps and encounters (Global Fishing Watch)",
-    check: (key) => fetch("https://gateway.api.globalfishingwatch.org/v3/datasets/public-eez-areas/context-layers", { headers: { Authorization: `Bearer ${key}` } }),
-  },
-  { name: "AISSTREAM_API_KEY", product: "Heimdall", use: "Live AIS feed (aisstream.io)" },
   {
     name: "GEMINI_API_KEY",
     product: "Kata",
@@ -33,10 +24,9 @@ const KEYS: { name: string; product: string; use: string; check?: (key: string) 
   },
 ];
 
-const PRODUCTS = ["kata", "heimdall"] as const;
+/** Seventh Axis products on the access list (migration 0017). */
+const PRODUCTS = ["kata", "meridian", "loom"] as const;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-/** Where an invitation lands: Kata if they have it, otherwise Heimdall. */
-const HEIMDALL_URL = "https://heimdall-seventh-axis.vercel.app/";
 
 interface Entry {
   email: string;
@@ -110,7 +100,11 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === "save") {
     const products = Array.isArray(body.products) ? PRODUCTS.filter((p) => (body.products as unknown[]).includes(p)) : [];
-    if (!products.length) return json({ error: "invalid_input", detail: "Pick Kata, Heimdall or both." }, 400);
+    if (!products.length) return json({ error: "invalid_input", detail: "Pick at least one of Kata, Meridian and Loom." }, 400);
+    // Invitations are Kata sign-in emails: Meridian and Loom have no sign-in of their own yet.
+    if (body.invite === true && !products.includes("kata")) {
+      return json({ error: "invalid_input", detail: "An invitation signs them in to Kata, so it needs Kata access. Meridian and Loom don't have sign-in yet." }, 400);
+    }
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 200) || null : null;
     const { error } = await db.from("allowed_emails").upsert({ email, products, note }, { onConflict: "email" });
     if (error) return json({ error: "save_failed", detail: error.message }, 500);
@@ -118,7 +112,8 @@ export async function POST(req: Request): Promise<Response> {
 
     let invited = false;
     if (body.invite === true && !(await hasAccount(email))) {
-      const redirectTo = products.includes("kata") ? `${new URL(req.url).origin}/app` : HEIMDALL_URL;
+      // They land on Kata, signed in, and choose a password there.
+      const redirectTo = `${new URL(req.url).origin}/app`;
       const { error: inviteError } = await db.auth.admin.inviteUserByEmail(email, { redirectTo });
       if (inviteError) return json({ error: "invite_failed", detail: inviteError.message }, 502);
       invited = true;
