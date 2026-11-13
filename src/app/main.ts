@@ -6,7 +6,7 @@ import { watch } from "./live.ts";
 import { app, chooseOrg, loadOrgs } from "./state.ts";
 import { db } from "./supabase.ts";
 import { hasAccess, takeNext } from "./access.ts";
-import { createOrgView, noAccessView, signInView } from "./views/auth.ts";
+import { createOrgView, noAccessView, setPasswordView, signInView } from "./views/auth.ts";
 import { cellsView } from "./views/cells.ts";
 import { leaveProgram, programView } from "./views/program.ts";
 import { robotsView } from "./views/robots.ts";
@@ -38,10 +38,15 @@ async function boot(): Promise<void> {
   if (location.search.includes("code=")) history.replaceState(null, "", `/app${location.hash}`);
   app.user = data.session?.user ?? null;
   tabs.hidden = userBox.hidden = !app.user;
-  if (!app.user) return signInView(view);
+  if (!app.user) return signInView(view, () => void boot());
   if (!(await hasAccess())) {
     tabs.hidden = true;
     return noAccessView(view, app.user.email ?? "This email", () => void signOut());
+  }
+  // Signed in by a code or an invite link without a password of their own yet: choose one first.
+  if (app.user.user_metadata?.password_set !== true) {
+    tabs.hidden = true;
+    return setPasswordView(view, app.user.email ?? "", () => void boot());
   }
   // Came from a locked page such as the Studio: go back there.
   const next = takeNext();
