@@ -6,7 +6,7 @@ import { ago, busy, field, h, toast } from "../app/dom.ts";
 import { ApiError, api, db } from "../app/supabase.ts";
 import { SAFEGUARDING, type CellDefinition, type Safeguarding } from "../studio/cell.ts";
 
-// Access and API keys for Kata and Heimdall. Only admins (allowed_emails.admin) get
+// Access to Kata, Meridian and Loom, cell sign-offs, and Kata's API keys. Only admins (allowed_emails.admin) get
 // past api/admin.ts; everyone else is sent to sign in or told they can't manage it.
 // Keys are write-only here: the page shows when a key was set and its last four
 // characters, never the key itself.
@@ -41,9 +41,11 @@ interface Validation {
   cells: { name: string; definition: CellDefinition } | null;
 }
 
+/** Seventh Axis products on the access list (migration 0017). */
 const PRODUCTS = [
   { id: "kata", name: "Kata" },
-  { id: "heimdall", name: "Heimdall" },
+  { id: "meridian", name: "Meridian" },
+  { id: "loom", name: "Loom" },
 ] as const;
 
 const view = document.querySelector<HTMLElement>("[data-view]")!;
@@ -100,7 +102,7 @@ async function render(): Promise<void> {
         "header",
         { class: "app-page__head" },
         h("h1", {}, "Access"),
-        h("p", {}, "Who can sign in to Kata and Heimdall. Changes apply on their next page load."),
+        h("p", {}, "Who can use Kata, Meridian and Loom. Kata checks this list on every page load. Meridian and Loom don't have sign-in yet, so for them this records who should have access, and nothing is enforced until they do."),
       ),
       await validationsSection(),
       addForm(),
@@ -299,8 +301,8 @@ function checks(selected: string[], disabled = false): { el: HTMLElement; value:
 
 function addForm(): HTMLFormElement {
   const email = h("input", { type: "email", required: true, maxlength: 200, placeholder: "name@company.com", autocomplete: "off" });
-  const note = h("input", { type: "text", maxlength: 200, placeholder: "e.g. MMEA pilot, Saanvi (design)" });
-  const products = checks(["kata", "heimdall"]);
+  const note = h("input", { type: "text", maxlength: 200, placeholder: "e.g. pilot customer, Saanvi (design)" });
+  const products = checks(["kata"]);
   const invite = h("input", { type: "checkbox", checked: true });
   const button = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Give access");
   return h(
@@ -321,7 +323,7 @@ function addForm(): HTMLFormElement {
     field("Email", email),
     field("Note", note),
     h("div", { class: "field" }, h("span", { class: "field__label" }, "Products"), products.el),
-    h("label", { class: "access__check" }, invite, "Email them a sign-in invitation"),
+    h("label", { class: "access__check" }, invite, "Email them a Kata sign-in invitation"),
     button,
   );
 }
@@ -339,7 +341,7 @@ function row(e: Entry, me: string): HTMLLIElement {
   );
   const remove = e.products.length && !self ? h("button", { type: "button", class: "linklike danger" }, "Remove") : null;
   remove?.addEventListener("click", async () => {
-    if (!confirm(`Remove ${e.email}'s access to Kata and Heimdall?`)) return;
+    if (!confirm(`Remove ${e.email} from the access list (Kata, Meridian and Loom)?`)) return;
     await busy(remove as HTMLButtonElement, "Removing…", async () => {
       await api("admin", { action: "remove", email: e.email });
       toast(`${e.email} removed`);
