@@ -67,13 +67,23 @@ async function render(): Promise<void> {
     ({ me, entries } = await api<{ me: string; entries: Entry[] }>("admin", { action: "list" }));
     ({ keys } = await api<{ keys: Key[] }>("admin", { action: "keys" }));
   } catch (e) {
-    const denied = e instanceof ApiError && (e.status === 403 || e.status === 401);
+    // 401: the server couldn't verify the sign-in at all (often its Supabase keys); 403: not an admin.
+    const unverified = e instanceof ApiError && e.status === 401;
+    const denied = e instanceof ApiError && e.status === 403;
     view.replaceChildren(
       h(
         "section",
         { class: "app-page" },
         h("header", { class: "app-page__head" }, h("h1", {}, "Access")),
-        h("p", { class: "muted" }, denied ? "Only Seventh Axis admins can manage access." : `Couldn't load the access list: ${(e as Error).message}`),
+        h(
+          "p",
+          { class: "muted" },
+          unverified
+            ? "The server couldn't confirm your sign-in. Sign out and in again; if it keeps happening, the server's Supabase settings need checking."
+            : denied
+              ? "Only Seventh Axis admins can manage access."
+              : `Couldn't load the access list: ${(e as Error).message}`,
+        ),
       ),
     );
     return;
