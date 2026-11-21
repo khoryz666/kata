@@ -1,6 +1,6 @@
 import { BOX, CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
-import { HOME_JOINTS, arcPoint, arcThrough, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, lerpJoints, lerpPose, quatFromAxes, solveIK, type Joints } from "./kinematics.ts";
-import type { Program, Segment } from "./motion.ts";
+import { HOME_JOINTS, arcPoint, arcThrough, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, lerpJoints, lerpPose, quatApply, quatFromAxes, quatMul, solveIK, toolQuat, type Joints } from "./kinematics.ts";
+import type { Grasp, Program, Segment } from "./motion.ts";
 import { SETTLE, wrenchAt, type Wrench } from "./forces.ts";
 import { progress } from "./profile.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
@@ -75,6 +75,8 @@ export class Player {
   render(): void {
     const state = this.start.clone();
     let held: string | null = null;
+    // How it is held, when it isn't simply by the top of an upright part.
+    let hold: Grasp | undefined;
     // Fully open for the arm in use (its gripper's stroke).
     const OPEN = currentArm().gripper.open;
     let gripper = OPEN;
@@ -105,11 +107,12 @@ export class Player {
         const closed = seg.object ? dOf(seg.object) : 0;
         gripper = OPEN + (closed - OPEN) * ease(p);
         held = seg.object;
+        hold = seg.hold;
       } else if (seg.kind === "release") {
         const closed = dOf(seg.object);
         gripper = closed + (OPEN - closed) * ease(p);
         if (p > 0.5) {
-          state.move(seg.object, seg.location, seg.slot, seg.layer, seg.yaw ?? 0);
+          state.move(seg.object, seg.location, seg.slot, seg.layer, seg.yaw ?? 0, seg.turn);
           held = null;
         }
       } else if (seg.kind === "supply") {
@@ -189,7 +192,11 @@ export class Player {
     } else if (held) {
       const tip = forward(joints);
       const h = (KINDS[state.get(held)!.kind] ?? BOX).h;
-      if (!tip.axes) this.scene.placeObject(held, [tip.x, heldCentreY(tip.y, h), tip.z], tip.yaw);
+      if (hold) {
+        const t = toolQuat(tip);
+        const off = quatApply(t, hold.p);
+        this.scene.placeObjectQ(held, [tip.x + off[0], tip.y + off[1], tip.z + off[2]], quatMul(t, hold.q));
+      } else if (!tip.axes) this.scene.placeObject(held, [tip.x, heldCentreY(tip.y, h), tip.z], tip.yaw);
       else {
         // Turned with the tool: width across the fingers' plane, height up the approach, depth along the fingers.
         const { a, f } = axesOf(tip);
