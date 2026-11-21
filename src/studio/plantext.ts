@@ -35,7 +35,24 @@ export function stepText(s: Step): [string, string] {
     case "place": return ["PLACE", `${label(s.location)}${s.slot !== undefined ? ` · slot ${s.slot + 1}` : ""}${s.yaw_deg ? ` · turned ${s.yaw_deg}°` : ""}`];
     case "throw": return ["THROW", s.location ? `${s.style} into ${label(s.location)}` : `${s.style} throw · simulation only`];
     case "toss": return ["TOSS", `${s.height.toFixed(1)} m up and catch`];
-    case "move": return ["MOVE", s.to ? label(s.to) : `to ${s.xyz_mm?.join(", ")} mm`];
+    case "move": {
+      const [x, y, z] = s.by_mm ?? [0, 0, 0];
+      const tool = s.frame === "tool";
+      const moved = [
+        x && (tool ? `tool x ${x} mm` : `${x > 0 ? "right" : "left"} ${Math.abs(x)} mm`),
+        y && (tool ? `tool y ${y} mm` : `${y > 0 ? "up" : "down"} ${Math.abs(y)} mm`),
+        z && (tool ? `tool z ${z} mm` : `${z > 0 ? "front" : "back"} ${Math.abs(z)} mm`),
+      ].filter(Boolean);
+      const where = s.by_mm ? (moved.join(" · ") || "turn in place") : s.to ? label(s.to) : `to ${s.xyz_mm?.join(", ")} mm`;
+      const extras = [
+        s.face && `facing ${s.face}`,
+        s.tilt_deg !== undefined && `tilted ${s.tilt_deg}° ${s.tilt_toward}`,
+        s.yaw_deg !== undefined && `turned ${s.yaw_deg}°`,
+        s.speed_mm_s !== undefined && `${s.speed_mm_s} mm/s`,
+        s.blend_mm !== undefined && `blend ${s.blend_mm} mm`,
+      ].filter(Boolean);
+      return ["MOVE", [where, ...extras].join(" · ")];
+    }
     case "set_speed": return ["SPEED", `${s.mm_s} mm/s`];
     case "set_output": return ["OUTPUT", `${s.signal} ${s.value ? "on" : "off"}`];
     case "pulse_output": return ["PULSE", `${s.signal} for ${s.seconds} s`];
@@ -47,6 +64,30 @@ export function stepText(s: Step): [string, string] {
     case "palletize": return ["PALLETIZE", `${label(s.from)} → ${label(s.to)}${s.layers ? ` · ${s.layers} layers` : ""}${s.interlock ? " · interlocked" : ""}${s.count ? ` · ${s.count} parts` : ""}`];
     case "trace": return ["TRACE", `${s.shape} on ${label(s.station)}${s.signal ? ` · ${s.signal} on` : ""}`];
     case "swap": return ["SWAP", `${label(s.station)}${s.signal ? ` · wait for ${s.signal}` : ""}`];
+    case "rotate": {
+      if (s.by_deg === undefined) return ["ROTATE", `to heading ${s.to_deg}°`];
+      const about = s.about ?? "vertical";
+      const by = s.by_deg;
+      const sense =
+        about === "tool" ? "about the tool"
+        : about === "pitch" ? (by > 0 ? "tilt forward" : "tilt back")
+        : about === "roll" ? (by > 0 ? "tilt right" : "tilt left")
+        : by < 0 ? "clockwise" : "anticlockwise";
+      return ["ROTATE", about === "vertical" ? `${Math.abs(by)}° ${sense}` : `${Math.abs(by)}° · ${sense}`];
+    }
+    case "joint": {
+      if (s.joints_deg) return ["JOINT", `all six: ${s.joints_deg.join(", ")}°`];
+      const name = (s.joint ?? "").replace(/(\d)/, " $1");
+      return ["JOINT", s.by_deg !== undefined ? `${name} ${s.by_deg > 0 ? "+" : ""}${s.by_deg}°` : `${name} to ${s.to_deg}°`];
+    }
+    case "grip": return ["GRIP", "close the gripper"];
+    case "release": return ["RELEASE", "open the gripper"];
+    case "turn_part": return ["TURN", `${s.object ?? selectorText(s.select)} · ${s.by_deg}°`];
+    case "save_waypoint": return ["REMEMBER", s.name];
+    case "arc": {
+      const at = (id?: string, mm?: number[]) => (id ? label(id) : `${mm?.join(", ")} mm`);
+      return ["ARC", `through ${at(s.via, s.via_mm)} to ${at(s.to, s.to_mm)}`];
+    }
   }
 }
 
@@ -120,6 +161,8 @@ export function programNotes(plan: Plan, program: Program, lang: Lang): string[]
   if (plan.source === "ai" && program.notes.includes("fragile_slow")) out.push(UI[lang].fragileSlow);
   if (program.notes.includes("speed_capped")) out.push(UI[lang].speedCapped);
   if (program.notes.includes("rerouted")) out.push(UI[lang].rerouted);
+  if (program.notes.includes("blend_dropped")) out.push(UI[lang].blendDropped);
+  if (program.notes.includes("ends_holding")) out.push(UI[lang].endsHolding);
   if (program.loop) {
     const key = program.loop.routed ? "loopRouted" : program.loop.periodic ? "loopExact" : program.notes.includes("route_unmapped") ? "loopNeedsInputs" : "loopPasses";
     out.push(UI[lang][key].replace("{n}", String(program.loop.passes)));
