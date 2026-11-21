@@ -1,6 +1,6 @@
 import { ID, partOnly, type Color, type ObjectKind, type SceneDescription, type SceneLocation, type Selector } from "../shared/plan.ts";
 import { ARMS, isArmModel, type ArmModel } from "./arms.ts";
-import { REACH, currentArm, loadArm } from "./kinematics.ts";
+import { REACH, axesFromQuat, currentArm, loadArm, quatFromYawAngle, type Quat } from "./kinematics.ts";
 import { SCANNER_LIMITS, type ScannerSettings } from "./safety.ts";
 export { PAYLOAD_KG } from "./kinematics.ts";
 
@@ -210,6 +210,11 @@ export interface ObjectState {
   finished?: boolean;
   /** Turned about the vertical from the station's own orientation, radians. */
   yaw?: number;
+  /**
+   * Any other way up (on its side, upside down): its whole orientation as a quaternion, heading
+   * included, and then yaw is unused. Always one of its own faces down (see snapRest).
+   */
+  turn?: Quat;
   /** Where it came to rest when location is "floor" (after a throw): x, y, z and a quaternion. */
   pose?: [number, number, number, number, number, number, number];
 }
@@ -453,7 +458,7 @@ export class CellState {
   signature(withCounters = false): string {
     const parts = [...this.objects.values()].map((o) =>
       [o.kind, o.color ?? "", o.location, o.slot, o.layer, o.fragile ? "f" : "", o.damaged ? "d" : "", o.finished ? "m" : "", Math.round((o.yaw ?? 0) * 100),
-        o.location === "floor" && o.pose ? o.pose.map((v) => v.toFixed(2)).join(",") : ""].join("|"),
+        o.location === "floor" && o.pose ? o.pose.map((v) => v.toFixed(2)).join(",") : "", o.turn ? o.turn.map((v) => v.toFixed(2)).join(",") : ""].join("|"),
     );
     const counters = [...this.counters.entries()].flatMap(([name, v]) => {
       if (!name.startsWith("_")) return withCounters ? [`${name}=${v}`] : [];
@@ -506,19 +511,24 @@ export class CellState {
     return best === null ? null : { slot: best, layer: height(best) };
   }
 
-  move(id: string, location: string, slot: number, layer: number, yaw = 0): void {
+  move(id: string, location: string, slot: number, layer: number, yaw = 0, turn?: Quat): void {
     const o = this.objects.get(id);
     if (!o) return;
     Object.assign(o, { location, slot, layer });
-    if (yaw) o.yaw = yaw;
+    if (yaw && !turn) o.yaw = yaw;
     else delete o.yaw;
+    if (turn) o.turn = turn;
+    else delete o.turn;
     delete o.pose;
   }
 
   /** Leave an object lying on the floor. */
   drop(id: string, pose: [number, number, number, number, number, number, number]): void {
     const o = this.objects.get(id);
-    if (o) Object.assign(o, { location: "floor", slot: -1, layer: 0, pose });
+    if (o) {
+      Object.assign(o, { location: "floor", slot: -1, layer: 0, pose });
+      delete o.turn;
+    }
   }
 
   finish(id: string): void {
@@ -537,11 +547,29 @@ export class CellState {
   centre(id: string): [number, number, number] {
     const o = this.objects.get(id)!;
     if (o.location === "floor" && o.pose) return [o.pose[0], o.pose[1], o.pose[2]];
-    return CellState.centreAt(o.location, o.slot, o.layer, o.kind);
+    return this.centreOn(o.location, o.slot, o.layer, o.kind, extentsOf(o)[1]);
+  }
+
+  /**
+   * Centre of a part of this kind standing `up` tall at (location, slot, layer), on whatever is
+   * under it there. A stack of one kind, all upright, is layer × height, as it always was.
+   */
+  centreOn(location: string, slot: number, layer: number, kind: ObjectKind, up = (KINDS[kind] ?? BOX).h): [number, number, number] {
+    const below = this.stack(location, slot).filter((b) => b.layer < layer);
+    const h = (KINDS[kind] ?? BOX).h;
+    if (up === h && below.every((b) => b.kind === kind && !b.turn)) return CellState.centreAt(location, slot, layer, kind);
+    const loc = LOCATION_BY_ID.get(location)!;
+    const [x, z] = loc.slotXZ[slot];
+    return [x, loc.surface + below.reduce((sum, b) => sum + extentsOf(b)[1], 0) + up / 2, z];
   }
 
   aabb(id: string): Aabb {
     const o = this.objects.get(id)!;
+    if (o.turn) {
+      const c = this.centre(id);
+      const [ex, ey, ez] = extentsOf(o);
+      return { min: [c[0] - ex / 2, c[1] - ey / 2, c[2] - ez / 2], max: [c[0] + ex / 2, c[1] + ey / 2, c[2] + ez / 2], name: id };
+    }
     return { ...aabbAt(this.centre(id), o.kind, o.yaw ?? 0), name: id };
   }
 
@@ -594,6 +622,7 @@ export class CellState {
           slot: o.slot,
           layer: o.layer,
           ...(o.fragile ? { fragile: true } : {}),
+          ...(o.turn ? { lying: lyingOf(o.turn) } : {}),
           ...(o.kind === "box" ? { condition: o.damaged ? ("damaged" as const) : ("ok" as const) } : {}),
           ...(o.kind !== "box" && o.kind !== "crate" ? { state: o.finished ? ("finished" as const) : ("raw" as const) } : {}),
           ...(o.location === "floor" && o.pose ? { within_reach: isGrabbable(o.pose) } : {}),
@@ -604,6 +633,31 @@ export class CellState {
 }
 
 const mm = (m: number) => Math.round(m * 1000);
+
+/** A part's orientation as a quaternion: its turn, or its heading about the vertical. */
+export function partQuat(o: Pick<ObjectState, "yaw" | "turn">): Quat {
+  return o.turn ?? quatFromYawAngle(o.yaw ?? 0);
+}
+
+/** How far a part of this kind turned this way reaches along x, y (up) and z: the box around it. */
+export function extentsFor(kind: ObjectKind, q: Quat): [number, number, number] {
+  const { w, h, d } = KINDS[kind] ?? BOX;
+  const [ax, ay, az] = axesFromQuat(q);
+  return [0, 1, 2].map((i) => Math.abs(ax[i]) * w + Math.abs(ay[i]) * h + Math.abs(az[i]) * d) as [number, number, number];
+}
+
+export function extentsOf(o: Pick<ObjectState, "kind" | "yaw" | "turn">): [number, number, number] {
+  if (!o.turn) {
+    const b = aabbAt([0, 0, 0], o.kind, o.yaw ?? 0);
+    return [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
+  }
+  return extentsFor(o.kind, o.turn);
+}
+
+/** Which way up a turned part lies, in words for the planner. */
+function lyingOf(turn: Quat): "upside down" | "on its side" {
+  return axesFromQuat(turn)[1][1] < -0.5 ? "upside down" : "on its side";
+}
 
 /** The box around a part of this kind centred here; turned about the vertical, it is the box around the turned part. */
 export function aabbAt([x, y, z]: [number, number, number], kind: ObjectKind = "box", yaw = 0): Aabb {
