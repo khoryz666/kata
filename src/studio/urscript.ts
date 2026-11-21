@@ -4,7 +4,7 @@ import type { Joints, Pose, V3 } from "./kinematics.ts";
 
 /** A Studio direction in the controller's base frame. */
 const toBase = (v: V3): V3 => [-v[0], v[2], v[1]];
-import { HOME_JOINTS, TOUCH_OVERSHOOT, WEIGH_TOLERANCE, payloadCommand, type Command, type Program } from "./motion.ts";
+import { HOME_JOINTS, INSERT_SPEED, PUSH_SPEED, TOUCH_OVERSHOOT, WEIGH_TOLERANCE, payloadCommand, type Command, type Program } from "./motion.ts";
 import { JOINT_ACCEL, JOINT_SPEED, LIN_ACCEL, TOUCH_SPEED } from "./profile.ts";
 
 /**
@@ -52,18 +52,34 @@ function pickedObject(commands: Command[], i: number): string {
   for (let j = i - 1; j >= 0; j--) {
     const c = commands[j];
     if (c.kind !== "comment") continue;
-    return /^\d+ PICK (\S+)/.exec(c.text)?.[1] ?? "part";
+    return /^\d+ (?:PICK|UNSCREW) (\S+)/.exec(c.text)?.[1] ?? "part";
   }
   return "part";
 }
 
 /**
- * The fastest tool speed in a script's straight and circular moves, mm/s (0 if it has none): the
- * approve API's speed check. A move given a time (t=) only ever takes longer than its speed allows.
+ * The fastest tool speed in a script's straight and circular moves, and the fastest a force mode
+ * lets the tool go along the axes it gives way on, mm/s (0 if it has none): the approve API's speed
+ * check. A move given a time (t=) only ever takes longer than its speed allows. Anything that could
+ * move the tool at a speed this can't read (a speed in a variable, speedl, servoj) counts as
+ * unlimited, so a script the check doesn't understand is never approved.
  */
 export function maxLinearSpeed(script: string): number {
   let max = 0;
-  for (const m of script.matchAll(/^\s*move[lc]\(.*?\bv=([0-9.]+)/gm)) max = Math.max(max, Number(m[1]) * 1000);
+  for (const line of script.split("\n")) {
+    const code = line.replace(/#.*$/, "");
+    if (/^\s*move[lcp]\(/.test(code)) {
+      const v = /\bv=([0-9.]+)\s*[,)]/.exec(code);
+      if (!v) return Infinity;
+      max = Math.max(max, Number(v[1]) * 1000);
+    } else if (/\b(speedl|speedj|servoj|servoc|movep)\s*\(/.test(code)) return Infinity;
+    else if (/\bforce_mode\(/.test(code)) {
+      // force_mode(frame, selection, wrench, 2, limits): the first three limits are the most speed, m/s, along each compliant axis.
+      const m = /\[([01]), ([01]), ([01]), [01], [01], [01]\], \[[^\]]*\], 2, \[([0-9.]+), ([0-9.]+), ([0-9.]+),/.exec(code);
+      if (!m) return Infinity;
+      for (let i = 0; i < 3; i++) if (m[i + 1] === "1") max = Math.max(max, Number(m[i + 4]) * 1000);
+    }
+  }
   return max;
 }
 
@@ -79,6 +95,135 @@ function movesNext(commands: Command[], i: number): boolean {
 
 /** A digital input compared with the value that is being waited or tested for. */
 const reads = (pin: number, value: boolean) => `get_standard_digital_in(${pin}) == ${value ? "True" : "False"}`;
+
+/** force_mode pressing along the tool (or straight down, in the base frame), giving way only along that axis, at most v m/s. */
+function forceMode(frame: "tool" | "base", force: number, v: number): string {
+  const f = frame === "tool" ? force : -force;
+  return `force_mode(${frame === "tool" ? "tool_pose()" : "p[0, 0, 0, 0, 0, 0]"}, [0, 0, 1, 0, 0, 0], [0, 0, ${f.toFixed(1)}, 0, 0, 0], 2, [0.1, 0.1, ${v.toFixed(3)}, 0.17, 0.17, 0.17])`;
+}
+
+/** Routines for the contact and process moves (Phase 4), written only into a program that uses them. */
+function contactHelpers(program: Program): string[] {
+  const uses = new Set(program.commands.map((c) => c.kind));
+  const out: string[] = [];
+  if (program.commands.some((c) => c.kind === "contact" && c.store)) out.push("  global last_contact = False");
+  if (uses.has("push")) {
+    out.push(
+      "  global pm_goal = p[0, 0, 0, 0, 0, 0]",
+      "  global pm_done = False",
+      "  thread pm_move():",
+      `    movel(pm_goal, a=a_lin, v=${PUSH_SPEED.toFixed(3)})`,
+      "    pm_done = True",
+      "  end",
+      `  # Push towards goal at ${PUSH_SPEED * 1000} mm/s; True if it took more than limit newtons (stuck), when it stops there.`,
+      "  def push_to(goal, limit):",
+      "    pm_goal = goal",
+      "    pm_done = False",
+      "    f0 = get_tcp_force()",
+      "    t = run pm_move()",
+      "    while not pm_done:",
+      "      f = get_tcp_force()",
+      "      if norm([f[0] - f0[0], f[1] - f0[1], f[2] - f0[2]]) > limit:",
+      "        kill t",
+      "        stopl(2.0)",
+      "        return True",
+      "      end",
+      "      sync()",
+      "    end",
+      "    return False",
+      "  end",
+    );
+  }
+  if (uses.has("insert")) {
+    out.push(
+      `  # Press the held part along the tool with force newtons (at most ${INSERT_SPEED * 1000} mm/s) until the tool is at goal's`,
+      "  # height, spiralling out to spiral metres if it sticks. False if it never got there.",
+      "  def insert_part(goal, force, spiral, name):",
+      "    start = get_actual_tcp_pose()",
+      `    ${forceMode("tool", 0, INSERT_SPEED).replace("0.0, 0, 0, 0]", "force, 0, 0, 0]")}`,
+      "    sleep(0.5)",
+      "    i = 0",
+      "    while get_actual_tcp_pose()[2] > goal[2] + 0.0005 and i <= 60:",
+      "      if spiral > 0:",
+      "        r = spiral * i / 60",
+      "        movel(pose_add(start, p[r * cos(i * 0.6), r * sin(i * 0.6), 0, 0, 0, 0]), a=0.5, v=0.005)",
+      "      else:",
+      "        sleep(0.05)",
+      "      end",
+      "      i = i + 1",
+      "    end",
+      "    end_force_mode()",
+      "    stopl(1.0)",
+      "    if get_actual_tcp_pose()[2] > goal[2] + 0.002:",
+      "      ft_fail(str_cat(name, \": didn't go in. Misaligned, or the wrong part?\"))",
+      "      return False",
+      "    end",
+      "    return True",
+      "  end",
+    );
+  }
+  if (uses.has("screw_turn")) {
+    out.push(
+      "  global sc_goal = p[0, 0, 0, 0, 0, 0]",
+      "  global sc_t = 1.0",
+      "  global sc_done = False",
+      "  sc_tight = False",
+      "  thread sc_move():",
+      "    movel(sc_goal, a=a_lin, v=0.020, t=sc_t)",
+      "    sc_done = True",
+      "  end",
+      "  # Turn to goal (about the tool's axis) in t seconds, pressing press newtons along the tool and giving way",
+      "  # along it as the thread pulls; True if the torque about the tool rose past torque N·m, when it stops there.",
+      "  def screw_turn(goal, t, torque, press):",
+      "    sc_goal = goal",
+      "    sc_t = t",
+      "    sc_done = False",
+      "    m0 = get_tcp_force()[5]",
+      `    ${forceMode("tool", 0, 0.01).replace("0.0, 0, 0, 0]", "press, 0, 0, 0]")}`,
+      "    th = run sc_move()",
+      "    while not sc_done:",
+      "      if norm(get_tcp_force()[5] - m0) > torque:",
+      "        kill th",
+      "        stopl(2.0)",
+      "        end_force_mode()",
+      "        return True",
+      "      end",
+      "      sync()",
+      "    end",
+      "    end_force_mode()",
+      "    return False",
+      "  end",
+    );
+  }
+  if (uses.has("hand_over")) {
+    out.push(
+      "  # Hold still until the part is pulled harder than limit newtons. On URSim (no sensor) it waits 2 s instead.",
+      "  def wait_pull(limit, timeout, name):",
+      "    if not ft_strict:",
+      "      textmsg(str_cat(name, \": no force sensor, letting go in 2 s\"))",
+      "      sleep(2)",
+      "      return True",
+      "    end",
+      "    f0 = get_tcp_force()",
+      "    waited = 0",
+      "    while True:",
+      "      f = get_tcp_force()",
+      "      if norm([f[0] - f0[0], f[1] - f0[1], f[2] - f0[2]]) > limit:",
+      "        return True",
+      "      end",
+      "      sync()",
+      "      waited = waited + get_steptime()",
+      "      if waited > timeout:",
+      "        ft_fail(str_cat(name, \": nobody took it\"))",
+      "        return False",
+      "      end",
+      "    end",
+      "    return False",
+      "  end",
+    );
+  }
+  return out;
+}
 
 export function toURScript(program: Program, meta: ScriptMeta): string {
   const { kind, partInput } = currentArm().gripper;
@@ -172,6 +317,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     "      end",
     "    end",
     "  end",
+    ...contactHelpers(program),
     "  # Mass in the gripper from the force since the sensor was zeroed at the grip.",
     "  def weighed_kg():",
     "    sleep(0.3)",
@@ -314,6 +460,62 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
         );
         break;
       }
+      case "contact": {
+        const goal = urPose(c.pose);
+        if (c.store) lines.push(`  last_contact = touch_down(${goal}, ${c.limit})  # until ${c.limit} N of contact`);
+        else if (c.expect) {
+          lines.push(
+            `  if not touch_down(${goal}, ${c.limit}):  # stop at ${c.limit} N of contact`,
+            `    ft_fail("no contact within ${Math.round((TOUCH_OVERSHOOT + 0.002) * 1000)} mm of where it should be")`,
+            "  end",
+          );
+        } else {
+          lines.push(
+            `  if touch_down(${goal}, ${c.limit}):  # nothing should be touched on the way`,
+            `    ft_fail("touched something where nothing should be")`,
+            "  end",
+          );
+        }
+        break;
+      }
+      case "push":
+        lines.push(
+          `  if push_to(${urPose(c.pose)}, ${c.limit}):  # ${c.object}: at most ${c.limit} N to push it`,
+          `    ft_fail("${c.object}: took more than ${c.limit} N to push. Stuck, or something in the way?")`,
+          "  end",
+        );
+        break;
+      case "insert":
+        lines.push(`  insert_part(${urPose(c.pose)}, ${c.force.toFixed(1)}, ${c.spiral.toFixed(4)}, "${c.object}")  # ${c.force} N, spiral search ${(c.spiral * 1000).toFixed(1)} mm`);
+        break;
+      case "screw_turn":
+        if (c.tight) lines.push(`  sc_tight = screw_turn(${urPose(c.pose)}, ${c.t.toFixed(2)}, ${c.torque.toFixed(2)}, ${c.press.toFixed(1)})  # tight at ${c.torque} N·m`);
+        else {
+          lines.push(
+            `  if screw_turn(${urPose(c.pose)}, ${c.t.toFixed(2)}, ${c.torque.toFixed(2)}, ${c.press.toFixed(1)}):  # stuck past ${c.torque} N·m`,
+            `    ft_fail("${c.object}: stuck past ${c.torque} N·m")`,
+            "  end",
+          );
+        }
+        break;
+      case "hand_over":
+        lines.push(`  wait_pull(${c.limit}, ${c.timeout}, "${c.object}")  # let go when pulled with ${c.limit} N`);
+        break;
+      case "freedrive":
+        lines.push(
+          `  popup("Freedrive for ${c.seconds} s: guide the arm by hand. Press OK to start.", title="Seventh Axis", blocking=True)`,
+          "  freedrive_mode()",
+          `  sleep(${c.seconds.toFixed(1)})`,
+          "  end_freedrive_mode()",
+          "  textmsg(\"Freedrive over: the arm stays where it was left\")",
+        );
+        break;
+      case "force_on":
+        lines.push(`  ${forceMode("base", c.force, c.v)}  # pressed down ${c.force} N, following the surface`);
+        break;
+      case "force_off":
+        lines.push("  end_force_mode()");
+        break;
       case "feed": {
         // Run the belt until the sensor sees a box at the pick position; give up after 30 s.
         const seen = c.io.sensor === "bridge" ? "read_input_boolean_register(64)" : `get_digital_in(${c.io.sensor})`;
