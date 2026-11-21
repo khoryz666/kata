@@ -1,5 +1,5 @@
 import { BOX, CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
-import { HOME_JOINTS, currentArm, forward, heldCentreY, lerpJoints, solveIK, type Joints, type Pose } from "./kinematics.ts";
+import { HOME_JOINTS, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, lerpJoints, lerpPose, quatFromAxes, solveIK, type Joints } from "./kinematics.ts";
 import type { Program, Segment } from "./motion.ts";
 import { SETTLE, wrenchAt, type Wrench } from "./forces.ts";
 import { progress } from "./profile.ts";
@@ -43,7 +43,7 @@ export class Player {
       this.jointsBefore.push(joints);
       t += seg.duration;
       if (seg.kind === "movej") joints = seg.to;
-      if (seg.kind === "movel" || seg.kind === "touchdown") joints = solveIK(seg.to) ?? joints;
+      if (seg.kind === "movel" || seg.kind === "touchdown") joints = solveIK(seg.to, joints) ?? joints;
     }
     this.duration = t;
   }
@@ -188,7 +188,12 @@ export class Player {
     } else if (held) {
       const tip = forward(joints);
       const h = (KINDS[state.get(held)!.kind] ?? BOX).h;
-      this.scene.placeObject(held, [tip.x, heldCentreY(tip.y, h), tip.z], tip.yaw);
+      if (!tip.axes) this.scene.placeObject(held, [tip.x, heldCentreY(tip.y, h), tip.z], tip.yaw);
+      else {
+        // Turned with the tool: width across the fingers' plane, height up the approach, depth along the fingers.
+        const { a, f } = axesOf(tip);
+        this.scene.placeObjectQ(held, heldCentre(tip, h), quatFromAxes(cross3(f, a), [-a[0], -a[1], -a[2]], f));
+      }
     }
     if (step !== this.lastStep) {
       this.lastStep = step;
@@ -208,17 +213,10 @@ export class Player {
       // Straight down at a steady crawl, then held against the surface for the settle.
       const move = { duration: seg.duration - SETTLE, ramp: seg.ramp };
       const e = progress(move, Math.min(p * seg.duration, move.duration));
-      return solveIK(lerpPose(seg.from, seg.to, e)) ?? before;
+      return solveIK(lerpPose(seg.from, seg.to, e), before) ?? before;
     }
     if (seg.kind === "movel") {
-      const e = shaped(seg, p);
-      const pose = {
-        x: seg.from.x + (seg.to.x - seg.from.x) * e,
-        y: seg.from.y + (seg.to.y - seg.from.y) * e,
-        z: seg.from.z + (seg.to.z - seg.from.z) * e,
-        yaw: seg.to.yaw,
-      };
-      return solveIK(pose) ?? before;
+      return solveIK(lerpPose(seg.from, seg.to, shaped(seg, p)), before) ?? before;
     }
     return before;
   }
@@ -248,8 +246,4 @@ function flightAt(seg: Extract<Segment, { kind: "throw" }>, t: number): { pos: [
 /** How far along a move is at fraction p of its time: the real speed-up and slow-down, or a smooth ease for scripted swings. */
 function shaped(seg: { duration: number; ramp: number }, p: number): number {
   return seg.ramp > 0 ? progress(seg, p * seg.duration) : ease(p);
-}
-
-function lerpPose(a: Pose, b: Pose, t: number): Pose {
-  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, yaw: b.yaw };
 }
