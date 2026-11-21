@@ -1,12 +1,14 @@
 // Seventh Axis bridge, command line.
 //   npm run bridge -- status [host]
 //   npm run bridge -- ready [host]
-//   npm run bridge -- run <file.script> [host]
+//   npm run bridge -- run <file.script> [host] [--ursim]
 //   npm run bridge -- stop [host]
-//   npm run bridge -- verify "<instruction>" [host]
+//   npm run bridge -- verify "<instruction>" [host] [--ursim]
 //   npm run bridge -- pair <CODE> [server]    link this bridge to a robot in your workspace
 //   npm run bridge -- serve [host]            go online and run approved programs
 // The host defaults to $ROBOT_HOST, then the robot's saved host (serve), then 127.0.0.1 (URSim).
+// --ursim: the controller is URSim, which has no gripper or force sensor, so the program's part and
+// force checks log instead of stopping it (as the bridge does for a robot marked simulated).
 
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -15,7 +17,9 @@ import { Robot, type RobotState } from "./robot.ts";
 import { verify } from "./verify.ts";
 
 const COMMANDS = ["status", "ready", "run", "stop", "verify", "pair", "serve"];
-const [cmd, ...args] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const ursim = argv.includes("--ursim");
+const [cmd, ...args] = argv.filter((a) => a !== "--ursim");
 const hostArg = cmd === "run" || cmd === "verify" ? args[1] : cmd === "pair" ? undefined : args[0];
 const host = hostArg ?? process.env.ROBOT_HOST ?? "127.0.0.1";
 const stamp = () => new Date().toLocaleTimeString("en-GB");
@@ -79,7 +83,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const robot = new Robot(host);
+  const robot = new Robot(host, { simulator: ursim });
   robot.on("message", (m) => console.log(`[controller] ${m}`));
   await robot.connect();
   console.log(`Connected to ${host}, controller ${robot.version}`);
