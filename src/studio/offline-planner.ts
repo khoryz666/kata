@@ -107,7 +107,7 @@ const STATION_WORDS: [StationKind, RegExp][] = [
   ["table", /\b(table|tray)\b/i],
   ["machine", /\b(machine|cnc)\b/i],
 ];
-const NAMED = /\b(?:called|named)\s+["“']?([^\s"”',.]+(?:\s+(?!(?:on|at|to|in)\b)[^\s"”',.]+)*)/i;
+const NAMED = /\b(?:called|named)\s+["“']?([^\s"”',.]+(?:\s+(?!(?:on|at|to|in)\b|\d)[^\s"”',.]+)*)/i;
 const DIRECTION = /\b(front|forward|back|rear|behind|left|right)\b/gi;
 const DISTANCE = /(-?\d+(?:\.\d+)?)\s*(mm|cm|millimet\w*|centimet\w*)/i;
 const ARM = /\bUR\s?(3e|5e|10e|16e|20|30)\b/i;
@@ -128,6 +128,7 @@ const NEW_CELL = /\b(new|blank|empty|fresh)\s+cell\b/i;
 
 // Playground: simulation-only stunts
 const THROW = /\b(throw|chuck|fling|pitch|hurl|yeet)\b/i;
+const AT_PERSON = /\b(at|towards?|to)\s+(the\s+|a\s+|my\s+)?(operator|person|people|someone|somebody|worker|workers|him|her|them|me|us|man|woman|guy|boss|colleague|visitor)\b/i;
 const BASKET = /\b(shoot|basket|dunk)\b/i;
 const LAUNCH = /\b(launch|rocket|catapult)\b|in(to)? the (air|sky)/i;
 const JUGGLE = /\b(juggle|juggling|keepy)\b/i;
@@ -473,7 +474,8 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   if (HELP.test(text)) return answer(HELP_TEXT);
 
   // Questions about the cell
-  if (CAN_LIFT.test(text)) {
+  // "Could you move the yellow box to pallet A?" names a destination: that's a job, not a question.
+  if (CAN_LIFT.test(text) && !targets.length) {
     const heavy = kinds.includes("crate") || /\bheavy\b/i.test(text);
     return answer(liftReply(scene, heavy));
   }
@@ -526,7 +528,8 @@ function planOne(instruction: string, scene: SceneDescription): Result {
     if (result) return result;
   }
 
-  // Playground stunts
+  // Playground stunts, but never at anyone.
+  if (THROW.test(text) && AT_PERSON.test(text)) return answer("No. I won't throw anything at or towards a person, even in simulation. I can throw it into the bin or across the floor instead.");
   if (JUGGLE.test(text) || THROW.test(text) || LAUNCH.test(text) || TOWER.test(text)) {
     const within = (o: SceneObject) => o.within_reach !== false;
     let boxes = objects
@@ -760,7 +763,11 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   else if (single) picked = picked.slice(0, 1);
 
   if (picked.length === 0) {
-    if (heavy.length) return answer(liftReply(scene, true));
+    if (heavy.length) {
+      const w = Math.max(...heavy.map((o) => o.weight_kg));
+      const what = heavy.length === 1 ? `The ${describe(heavy[0])} weighs` : "Those weigh up to";
+      return answer(`No. ${what} ${kgText(w)} kg and my payload is ${kgText(scene.robot.payload_kg)} kg, so it needs a forklift, two people or a bigger arm.`);
+    }
     return ask(`I can't find anything like that which isn't already on ${pname(dest)}.`, speed);
   }
 
@@ -802,13 +809,18 @@ function inOn(location: string, scene: SceneDescription): string {
 /** Can the arm lift it? Names the crate and the stock weights only when the cell has them. */
 function liftReply(scene: SceneDescription, heavyAsked: boolean): string {
   const payload = kgText(scene.robot.payload_kg);
+  // Only what really is inside the payload is called fine.
+  const fine = (box: number, billet: number, b: string, t: string) => {
+    const ok = [box <= scene.robot.payload_kg ? `boxes (${b} kg)` : "", billet <= scene.robot.payload_kg ? `billets (${t} kg)` : ""].filter(Boolean);
+    return ok.length ? ` ${cap(ok.join(" and "))} ${ok.length > 1 ? "are" : "is"} fine.` : "";
+  };
   const weightOf = (kind: ObjectKind) => scene.parts?.[kind]?.weight_kg ?? scene.objects.find((o) => o.kind === kind)?.weight_kg;
   const heaviest = scene.objects.filter((o) => o.weight_kg > scene.robot.payload_kg).sort((a, b) => b.weight_kg - a.weight_kg)[0];
   const [crate, box, billet] = [weightOf("crate"), weightOf("box"), weightOf("billet")];
   if (heaviest?.kind === "crate" && crate !== undefined && box !== undefined && billet !== undefined) {
     const [c, b, t] = [kgText(crate), kgText(box), kgText(billet)];
     return heavyAsked
-      ? `No. The crate weighs ${c} kg and my payload is ${payload} kg, so it needs a forklift or two people. Boxes (${b} kg) and billets (${t} kg) are fine.`
+      ? `No. The crate weighs ${c} kg and my payload is ${payload} kg, so it needs a forklift or two people.${fine(box, billet, b, t)}`
       : `Yes. Boxes weigh ${b} kg and billets ${t} kg, well inside my ${payload} kg payload. Only the ${c} kg crate is too heavy.`;
   }
   if (heaviest) {
@@ -834,7 +846,7 @@ const ANGLE = /(-?\d+(?:\.\d+)?)\s*(?:°|º|˚|degrees?(?![a-z])|degs?(?![a-z]))
 const ANGLE_WORD = /\b(ten|fifteen|twenty|thirty|forty[- ]five|sixty|ninety|(?:one |a )?hundred(?: and)? eighty|one eighty)\s*(?:degrees?|deg)(?![a-z])/i;
 const ANGLE_TURN = /\b(quarter|half|full)[- ]turn\b/i;
 const WORD_ANGLES: Record<string, number> = { ten: 10, fifteen: 15, twenty: 20, thirty: 30, "forty five": 45, sixty: 60, ninety: 90 };
-const BARE = /(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])/;
+const BARE = /(?<![\w.])-?\d+(?:\.\d+)?(?!\w|\.\d)/;
 const CCW = /\b(anti-?\s?clockwise|counter-?\s?clockwise|ccw)\b/i;
 const CW = /\bclockwise\b|\bcw\b/i;
 
@@ -949,7 +961,11 @@ const sense = (by: number): string => (by < 0 ? "clockwise" : "anticlockwise");
 function dirsIn(text: string): { dir: Facing; at: number; end: number }[] {
   const out: { dir: Facing; at: number; end: number }[] = [];
   for (const [dir, re] of DIR_WORDS) {
-    for (const m of text.matchAll(re)) out.push({ dir, at: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+    for (const m of text.matchAll(re)) {
+      // "Pick up", "pick it up", "stand it back up": part of the verb, not a direction.
+      if (dir === "up" && /\b(pick|picks|picking|lift|lifts|stand|stands|hold|holds)\b(\s+\w+){0,2}\s*$/i.test(text.slice(0, m.index ?? 0))) continue;
+      out.push({ dir, at: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+    }
   }
   return out.sort((a, b) => a.at - b.at);
 }
