@@ -77,6 +77,49 @@ test("pick up and turn or hold: the plan ends holding, with no place and no home
   assert.ok(!offline("pick up the red box and hold it").steps.some((s) => s.op === "place"));
 });
 
+test("a named part is flipped over, laid on its side or stood upright where it lies", () => {
+  assert.deepEqual(body("flip the red box"), [{ op: "flip", select: { kind: "box", color: "red" } }]);
+  assert.deepEqual(body("turn the red box upside down"), [{ op: "flip", select: { kind: "box", color: "red" } }]);
+  assert.deepEqual(body("flip box_r1 over"), [{ op: "flip", object: "box_r1" }]);
+  assert.deepEqual(body("lay box_r1 on its side"), [{ op: "flip", object: "box_r1", to: "on_side" }]);
+  assert.deepEqual(body("lay the red box on its side"), [{ op: "flip", select: { kind: "box", color: "red" }, to: "on_side" }]);
+  assert.deepEqual(body("stand box_r1 up"), [{ op: "flip", object: "box_r1", to: "upright" }]);
+  assert.deepEqual(body("set the red box upright"), [{ op: "flip", select: { kind: "box", color: "red" }, to: "upright" }]);
+  assert.deepEqual(body("turn box_r1 back upright"), [{ op: "flip", object: "box_r1", to: "upright" }]);
+  assert.equal(offline("flip box_r1 over").steps.at(-1)?.op, "home");
+});
+
+test("flipping with no part named asks which one, and never touches the turns or signals", () => {
+  const raw = planOffline("flip it over", CellState.initial().describe());
+  assert.equal(raw.steps.length, 0);
+  assert.ok(raw.question);
+  assert.deepEqual(body("spin it around"), [{ op: "rotate", by_deg: 180 }]);
+  for (const text of ["flip the red box", "turn the red box upside down", "turn on the lamp"]) {
+    const found = allSteps(offline(text).steps).filter((s) => s.op === "throw" || s.op === "toss");
+    assert.deepEqual(found, [], text);
+  }
+  assert.ok(!offline("turn on the lamp").steps.some((s) => s.op === "flip"));
+});
+
+test("a pick from the side or from a named side of the cell", () => {
+  const raw = (text: string) => planOffline(text, CellState.initial().describe());
+  assert.deepEqual(raw("pick up the billet from the side").steps, [{ op: "pick", select: { kind: "billet" }, approach: "side" }]);
+  assert.deepEqual(raw("grab the red box from the front").steps, [{ op: "pick", select: { kind: "box", color: "red" }, approach: "front" }]);
+  assert.deepEqual(raw("take billet_2 from the left").steps, [{ op: "pick", object: "billet_2", approach: "left" }]);
+  assert.deepEqual(raw("pick up billet_2 from the back").steps, [{ op: "pick", object: "billet_2", approach: "back" }]);
+  assert.deepEqual(raw("pick up billet_2 from the right").steps, [{ op: "pick", object: "billet_2", approach: "right" }]);
+  // Held, not put anywhere: the plan ends at home with the part still in the gripper.
+  assert.deepEqual(offline("pick up the billet from the side").steps.map((s) => s.op), ["pick", "home"]);
+});
+
+test("a side pick with a destination places there and goes home", () => {
+  assert.deepEqual(body("pick up billet_2 from the side and put it in the bin"), [
+    { op: "pick", object: "billet_2", approach: "side" },
+    { op: "place", location: "reject_bin" },
+  ]);
+  assert.equal(offline("pick up billet_2 from the side and put it in the bin").steps.at(-1)?.op, "home");
+});
+
 test("waypoints are saved and gone back to", () => {
   assert.deepEqual(body("Remember this position as spot1"), [{ op: "save_waypoint", name: "spot1" }]);
   assert.deepEqual(body("save this position"), [{ op: "save_waypoint", name: "here" }]);
