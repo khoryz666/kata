@@ -150,16 +150,15 @@ heights scale with the arm's reach.
 `suit()` makes an empty station fit what is first put on it: laid out for that part, and grown
 (or slid a little in or out) to hold the number asked for, under the same checks.
 
-### Offline planner: more than one thing in a sentence
+### Planner
 
-- **Building:** `stationsToBuild()` reads every "a/an/another/two <station>" in a sentence, with
-  the side that follows it and "with N <parts>". "The table" still means the one already there.
-- **In turn:** jobs joined by "then" (`IN_TURN`) are planned one after another, each against the
-  cell as `after()` says the last one left it. A job that picks its parts as it runs (a loop,
-  palletizing) can only come last; the reply asks for the rest again.
-- **Words:** "them" is whatever isn't yet where it is going; "the red box" is one box.
-- **The cell's own vocabulary** (`defineIntent`): a part with its size and weight, a named input
-  or output (with what an input means), a waypoint, the cell's name.
+Kata plans only with the AI planner (`api/plan.ts`, `studio/planner.ts`). When it isn't available,
+is rate limited or doesn't answer, `plan()` returns a plan with no steps whose reply says so, and the
+Studio shows it as a warning; nothing moves and the cell isn't changed. (A rule-based offline planner
+used to stand in; the November 2026 evaluation found it chose the right kind of response for 47% of
+customer requests against 76% for the AI, and planned motion for several requests it should have
+refused, so it was removed.) Tests simulate plans recorded from it (`tests/fixtures/plans.json`,
+read through `tests/plans.ts`); `planChecked` also takes a planner function for harnesses.
 
 ### Arms
 
