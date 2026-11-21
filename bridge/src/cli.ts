@@ -3,7 +3,7 @@
 //   npm run bridge -- ready [host]
 //   npm run bridge -- run <file.script> [host] [--ursim]
 //   npm run bridge -- stop [host]
-//   npm run bridge -- verify "<instruction>" [host] [--ursim]
+//   npm run bridge -- verify <plan.json> [host] [--ursim]   (e.g. bridge/plans/stack-red.json)
 //   npm run bridge -- pair <CODE> [server]    link this bridge to a robot in your workspace
 //   npm run bridge -- serve [host]            go online and run approved programs
 // The host defaults to $ROBOT_HOST, then the robot's saved host (serve), then 127.0.0.1 (URSim).
@@ -101,9 +101,10 @@ async function main(): Promise<void> {
       const { seconds, stopped } = await robot.run(readFileSync(args[0], "utf8"));
       console.log(`${stopped ? "Stopped" : "Finished"} after ${seconds.toFixed(1)} s.\n${describe(robot.state!)}`);
     } else if (cmd === "verify") {
-      if (!args[0]) throw new Error('verify needs an instruction, e.g. "Stack the red boxes on pallet A, three high."');
+      if (!args[0]) throw new Error("verify needs a plan file, e.g. bridge/plans/stack-red.json");
+      const raw = JSON.parse(readFileSync(args[0], "utf8"));
       await robot.ready();
-      const ok = await verify(robot, args[0]);
+      const ok = await verify(robot, raw);
       process.exitCode = ok ? 0 : 1;
     }
   } finally {
