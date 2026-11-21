@@ -1,6 +1,6 @@
 import type { ArmSpec } from "./arms.ts";
 import type { Aabb } from "./cell.ts";
-import { ARM, type Pose } from "./kinematics.ts";
+import { ARM, axesOf, cross3, type Obb, type Pose } from "./kinematics.ts";
 
 // The grippers, one set of numbers for both the 3D model (robot.ts) and the
 // collision check (motion.ts): a parallel two-finger gripper, and a vacuum plate
@@ -73,4 +73,30 @@ export function gripperBoxes(arm: ArmSpec, tip: Pose, opening: number): Aabb[] {
     box(0, width / 2, depth / 2, BODY_Z),
     box(0, r, r, [0, BODY_Z[0]]),
   ];
+}
+
+/**
+ * The same parts as gripperBoxes, as boxes turned with the tool: for a tool that isn't
+ * pointing down, where boxes around boxes would be far too big.
+ */
+export function gripperObbs(arm: ArmSpec, tip: Pose, opening: number): Obb[] {
+  const { width, depth, fingerDepth } = gripperSize(arm);
+  const r = arm.gripper.flangeRadius;
+  const { a, f: fx } = axesOf(tip);
+  const sy = cross3(a, fx);
+  // A part centred `along` the finger axis, z from the flange along the tool.
+  const box = (along: number, halfAlong: number, halfAcross: number, z: [number, number]): Obb => {
+    const back = ARM.tool - (z[0] + z[1]) / 2;
+    return {
+      c: [tip.x + fx[0] * along - a[0] * back, tip.y + fx[1] * along - a[1] * back, tip.z + fx[2] * along - a[2] * back],
+      axes: [fx, sy, a],
+      half: [halfAlong, halfAcross, (z[1] - z[0]) / 2],
+    };
+  };
+  if (arm.gripper.kind === "vacuum") {
+    const [along, across] = arm.gripper.plate!;
+    return [box(0, along / 2, across / 2, [PLATE_Z[0], CUP_Z[1]]), box(0, VACUUM_BODY[0] / 2, VACUUM_BODY[1] / 2, [BODY_Z[0], PLATE_Z[0]]), box(0, r, r, [0, BODY_Z[0]])];
+  }
+  const f = fingerOffset(arm, opening);
+  return [box(-f, FINGER_T, fingerDepth / 2, FINGER_Z), box(f, FINGER_T, fingerDepth / 2, FINGER_Z), box(0, width / 2, depth / 2, BODY_Z), box(0, r, r, [0, BODY_Z[0]])];
 }
