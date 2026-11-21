@@ -1,6 +1,6 @@
 import { partOnly, type Condition, type Lang, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
 import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
-import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, jointDistance, lerpJoints, lerpPose, obbOverlaps, orientedOverlaps, solveIK, turnBetween, type Joints, type Obb, type Pose } from "./kinematics.ts";
+import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, jointDistance, lerpJoints, lerpPose, nearestTurn, obbOverlaps, orientedOverlaps, solveIK, turnBetween, type Joints, type Obb, type Pose } from "./kinematics.ts";
 import { gripperBoxes, gripperObbs } from "./gripper.ts";
 import { APPROACH_SPEED, FRAGILE_SPEED, JOINT_ACCEL, JOINT_SPEED, JOINT_SPEED_SLOW, LIN_ACCEL, TOUCH_SPEED, trapezoid } from "./profile.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
@@ -200,6 +200,8 @@ interface Leg {
   ignore?: string[];
   /** Tool speed for this leg, m/s. */
   v?: number;
+  /** A joint move to exactly these angles (otherwise the solution nearest where the arm is). */
+  joints?: Joints;
   bead?: boolean;
 }
 
@@ -350,7 +352,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       let last = from.joints;
       for (let i = 1; i <= samples; i++) {
         const p = lerpPose(from.pose, to, i / samples);
-        const q = solveIK(p, last);
+        const sol = solveIK(p, last);
+        const q = sol && nearestTurn(sol, last);
         // A turned tool that needs the joints to jump is passing through a singularity, where a real movel stops.
         if (!q || (p.axes && jointDistance(last, q) > MAX_JOINT_STEP)) return { reachable: false, hits, joints: from.joints, travel: dist, points };
         hits ||= touches(p, q, obstacles);
@@ -359,7 +362,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       }
       return { reachable: true, hits, joints: last, travel: dist, points };
     }
-    const target = solveIK(leg.to, from.joints);
+    const sol = leg.joints ?? solveIK(leg.to, from.joints);
+    const target = sol && (leg.joints ?? nearestTurn(sol, from.joints));
     if (!target) return { reachable: false, hits, joints: from.joints, travel: 0, points };
     const dq = jointDistance(from.joints, target);
     const samples = Math.max(4, Math.ceil(dq / 0.05));
@@ -746,18 +750,20 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     // What the body's decisions can depend on: the cell, the gripper, where the arm is, and (if it reads them) its counters.
     const counted = JSON.stringify(body).includes('"type":"counter"');
     const mark = () => `${state.signature(counted)}#${holding ? 1 : 0}#${[pose.x, pose.y, pose.z, pose.yaw, ...(pose.axes ? [...pose.axes.a, ...pose.axes.f] : [])].map((v) => v.toFixed(3)).join(",")}`;
-    const seen = new Map<string, number>();
+    const seen = new Map<string, { at: number; joints: Joints }>();
     const limit = options.passes ?? most;
     let passes = 0;
     let from = -1;
     for (; passes < limit && !failed() && actions < MAX_ACTIONS; passes++) {
       if (options.passes === undefined) {
         const sig = mark();
-        if (seen.has(sig)) {
-          from = seen.get(sig)!;
+        const was = seen.get(sig);
+        // Back where a pass began, with every joint at the same angle (not a turn further round).
+        if (was && jointDistance(was.joints, joints) < 1e-6) {
+          from = was.at;
           break;
         }
-        seen.set(sig, commands.length);
+        seen.set(sig, { at: commands.length, joints });
       }
       const before = commands.length;
       run(body, false);
@@ -849,6 +855,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     };
     const backOver = () => {
       if (carryTo(above.x, above.z, above.yaw, above.y) && pose.y > above.y + 1e-3) moveL(above, false);
+      // The pick routine starts from exactly these angles; a wrist a turn further round is wound back here, where it was checked.
+      if (!failed() && jointDistance(joints, aboveJoints) > 1e-6) go({ to: above, linear: false, joints: aboveJoints });
     };
     const out: Command[] = [];
 
@@ -1156,7 +1164,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     const scale = REACH / 1.3;
     moveJ({ x: Math.cos(dir + Math.PI) * 0.55 * scale, y: 0.55 * scale, z: Math.sin(dir + Math.PI) * 0.55 * scale, yaw: 0 });
     const release: Pose = { x: Math.cos(dir) * 0.7 * scale, y: 0.72 * scale, z: Math.sin(dir) * 0.7 * scale, yaw: 0 };
-    const swingTo = solveIK(release);
+    const solved = solveIK(release);
+    const swingTo = solved && nearestTurn(solved, joints);
     if (!swingTo) return fail("reach", "out of reach");
     segments.push({ kind: "movej", from: joints, to: swingTo, duration: style.swing, ramp: 0, step });
     pose = release;
@@ -1230,17 +1239,20 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   };
 }
 
-/** Where the arm is at the end of a program, to start the next one from. */
-export function endOf(program: Program): { pose: Pose; joints: Joints } | undefined {
-  for (let i = program.segments.length - 1; i >= 0; i--) {
-    const seg = program.segments[i];
-    if (seg.kind === "movej") return { pose: forward(seg.to), joints: seg.to };
-    if (seg.kind === "movel" || seg.kind === "touchdown") {
-      const joints = solveIK(seg.to);
-      return joints ? { pose: seg.to, joints } : undefined;
+/** Where the arm is at the end of a program, to start the next one from: the joints as they really are, turns and all. */
+export function endOf(program: Program, from: Joints = HOME_JOINTS): { pose: Pose; joints: Joints } | undefined {
+  let at: { pose: Pose; joints: Joints } | undefined;
+  let joints = from;
+  for (const seg of program.segments) {
+    if (seg.kind === "movej") at = { pose: forward(seg.to), joints: (joints = seg.to) };
+    else if (seg.kind === "movel" || seg.kind === "touchdown") {
+      const q = solveIK(seg.to, joints);
+      const turned = q && nearestTurn(q, joints);
+      if (!turned) return undefined;
+      at = { pose: seg.to, joints: (joints = turned) };
     }
   }
-  return undefined;
+  return at;
 }
 
 export function describeIssue(issue: Issue, lang: Lang): string {
