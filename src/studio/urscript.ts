@@ -57,11 +57,24 @@ function pickedObject(commands: Command[], i: number): string {
   return "part";
 }
 
-/** The fastest straight-line move in a script, mm/s (0 if it has none): the approve API's speed check. */
+/**
+ * The fastest tool speed in a script's straight and circular moves, mm/s (0 if it has none): the
+ * approve API's speed check. A move given a time (t=) only ever takes longer than its speed allows.
+ */
 export function maxLinearSpeed(script: string): number {
   let max = 0;
-  for (const m of script.matchAll(/^\s*movel\(.*,\s*v=([0-9.]+)\)/gm)) max = Math.max(max, Number(m[1]) * 1000);
+  for (const m of script.matchAll(/^\s*move[lc]\(.*?\bv=([0-9.]+)/gm)) max = Math.max(max, Number(m[1]) * 1000);
   return max;
+}
+
+/** Whether the next thing the program does after command i is another move, so a blend into it can round the corner. */
+function movesNext(commands: Command[], i: number): boolean {
+  for (let j = i + 1; j < commands.length; j++) {
+    const k = commands[j].kind;
+    if (k === "comment") continue;
+    return k === "movel" || k === "movej" || k === "movec";
+  }
+  return false;
 }
 
 /** A digital input compared with the value that is being waited or tested for. */
@@ -239,16 +252,29 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
       case "comment":
         lines.push("", `  # ${c.text}`);
         break;
-      case "movej":
-        lines.push(`  movej(${urJoints(c.joints)}, a=a_joint, v=${c.v.toFixed(3)})`);
+      case "movej": {
+        // A blend only rounds a corner into another move; before anything else the arm stops.
+        const r = c.r && movesNext(program.commands, i) ? `, r=${c.r.toFixed(3)}` : "";
+        lines.push(`  movej(${urJoints(c.joints)}, a=a_joint, v=${c.v.toFixed(3)}${r})`);
         break;
-      case "movel":
-        lines.push(`  movel(${urPose(c.pose)}, a=a_lin, v=${c.v.toFixed(3)})`);
+      }
+      case "movel": {
+        const t = c.t ? `, t=${c.t.toFixed(2)}` : "";
+        const r = c.r && movesNext(program.commands, i) ? `, r=${c.r.toFixed(3)}` : "";
+        lines.push(`  movel(${urPose(c.pose)}, a=a_lin, v=${c.v.toFixed(3)}${t}${r})${c.t ? "  # turning the tool sets the time" : ""}`);
+        break;
+      }
+      case "movec":
+        lines.push(`  movec(${urPose(c.via)}, ${urPose(c.pose)}, a=a_lin, v=${c.v.toFixed(3)}, r=0, mode=0)`);
         break;
       case "gripper": {
         const what = vacuum ? (c.close ? "vacuum on" : "vacuum off") : c.close ? "gripper close" : "gripper open";
-        lines.push(`  set_digital_out(0, ${c.close ? "True" : "False"})  # ${what}`);
-        if (!c.close) break;
+        lines.push(`  set_digital_out(0, ${c.close ? "True" : "False"})  # ${what}${c.empty ? ", on nothing" : ""}`);
+        if (!c.close || c.empty) {
+          // Closing on nothing on purpose: no part to check for.
+          if (c.empty && program.commands[i + 1]?.kind === "sleep") lines.push(`  sleep(${(program.commands[++i] as Extract<Command, { kind: "sleep" }>).seconds.toFixed(2)})`);
+          break;
+        }
         // Give the grip its time to settle, then check something is in it.
         const next = program.commands[i + 1];
         if (next?.kind === "sleep") {
