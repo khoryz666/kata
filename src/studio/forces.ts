@@ -40,7 +40,7 @@ export function wrenchAt(program: Program, start: CellState, t: number): Wrench 
       weight = seg.kg * G;
       note = `Weighing ${seg.object}: ${seg.kg} kg expected`;
     } else if (seg.kind === "touchdown") {
-      if (!weight) weight = kgOf(seg.object) * G;
+      if (!weight && seg.object) weight = kgOf(seg.object) * G;
       // The cups or fingers meet the surface as the arm stops, over the final settle.
       const settled = Math.max(0, (p * seg.duration - (seg.duration - SETTLE)) / SETTLE);
       const contact = seg.limit * ease(Math.min(1, settled));
@@ -50,7 +50,7 @@ export function wrenchAt(program: Program, start: CellState, t: number): Wrench 
     } else if (seg.kind === "release") {
       note = p < 1 ? "Released" : null;
       weight = 0;
-    } else if (seg.kind === "throw" || seg.kind === "toss") weight = 0;
+    } else if (seg.kind === "throw" || seg.kind === "toss" || seg.kind === "handover") weight = 0;
     else if (seg.kind === "movel" || seg.kind === "movej") {
       // Lifted after a grip without weighing (too light to tell from noise): the load is still there.
       const prev = program.segments[i - 1];
