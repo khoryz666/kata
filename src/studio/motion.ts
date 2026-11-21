@@ -1,4 +1,4 @@
-import { JOINT_NAMES, partOnly, type Condition, type Facing, type Orientation, type Lang, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
+import { JOINT_NAMES, partOnly, type Condition, type Facing, type Orientation, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
 import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
 import { ARM, HOME, HOME_JOINTS, REACH, arcPoint, arcThrough, armBoxes, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, jointDistance, lerpJoints, lerpPose, nearestTurn, obbOverlaps, orientedOverlaps, poseWith, rotate3, solveIK, solveNear, turnBetween, turnPose, wrap, type Joints, type Obb, type Pose, type V3 } from "./kinematics.ts";
 import { gripperBoxes, gripperObbs } from "./gripper.ts";
@@ -1554,90 +1554,30 @@ export function endOf(program: Program, from: Joints = HOME_JOINTS): { pose: Pos
   return at;
 }
 
-export function describeIssue(issue: Issue, lang: Lang): string {
+export function describeIssue(issue: Issue): string {
   const n = issue.step + 1;
   // "linear move: the forearm and CNC machine" names what touched what.
   const touching = issue.kind === "collision" ? issue.detail.split(": ")[1] : undefined;
   if (touching) {
-    return {
-      en: `Step ${n}: ${touching} would touch, and I found no way round.`,
-      ms: `Langkah ${n} akan berlanggar (${touching}), dan tiada laluan lain ditemui.`,
-      zh: `第${n}步会发生碰撞（${touching}），也找不到绕开的路线。`,
-    }[lang];
+    return `Step ${n}: ${touching} would touch, and I found no way round.`;
   }
-  const text: Record<Issue["kind"], Record<Lang, string>> = {
-    reach: {
-      en: `Step ${n} is out of the arm's reach.`,
-      ms: `Langkah ${n} di luar jangkauan lengan.`,
-      zh: `第${n}步超出机械臂的工作范围。`,
-    },
-    limit: {
-      en: `Step ${n}: a joint would have to turn past its limit (360° either way). Turn it back the other way first.`,
-      ms: `Langkah ${n}: satu sendi perlu berpusing melebihi hadnya (360° ke mana-mana arah). Pusingkan ke arah lain dahulu.`,
-      zh: `第${n}步：某个关节会转过它的极限（任一方向360°）。请先往回转。`,
-    },
-    blocked: {
-      en: `Step ${n}: ${issue.detail}.`,
-      ms: `Langkah ${n}: ada benda lain di atasnya.`,
-      zh: `第${n}步：上面还压着别的东西。`,
-    },
-    full: {
-      en: `Step ${n}: there's no room left there.`,
-      ms: `Langkah ${n}: tempat itu sudah penuh.`,
-      zh: `第${n}步：那里已经放满了。`,
-    },
-    collision: {
-      en: `Step ${n} would hit something in the cell, and I found no way round it.`,
-      ms: `Langkah ${n} akan melanggar sesuatu dalam sel, dan tiada laluan lain ditemui.`,
-      zh: `第${n}步会碰到工作单元里的物体，也找不到绕开的路线。`,
-    },
-    payload: {
-      en: `Step ${n}: that weighs more than the arm's ${PAYLOAD_KG} kg payload. It needs a forklift or two people.`,
-      ms: `Langkah ${n}: berat itu melebihi muatan lengan ${PAYLOAD_KG} kg. Guna forklift atau dua orang.`,
-      zh: `第${n}步：它超过了机械臂${PAYLOAD_KG}公斤的负载，需要叉车或两个人搬。`,
-    },
-    fit: {
-      en: `Step ${n}: that doesn't belong there. Boxes go on the conveyor, pallets or bin; billets go on the parts table, in the CNC or in the bin.`,
-      ms: `Langkah ${n}: itu tidak sesuai di situ. Kotak di konveyor, palet atau tong; bilet di meja komponen, CNC atau tong.`,
-      zh: `第${n}步：它不能放在那里。箱子放传送带、托盘或废料箱；坯料放零件台、机床或废料箱。`,
-    },
-    fragile: {
-      en: `Step ${n}: I won't stack anything on a fragile box.`,
-      ms: `Langkah ${n}: saya tidak akan menyusun apa-apa atas kotak mudah pecah.`,
-      zh: `第${n}步：易碎箱上不能再叠东西。`,
-    },
-    machine: {
-      en: `Step ${n}: load a billet into the CNC before running it.`,
-      ms: `Langkah ${n}: masukkan bilet ke dalam CNC dahulu.`,
-      zh: `第${n}步：先把坯料装进机床再开机。`,
-    },
-    empty: {
-      en: `Step ${n}: ${issue.detail}.`,
-      ms: `Langkah ${n}: tiada apa-apa untuk diambil di situ.`,
-      zh: `第${n}步：那里没有可以拿的东西。`,
-    },
-    signal: {
-      en: `Step ${n}: ${issue.detail}. Name the signal first, for example "add an input called door_closed".`,
-      ms: `Langkah ${n}: isyarat itu belum ditakrifkan dalam sel ini.`,
-      zh: `第${n}步：这个工作单元里还没有定义这个信号。`,
-    },
-    grip: {
-      en: `Step ${n}: ${issue.detail}. A vacuum gripper could take it by the top.`,
-      ms: `Langkah ${n}: benda itu terlalu lebar untuk jari pencengkam. Cuba pencengkam vakum.`,
-      zh: `第${n}步：它比夹爪的开口宽，可以换成真空吸盘。`,
-    },
-    loop: {
-      en: `Step ${n}: ${issue.detail}.`,
-      ms: `Langkah ${n}: program terlalu panjang untuk disimulasikan sekali gus.`,
-      zh: `第${n}步：程序太长，无法一次仿真完。`,
-    },
-    holding: {
-      en: `Step ${n}: ${issue.detail}.`,
-      ms: `Langkah ${n}: keadaan pencengkam tidak sesuai untuk langkah ini.`,
-      zh: `第${n}步：夹爪的状态不适合这一步。`,
-    },
+  const text: Record<Issue["kind"], string> = {
+    reach: `Step ${n} is out of the arm's reach.`,
+    limit: `Step ${n}: a joint would have to turn past its limit (360° either way). Turn it back the other way first.`,
+    blocked: `Step ${n}: ${issue.detail}.`,
+    full: `Step ${n}: there's no room left there.`,
+    collision: `Step ${n} would hit something in the cell, and I found no way round it.`,
+    payload: `Step ${n}: that weighs more than the arm's ${PAYLOAD_KG} kg payload. It needs a forklift or two people.`,
+    fit: `Step ${n}: that doesn't belong there. Boxes go on the conveyor, pallets or bin; billets go on the parts table, in the CNC or in the bin.`,
+    fragile: `Step ${n}: I won't stack anything on a fragile box.`,
+    machine: `Step ${n}: load a billet into the CNC before running it.`,
+    empty: `Step ${n}: ${issue.detail}.`,
+    signal: `Step ${n}: ${issue.detail}. Name the signal first, for example "add an input called door_closed".`,
+    grip: `Step ${n}: ${issue.detail}. A vacuum gripper could take it by the top.`,
+    loop: `Step ${n}: ${issue.detail}.`,
+    holding: `Step ${n}: ${issue.detail}.`,
   };
-  return text[issue.kind][lang];
+  return text[issue.kind];
 }
 
 function pad(i: number): string {
