@@ -11,7 +11,9 @@ const PLANS: Record<string, unknown> = JSON.parse(readFileSync(FILE, "utf8"));
 
 /** A stable key for an instruction in a given scene. */
 export function planKey(text: string, scene: Scene): string {
-  const s = JSON.stringify(scene);
+  // Recorded before scenes said how the cell is safeguarded.
+  const { safeguarding: _, ...rest } = scene;
+  const s = JSON.stringify(rest);
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
   return `${text}\u0000${h.toString(36)}`;
