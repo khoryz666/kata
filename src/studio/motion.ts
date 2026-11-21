@@ -469,7 +469,13 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
         const own = solveNear(p, last);
         const turned = own && nearestTurn(own, last);
         if (turned && jointDistance(last, turned) <= MAX_JOINT_STEP) q = turned;
-        else if (!q || p.axes) return { q: null, limit: Boolean(own && !turned) || Boolean(sol && !q) };
+        else {
+          // No way on without a jump, which a real movel can't make: the controller keeps turning and stops
+          // at the limit (protective stop C150A0), or carries on in a configuration the Studio isn't checking.
+          // A jump of a whole turn is a joint that would have to pass its limit.
+          const wound = (x: Joints | null) => Boolean(x && x.some((v, i) => Math.abs(v - last[i]) > Math.PI));
+          return { q: null, limit: wound(q) || wound(turned) || Boolean(own && !turned) || Boolean(sol && !q) };
+        }
       }
       return { q, limit: false };
     };
