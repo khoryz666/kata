@@ -98,6 +98,32 @@ export interface Condition {
 }
 
 export type TraceShape = "line" | "rectangle" | "circle" | "zigzag";
+
+/**
+ * What a rotate turns about, through the fingertip: the vertical (the tool's heading), the
+ * tool's own axis (a twist), or a level axis that tips the tool towards the front or back
+ * (pitch) or towards the left or right (roll).
+ */
+export type TurnAxis = "vertical" | "tool" | "pitch" | "roll";
+export const TURN_AXES: TurnAxis[] = ["vertical", "tool", "pitch", "roll"];
+/** Which way the tool points: its approach, out of the fingertips. */
+export type Facing = "down" | "up" | "front" | "back" | "left" | "right";
+export const FACINGS: Facing[] = ["down", "up", "front", "back", "left", "right"];
+export type Side = "front" | "back" | "left" | "right";
+export const SIDES: Side[] = ["front", "back", "left", "right"];
+export type JointName = "base" | "shoulder" | "elbow" | "wrist1" | "wrist2" | "wrist3";
+export const JOINT_NAMES: JointName[] = ["base", "shoulder", "elbow", "wrist1", "wrist2", "wrist3"];
+
+/** How a move or arc ends up oriented. Omitted on an absolute move: tool down, fingers square; on a relative one: as it was. */
+export interface Orientation {
+  /** Which way the tool points. */
+  face?: Facing;
+  /** Then tipped this far from that, towards `tilt_toward`. */
+  tilt_deg?: number;
+  tilt_toward?: Side;
+  /** Then turned about the tool's own axis (about the vertical when it points down). */
+  yaw_deg?: number;
+}
 export const TRACE_SHAPES: TraceShape[] = ["line", "rectangle", "circle", "zigzag"];
 
 export type Step =
@@ -109,8 +135,26 @@ export type Step =
   | { op: "wait"; seconds: number }
   /** Runs one cycle of a machine (the cell's first machine when no station is given). */
   | { op: "machine"; seconds: number; station?: string }
-  /** Sends the tool over a station slot, to a named waypoint, or to a point (mm: x right, y up from the robot's base, z towards the front). */
-  | { op: "move"; to?: string; slot?: number; xyz_mm?: [number, number, number]; above_mm?: number; linear?: boolean }
+  /**
+   * Sends the tool over a station slot, to a named waypoint, or to a point (mm: x right, y up from
+   * the robot's base, z towards the front); or, with by_mm, this far from where it is (in the base
+   * frame, or along the tool's own axes). speed_mm_s for this move only; blend_mm rounds the corner
+   * into the next move instead of stopping there.
+   */
+  | ({ op: "move"; to?: string; slot?: number; xyz_mm?: [number, number, number]; by_mm?: [number, number, number]; frame?: "base" | "tool"; above_mm?: number; linear?: boolean; speed_mm_s?: number; blend_mm?: number } & Orientation)
+  /** Turns the tool (and anything in it) where it stands: by an angle, or to a heading (vertical only). */
+  | { op: "rotate"; about?: TurnAxis; by_deg?: number; to_deg?: number }
+  /** Turns one joint by an angle or to an angle, or all six to these angles (degrees). */
+  | { op: "joint"; joint?: JointName; by_deg?: number; to_deg?: number; joints_deg?: [number, number, number, number, number, number] }
+  /** Closes the gripper on whatever is in it, or opens it and lets go where it is. */
+  | { op: "grip" }
+  | { op: "release" }
+  /** Turns a part where it lies: picks it, turns it and sets it back down in the same spot. */
+  | { op: "turn_part"; object?: string; select?: Selector; by_deg: number }
+  /** Remembers where the tool is now, orientation and all, as a waypoint for later moves. */
+  | { op: "save_waypoint"; name: string }
+  /** A circular move through one point to another (station, waypoint or point in mm), keeping the tool's orientation. */
+  | { op: "arc"; via?: string; via_mm?: [number, number, number]; to?: string; to_mm?: [number, number, number]; speed_mm_s?: number }
   | { op: "set_speed"; mm_s: number }
   | { op: "set_output"; signal: string; value: boolean }
   | { op: "pulse_output"; signal: string; seconds: number }
@@ -207,6 +251,7 @@ export const ID = /^[a-z][a-z0-9_]{0,31}$/;
 const OPS = [
   "home", "pick", "place", "wait", "machine", "move", "set_speed", "set_output", "pulse_output", "wait_input", "message",
   "counter", "repeat", "if", "palletize", "trace", "swap", "throw", "toss",
+  "rotate", "joint", "grip", "release", "turn_part", "save_waypoint", "arc",
 ] as const;
 
 const SELECTOR_SCHEMA = {
@@ -246,14 +291,28 @@ function stepSchema(depth: number): Record<string, unknown> {
     type: "object",
     properties: {
       op: { type: "string", enum: depth > 1 ? OPS : OPS.filter((o) => o !== "repeat" && o !== "if") },
-      object: { type: "string", description: "Object id, for pick." },
+      object: { type: "string", description: "Object id, for pick and turn_part." },
       select: SELECTOR_SCHEMA,
       location: { type: "string", description: "Station id, for place and throw." },
       slot: { type: "integer", minimum: 0, description: "Slot index for place or move. Objects placed in the same slot stack." },
-      yaw_deg: { type: "number", description: "For place: turn the part about the vertical." },
+      yaw_deg: { type: "number", description: "For place: turn the part about the vertical. For move: turn the tool about its own axis." },
+      by_mm: { type: "array", items: { type: "number" }, description: "For move: [right, up, front] mm from where the tool is (or along the tool's x, y and approach with frame tool)." },
+      frame: { type: "string", enum: ["base", "tool"], description: "For move with by_mm." },
+      face: { type: "string", enum: FACINGS, description: "For move: which way the tool points." },
+      tilt_deg: { type: "number", description: "For move: tip the tool this far from where it faces." },
+      tilt_toward: { type: "string", enum: SIDES, description: "For move with tilt_deg." },
+      blend_mm: { type: "number", description: "For move: round the corner into the next move by up to this much instead of stopping." },
+      about: { type: "string", enum: TURN_AXES, description: "For rotate: vertical (default), tool (twist about its own axis), pitch (tip towards front/back), roll (tip towards left/right)." },
+      by_deg: { type: "number", description: "For rotate, joint and turn_part: how far to turn. Positive is anticlockwise seen from above, pitch tips towards the front, roll towards the right." },
+      to_deg: { type: "number", description: "For rotate about the vertical: the heading to end at. For joint: the angle to end at." },
+      joint: { type: "string", enum: JOINT_NAMES, description: "For joint." },
+      joints_deg: { type: "array", items: { type: "number" }, description: "For joint: all six angles, base to wrist 3." },
+      via: { type: "string", description: "For arc: a station or waypoint to pass through." },
+      via_mm: { type: "array", items: { type: "number" }, description: "For arc: a point [x, y, z] in mm to pass through." },
+      to_mm: { type: "array", items: { type: "number" }, description: "For arc: the point [x, y, z] in mm to end at." },
       seconds: { type: "number", description: "For wait, machine and pulse_output." },
       station: { type: "string", description: "Station id, for machine, trace and swap." },
-      to: { type: "string", description: "For move: a station id or waypoint name. For palletize: the destination station." },
+      to: { type: "string", description: "For move and arc: a station id or waypoint name. For palletize: the destination station." },
       from: { type: "string", description: "For palletize: the source station." },
       xyz_mm: { type: "array", items: { type: "number" }, description: "For move: a point [x, y, z] in mm." },
       above_mm: { type: "number", description: "For move to a station: height above whatever is there." },
@@ -264,7 +323,7 @@ function stepSchema(depth: number): Record<string, unknown> {
       timeout_s: { type: "number", description: "For wait_input." },
       text: { type: "string", description: "For message." },
       popup: { type: "boolean", description: "For message: show it on the pendant and wait for the operator." },
-      name: { type: "string", description: "Counter name." },
+      name: { type: "string", description: "Counter name, or the waypoint name for save_waypoint." },
       set: { type: "number" },
       add: { type: "number" },
       times: { type: "integer", minimum: 1, description: "For repeat." },
@@ -278,7 +337,7 @@ function stepSchema(depth: number): Record<string, unknown> {
       shape: { type: "string", enum: TRACE_SHAPES },
       size_mm: { type: "array", items: { type: "number" }, description: "For trace: [x, z] extent of the path." },
       height_mm: { type: "number", description: "For trace: height above the surface." },
-      speed_mm_s: { type: "number", description: "For trace." },
+      speed_mm_s: { type: "number", description: "For trace, move and arc." },
       passes: { type: "integer", minimum: 1 },
       style: { type: "string", enum: THROW_STYLES, description: "For throw." },
       height: { type: "number", description: "Toss height in metres, for toss." },
@@ -359,6 +418,22 @@ interface Known {
   left: number;
 }
 
+/** The largest corner a move may round off into the next one, mm. */
+export const MAX_BLEND_MM = 100;
+
+function cleanOrientation(step: Raw): Orientation {
+  const out: Orientation = {};
+  if (FACINGS.includes(step.face as Facing)) out.face = step.face as Facing;
+  const tilt = num(step.tilt_deg);
+  if (Number.isFinite(tilt) && Math.abs(tilt) > 0.05) {
+    out.tilt_deg = clamp(tilt, -180, 180);
+    out.tilt_toward = SIDES.includes(step.tilt_toward as Side) ? (step.tilt_toward as Side) : "front";
+  }
+  const yaw = num(step.yaw_deg);
+  if (Number.isFinite(yaw) && Math.abs(yaw) > 0.05) out.yaw_deg = clamp(yaw, -360, 360);
+  return out;
+}
+
 function cleanSelector(raw: unknown): Selector | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Raw;
@@ -412,7 +487,7 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
     const signal = typeof step.signal === "string" && known.signals.has(step.signal) ? step.signal : null;
 
     if (op === "home") {
-      if (holding !== true) steps.push({ op: "home" });
+      steps.push({ op: "home" });
     } else if (op === "pick") {
       const select = cleanSelector(step.select);
       if (holding === true) refuse("pick: the gripper is already holding something");
@@ -463,7 +538,8 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
       }
     } else if (op === "move") {
       const to = typeof step.to === "string" && (known.locations.has(step.to) || known.waypoints.has(step.to)) ? step.to : null;
-      const move: Step = { op: "move" };
+      const move: Extract<Step, { op: "move" }> = { op: "move" };
+      const turn = cleanOrientation(step);
       if (to) {
         move.to = to;
         const slot = num(step.slot);
@@ -472,9 +548,75 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
         const above = num(step.above_mm);
         if (Number.isFinite(above)) move.above_mm = clamp(above, 0, 1500);
       } else if (triple(step.xyz_mm)) move.xyz_mm = step.xyz_mm.map((v) => clamp(num(v), -3000, 3000)) as [number, number, number];
+      else if (triple(step.by_mm)) {
+        move.by_mm = step.by_mm.map((v) => clamp(num(v), -2000, 2000)) as [number, number, number];
+        if (step.frame === "tool") move.frame = "tool";
+      } else if (Object.keys(turn).length && typeof step.to !== "string") move.by_mm = [0, 0, 0]; // only a new orientation: turn where it stands
       if (step.linear === true) move.linear = true;
-      if (move.to || move.xyz_mm) steps.push(move);
+      Object.assign(move, turn);
+      const speed = num(step.speed_mm_s);
+      if (Number.isFinite(speed)) move.speed_mm_s = Math.round(clamp(speed, SPEED_LIMITS.min, SPEED_LIMITS.max));
+      const blend = num(step.blend_mm);
+      if (Number.isFinite(blend) && blend > 0) move.blend_mm = clamp(blend, 1, MAX_BLEND_MM);
+      if (move.to || move.xyz_mm || move.by_mm) steps.push(move);
       else refuse(`move: no station or waypoint called ${String(step.to)}`);
+    } else if (op === "rotate") {
+      const about = TURN_AXES.includes(step.about as TurnAxis) ? (step.about as TurnAxis) : "vertical";
+      const by = num(step.by_deg);
+      const to = num(step.to_deg);
+      if (Number.isFinite(by) && Math.abs(by) > 0.05) steps.push({ op: "rotate", ...(about !== "vertical" ? { about } : {}), by_deg: clamp(by, -720, 720) });
+      else if (Number.isFinite(to) && about === "vertical") steps.push({ op: "rotate", to_deg: clamp(to, -360, 360) });
+      else refuse("rotate: say how far to turn (by_deg), or to which heading (to_deg)");
+    } else if (op === "joint") {
+      const all = Array.isArray(step.joints_deg) && step.joints_deg.length === 6 && step.joints_deg.every((v) => Number.isFinite(num(v)));
+      const joint = JOINT_NAMES.includes(step.joint as JointName) ? (step.joint as JointName) : null;
+      const by = num(step.by_deg);
+      const to = num(step.to_deg);
+      if (all) steps.push({ op: "joint", joints_deg: (step.joints_deg as unknown[]).map((v) => clamp(num(v), -360, 360)) as [number, number, number, number, number, number] });
+      else if (joint && Number.isFinite(by)) steps.push({ op: "joint", joint, by_deg: clamp(by, -720, 720) });
+      else if (joint && Number.isFinite(to)) steps.push({ op: "joint", joint, to_deg: clamp(to, -360, 360) });
+      else refuse("joint: name a joint and how far to turn it, or give all six angles");
+    } else if (op === "grip") {
+      if (holding === true) refuse("grip: the gripper is already holding something");
+      else {
+        steps.push({ op: "grip" });
+        // Whether anything is between the jaws is found out in simulation.
+        holding = null;
+      }
+    } else if (op === "release") {
+      steps.push({ op: "release" });
+      holding = false;
+    } else if (op === "turn_part") {
+      const by = num(step.by_deg);
+      const select = cleanSelector(step.select);
+      const turn = Number.isFinite(by) ? clamp(by, -180, 180) : NaN;
+      if (holding === true) refuse("turn_part: put down what the gripper holds first");
+      else if (!Number.isFinite(turn) || Math.abs(turn) < 0.5) refuse("turn_part: say how far to turn it");
+      else if (typeof step.object === "string" && known.objects.has(step.object)) steps.push({ op: "turn_part", object: step.object, by_deg: turn });
+      else if (select && (!select.at || known.locations.has(select.at))) steps.push({ op: "turn_part", select, by_deg: turn });
+      else refuse(`turn_part: nothing called ${String(step.object ?? "that")} in the cell`);
+    } else if (op === "save_waypoint") {
+      if (typeof step.name === "string" && ID.test(step.name)) {
+        steps.push({ op: "save_waypoint", name: step.name });
+        known.waypoints.add(step.name);
+      } else refuse("save_waypoint: the name must be lower-case letters, digits or _");
+    } else if (op === "arc") {
+      const place = (name: unknown, mm: unknown): { id?: string; mm?: [number, number, number] } | null =>
+        typeof name === "string" && (known.locations.has(name) || known.waypoints.has(name)) ? { id: name }
+        : triple(mm) ? { mm: mm.map((v) => clamp(num(v), -3000, 3000)) as [number, number, number] }
+        : null;
+      const via = place(step.via, step.via_mm);
+      const end = place(step.to, step.to_mm);
+      const speed = num(step.speed_mm_s);
+      if (!via || !end) refuse("arc: needs a point to pass through and a point to end at");
+      else {
+        steps.push({
+          op: "arc",
+          ...(via.id ? { via: via.id } : { via_mm: via.mm }),
+          ...(end.id ? { to: end.id } : { to_mm: end.mm }),
+          ...(Number.isFinite(speed) ? { speed_mm_s: Math.round(clamp(speed, SPEED_LIMITS.min, SPEED_LIMITS.max)) } : {}),
+        });
+      }
     } else if (op === "set_speed") {
       const v = num(step.mm_s);
       if (Number.isFinite(v)) steps.push({ op: "set_speed", mm_s: Math.round(clamp(v, SPEED_LIMITS.min, SPEED_LIMITS.max)) });
@@ -654,12 +796,8 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
 
   const language: Lang = input.language === "ms" || input.language === "zh" ? input.language : "en";
   const speed = num(input.max_speed_mm_s);
-  const cleaned = cleanSteps(input.steps, known, false, 1);
-  const steps = cleaned.steps;
-  if (cleaned.holding === true) {
-    const last = steps.map((s) => s.op).lastIndexOf("pick");
-    if (last >= 0) steps.splice(last, 1);
-  }
+  // A plan may end holding a part ("pick it up and hold it there"): home then carries it.
+  const steps = cleanSteps(input.steps, known, false, 1).steps;
   if (steps.some((s) => s.op !== "home") && steps[steps.length - 1].op !== "home") steps.push({ op: "home" });
 
   return {
