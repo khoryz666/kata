@@ -1,7 +1,7 @@
 // A plan in words: one line per step for the plan list, and what the simulator has to say
 // about a program. Shared by the Studio and the app, so both describe a plan the same way.
 
-import type { Condition, Lang, Plan, Selector, Step } from "../shared/plan.ts";
+import type { Condition, Plan, Selector, Step } from "../shared/plan.ts";
 import { LOCATION_BY_ID, type CellState, type ObjectState } from "./cell.ts";
 import { UI } from "./i18n.ts";
 import type { Program } from "./motion.ts";
@@ -156,16 +156,16 @@ export function planRows(plan: Plan, program: Program, start: CellState): PlanRo
 }
 
 /** What the operator should know about a program that simulated cleanly: slowed moves, detours, how a loop is exported. */
-export function programNotes(plan: Plan, program: Program, lang: Lang): string[] {
+export function programNotes(plan: Plan, program: Program): string[] {
   const out: string[] = [];
-  if (plan.source === "ai" && program.notes.includes("fragile_slow")) out.push(UI[lang].fragileSlow);
-  if (program.notes.includes("speed_capped")) out.push(UI[lang].speedCapped);
-  if (program.notes.includes("rerouted")) out.push(UI[lang].rerouted);
-  if (program.notes.includes("blend_dropped")) out.push(UI[lang].blendDropped);
-  if (program.notes.includes("ends_holding")) out.push(UI[lang].endsHolding);
+  if (plan.source === "ai" && program.notes.includes("fragile_slow")) out.push(UI.fragileSlow);
+  if (program.notes.includes("speed_capped")) out.push(UI.speedCapped);
+  if (program.notes.includes("rerouted")) out.push(UI.rerouted);
+  if (program.notes.includes("blend_dropped")) out.push(UI.blendDropped);
+  if (program.notes.includes("ends_holding")) out.push(UI.endsHolding);
   if (program.loop) {
     const key = program.loop.routed ? "loopRouted" : program.loop.periodic ? "loopExact" : program.notes.includes("route_unmapped") ? "loopNeedsInputs" : "loopPasses";
-    out.push(UI[lang][key].replace("{n}", String(program.loop.passes)));
+    out.push(UI[key].replace("{n}", String(program.loop.passes)));
   }
   return out;
 }
