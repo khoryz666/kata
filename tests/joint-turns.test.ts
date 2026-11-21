@@ -4,7 +4,7 @@ import { validatePlan } from "../src/shared/plan.ts";
 import { CellState, DEFAULT_CELL, loadCell } from "../src/studio/cell.ts";
 import { nearestTurn, solveIK, type Joints } from "../src/studio/kinematics.ts";
 import { HOME_JOINTS, buildProgram, type Program } from "../src/studio/motion.ts";
-import { planOffline } from "../src/studio/offline-planner.ts";
+import { recorded } from "./plans.ts";
 import { EXAMPLES } from "../src/studio/i18n.ts";
 
 /**
@@ -36,7 +36,7 @@ test("every joint move turns on the arm exactly as it was simulated", () => {
     loadCell({ ...DEFAULT_CELL, arm });
     for (const text of [...EXAMPLES, "Run production", "Sort by colour"]) {
       const start = CellState.initial();
-      const plan = validatePlan(planOffline(text, start.describe()), start.describe(), "offline");
+      const plan = validatePlan(recorded(text, start.describe()), start.describe(), "local");
       if (!plan.steps.length || plan.playground) continue;
       const program = buildProgram(plan, start);
       // A loop is simulated pass after pass for the picture but written once (or as routines that
