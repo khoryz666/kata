@@ -1,6 +1,6 @@
-import { JOINT_NAMES, partOnly, type Condition, type Facing, type Orientation, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
-import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
-import { ARM, HOME, HOME_JOINTS, REACH, arcPoint, arcThrough, armBoxes, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, jointDistance, lerpJoints, lerpPose, nearestTurn, obbOverlaps, orientedOverlaps, poseWith, rotate3, solveIK, solveNear, turnBetween, turnPose, wrap, type Joints, type Obb, type Pose, type V3 } from "./kinematics.ts";
+import { JOINT_NAMES, partOnly, type Approach, type Condition, type Facing, type FlipTo, type Orientation, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
+import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, extentsFor, extentsOf, isGrabbable, partQuat, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
+import { ARM, HOME, HOME_JOINTS, REACH, arcPoint, arcThrough, armBoxes, axesOf, cross3, currentArm, forward, heldCentreY, jointDistance, lerpJoints, lerpPose, nearestTurn, obbBounds, obbOverlaps, orientedOverlaps, poseWith, quatApply, quatFromYawAngle, quatInv, quatMul, rotate3, snapRest, solveIK, solveNear, toolQuat, turnBetween, turnPose, wrap, axesFromQuat, type Joints, type Obb, type Pose, type Quat, type V3 } from "./kinematics.ts";
 import { gripperBoxes, gripperObbs } from "./gripper.ts";
 import { APPROACH_SPEED, FRAGILE_SPEED, JOINT_ACCEL, JOINT_SPEED, JOINT_SPEED_SLOW, LIN_ACCEL, ROT_ACCEL, ROT_SPEED, TOUCH_SPEED, trapezoid } from "./profile.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
@@ -20,6 +20,8 @@ const LINK_WORDS = { upperarm: "upper arm", forearm: "forearm", wrist1: "wrist",
 const EPS = 0.004;
 /** Most a joint may turn between two samples of a straight move with the tool turned, rad. */
 const MAX_JOINT_STEP = 0.5;
+/** A joint move to a turned tool no further than this (slowest joint, rad) stays in the arm's own configuration. */
+const SHORT_HOP = 1.2;
 const G = 9.81;
 
 // The arm's built-in force/torque sensor (arms.ts). Picks are weighed and places touch
@@ -77,13 +79,13 @@ export type Segment =
   | { kind: "movel"; from: Pose; to: Pose; duration: number; ramp: number; step: number; bead?: boolean }
   /** A circular move from `from` through `via` to `to`, the tool turning evenly from one orientation to the other. */
   | { kind: "movec"; from: Pose; via: V3; to: Pose; duration: number; ramp: number; step: number }
-  /** object: what the gripper closed on ("" for nothing). */
-  | { kind: "grip"; object: string; duration: number; step: number }
+  /** object: what the gripper closed on ("" for nothing). hold: how it holds it, when not by the top of an upright part. */
+  | { kind: "grip"; object: string; duration: number; step: number; hold?: Grasp }
   /** The last few centimetres of a place, ended by contact force. */
   | { kind: "touchdown"; from: Pose; to: Pose; object: string; limit: number; duration: number; ramp: number; step: number }
   /** Held still after a pick while the flange sensor weighs the part. */
   | { kind: "weigh"; object: string; kg: number; duration: number; step: number }
-  | { kind: "release"; object: string; location: string; slot: number; layer: number; yaw?: number; duration: number; step: number }
+  | { kind: "release"; object: string; location: string; slot: number; layer: number; yaw?: number; turn?: Quat; duration: number; step: number }
   | { kind: "wait"; duration: number; step: number }
   | { kind: "machine"; object: string; station: string; duration: number; step: number }
   /** The belt brings boxes forward to the pick position. */
@@ -111,6 +113,21 @@ export type Segment =
       step: number;
     }
   | { kind: "toss"; object: string; at: Pose; height: number; flight: number; duration: number; step: number };
+
+/**
+ * How the gripper holds a part: where the part's centre is and how it is turned, both in the tool's
+ * own frame (x the finger axis, z the approach). top: taken by its top face with the tool pointing down.
+ */
+export interface Grasp {
+  p: V3;
+  q: Quat;
+  top: boolean;
+}
+
+/** How far the gripper stands off a part's face before coming in sideways, m. */
+const SIDE_STANDOFF = 0.12;
+/** Which way the gripper moves coming in from each side of the cell. */
+const FROM: Record<Exclude<Approach, "top" | "side">, V3> = { front: [0, 0, -1], back: [0, 0, 1], left: [1, 0, 0], right: [-1, 0, 0] };
 
 /** A digital input as the controller knows it. */
 export interface Pin {
@@ -319,7 +336,23 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
 
   const held = () => (holding ? state.get(holding)! : null);
   const kindOf = (kind: ObjectKind) => KINDS[kind] ?? BOX;
-  const heldH = () => (holding ? kindOf(held()!.kind).h : 0);
+  /** How the held part is held (set by pick and grip). */
+  let grasp: Grasp | null = null;
+  /** Held the usual way at this pose: an upright part by its top, the tool pointing down. */
+  const plainHold = (tip: Pose) => !holding || (grasp?.top !== false && !tip.axes && !held()!.turn);
+  /** Where the held part is with the tool at tip: its centre and orientation. */
+  const heldPose = (tip: Pose): { c: V3; q: Quat } => {
+    const t = toolQuat(tip);
+    const off = quatApply(t, grasp!.p);
+    return { c: [tip.x + off[0], tip.y + off[1], tip.z + off[2]], q: quatMul(t, grasp!.q) };
+  };
+  /** How far below the fingertip the held part reaches (the whole height for the usual hold, as always). */
+  const heldH = () => {
+    if (!holding) return 0;
+    if (plainHold(pose)) return kindOf(held()!.kind).h;
+    const { c, q } = heldPose(pose);
+    return Math.max(0, pose.y - (c[1] - extentsFor(held()!.kind, q)[1] / 2));
+  };
   const gentle = () => Boolean(held()?.fragile) && planSpeed > FRAGILE_SPEED;
   const speed = () => (gentle() ? FRAGILE_SPEED : planSpeed);
   const safeY = () => state.highestTop(holding ? [holding] : []) + heldH() + CLEARANCE;
@@ -341,11 +374,11 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   /** Whether the arm at joints q (fingertip at tip) touches the cell, or its gripper and load its own upper arm. */
   const touches = (tip: Pose, q: Joints, obstacles: Aabb[]): boolean => {
     // The fingertip, the gripper itself (closed on what it holds, otherwise open), and the held part at its real turn.
-    const opening = holding ? kindOf(held()!.kind).d : currentArm().gripper.open;
+    const opening = holding ? across() : currentArm().gripper.open;
     const what = (o: Aabb) => o.name ?? "the cell";
     const upper = () => armBoxes(q).find((l) => l.link === "upperarm")!;
     let selfHit: () => boolean;
-    if (!tip.axes) {
+    if (!tip.axes && plainHold(tip)) {
       // Pointing down: boxes around the turned parts, which err a little on the safe side.
       const shapes: Aabb[] = [pointBox(tip), ...gripperBoxes(currentArm(), tip, opening)];
       if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind, tip.yaw));
@@ -359,7 +392,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     } else {
       // Turned any other way: the gripper and the part as boxes turned with the tool.
       const shapes: Obb[] = [{ c: [tip.x, tip.y, tip.z], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], half: [0, 0, 0] }, ...gripperObbs(currentArm(), tip, opening)];
-      if (holding) shapes.push(heldObb(tip, held()!.kind));
+      if (holding) shapes.push(heldBox(tip));
       for (let i = 0; i < shapes.length; i++) {
         const o = obstacles.find((b) => orientedOverlaps(shapes[i], b.min, b.max, EPS));
         if (!o) continue;
@@ -378,6 +411,21 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     if (!selfHit()) return false;
     touching = `${holding ? holding : "the gripper"} and the arm's own upper arm`;
     return true;
+  };
+
+  /** The held part as a box turned with it. */
+  const heldBox = (tip: Pose): Obb => {
+    const k = kindOf(held()!.kind);
+    const { c, q } = heldPose(tip);
+    return { c, axes: axesFromQuat(q), half: [k.w / 2, k.h / 2, k.d / 2] };
+  };
+
+  /** How wide the held part is between the fingers: its size along the tool's x. */
+  const across = (): number => {
+    const k = kindOf(held()!.kind);
+    if (!grasp) return k.d;
+    const [x, y, z] = axesFromQuat(grasp.q);
+    return Math.abs(x[0]) * k.w + Math.abs(y[0]) * k.h + Math.abs(z[0]) * k.d;
   };
 
   interface Checked {
@@ -446,7 +494,10 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       }
       return { reachable: true, hits, joints: last, travel: dist, points };
     }
-    const sol = leg.joints ?? solveIK(leg.to, from.joints);
+    // A turned tool keeps the arm's own configuration for a short hop, rather than swinging it over to the usual one.
+    const own = !leg.joints && leg.to.axes ? solveNear(leg.to, from.joints) : null;
+    const ownTurned = own && nearestTurn(own, from.joints);
+    const sol = leg.joints ?? (ownTurned && jointDistance(from.joints, ownTurned) < SHORT_HOP ? ownTurned : solveIK(leg.to, from.joints));
     const target = sol && (leg.joints ?? nearestTurn(sol, from.joints));
     if (!target) return { reachable: false, limit: Boolean(sol), hits, joints: from.joints, travel: 0, points };
     const dq = jointDistance(from.joints, target);
@@ -572,7 +623,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     const k = holding ? kindOf(held()!.kind) : null;
     const plate = currentArm().gripper.plate;
     // Half the widest thing being carried, plus a margin for the arc a joint move really takes.
-    const half = Math.max(k ? Math.hypot(k.w, k.d) / 2 : 0, plate ? Math.hypot(plate[0], plate[1]) / 2 : currentArm().gripper.open / 2 + 0.04) + 0.1;
+    const half = Math.max(k ? (plainHold(pose) ? Math.hypot(k.w, k.d) : Math.hypot(k.w, k.h, k.d)) / 2 : 0, plate ? Math.hypot(plate[0], plate[1]) / 2 : currentArm().gripper.open / 2 + 0.04) + 0.1;
     const obstacles = state.obstacles(holding ? [holding] : []).filter((o) => !o.beside);
     let top = FLOOR_Y;
     let [fx, fz] = [pose.x, pose.z];
@@ -604,10 +655,13 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
    * then each way round the base), and by way of home. If none is, it takes one it can at least
    * reach and the collision is reported.
    */
-  const carryTo = (x: number, z: number, yaw: number, minY: number): boolean => {
+  const carryTo = (x: number, z: number, yaw: number, minY: number, axes?: Pose["axes"]): boolean => {
     const full = safeY();
+    // Arriving turned the way it is asked (tool down at this yaw, unless axes say otherwise); leaving as the tool is.
+    const there = (px: number, py: number, pz: number): Pose => (axes ? { x: px, y: py, z: pz, yaw, axes } : { x: px, y: py, z: pz, yaw });
+    const here = (px: number, py: number, pz: number): Pose => (pose.axes ? { x: px, y: py, z: pz, yaw: pose.yaw, axes: pose.axes } : { x: px, y: py, z: pz, yaw: pose.yaw });
     const rise = (h: number): Leg[] => (pose.y < h - 1e-3 ? [{ to: { ...pose, y: h }, linear: true }] : []);
-    const over = (h: number): Leg[] => [...rise(h), { to: { x, y: Math.max(h, minY), z, yaw }, linear: false }];
+    const over = (h: number): Leg[] => [...rise(h), { to: there(x, Math.max(h, minY), z), linear: false }];
     const local = heightOver([x, z]);
     // Round an obstacle rather than over it: in close to the base, no higher than that track needs.
     const r = Math.max(currentArm().minRadius + 0.12, 0.4 * REACH);
@@ -624,25 +678,25 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       const y = Math.max(h, pose.y);
       return [
         ...rise(h),
-        { to: { x: in0[0], y, z: in0[1], yaw: pose.yaw }, linear: false },
-        { to: { x: mid[0], y, z: mid[1], yaw }, linear: false },
-        { to: { x: in1[0], y, z: in1[1], yaw }, linear: false },
-        { to: { x, y: Math.max(h, minY), z, yaw }, linear: false },
+        { to: here(in0[0], y, in0[1]), linear: false },
+        { to: there(mid[0], y, mid[1]), linear: false },
+        { to: there(in1[0], y, in1[1]), linear: false },
+        { to: there(x, Math.max(h, minY), z), linear: false },
       ];
     };
     const routes: Leg[][] = [
       ...(local < full - 0.02 ? [over(local)] : []),
       over(full),
       over(full + 0.15),
-      [...rise(round), { to: { x: in0[0], y: Math.max(round, pose.y), z: in0[1], yaw: pose.yaw }, linear: false }, { to: { x: in1[0], y: Math.max(round, pose.y), z: in1[1], yaw }, linear: false }, { to: { x, y: Math.max(round, minY), z, yaw }, linear: false }],
+      [...rise(round), { to: here(in0[0], Math.max(round, pose.y), in0[1]), linear: false }, { to: there(in1[0], Math.max(round, pose.y), in1[1]), linear: false }, { to: there(x, Math.max(round, minY), z), linear: false }],
       ...(Math.abs(turn) > 0.6 ? [by(turn), by(turn - Math.sign(turn) * 2 * Math.PI)] : []),
-      [...rise(homeward), { to: { ...HOME, y: Math.max(homeward, HOME.y) }, linear: false }, { to: { x, y: Math.max(homeward, minY), z, yaw }, linear: false }],
+      [...rise(homeward), { to: { ...HOME, y: Math.max(homeward, HOME.y) }, linear: false }, { to: there(x, Math.max(homeward, minY), z), linear: false }],
     ];
     // The same ways again, coming down on the last leg instead of arriving high: far out, a
     // smaller arm can't hold the height it carried at closer in.
     for (const legs of [...routes]) {
       const last = legs[legs.length - 1];
-      if (last.to.y > minY + 1e-3) routes.push([...legs.slice(0, -1), { to: { x, y: minY, z, yaw }, linear: false }]);
+      if (last.to.y > minY + 1e-3) routes.push([...legs.slice(0, -1), { to: there(x, minY, z), linear: false }]);
     }
     const usual = local < full - 0.02 ? 1 : 0;
     let chosen = routes.findIndex(clean);
@@ -678,7 +732,218 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
 
   // Steps ------------------------------------------------------------------
 
-  const pick = (id: string): boolean => {
+  /**
+   * A pick any other way than from above an upright part: from above a part lying on a side or
+   * upside down (the fingers across whichever level side fits), or from the side, the gripper
+   * level and coming in square to the part's nearest face. The grasp is what the tool then holds.
+   */
+  const pickTurned = (obj: ObjectState, approach: Approach): boolean => {
+    const k = kindOf(obj.kind);
+    const g = currentArm().gripper;
+    const c = state.centre(obj.id);
+    const q = partQuat(obj);
+    const ext = extentsOf(obj);
+    const axes = axesFromQuat(q);
+    const dims = [k.w, k.h, k.d];
+    // The part's own level axes, both ways: the faces a gripper can come square to, or close across.
+    const level = [0, 1, 2].filter((i) => Math.abs(axes[i][1]) < 0.5).flatMap((i) => [{ n: axes[i], size: dims[i] }, { n: axes[i].map((v) => -v) as V3, size: dims[i] }]);
+    const fits = (size: number) => g.kind !== "fingers" || size <= g.open + 1e-6;
+    let tip: Pose;
+    let standoff: Pose | null = null;
+    if (approach === "top") {
+      // Fingers across the narrower level side that fits.
+      const across = level.filter((l) => fits(l.size)).sort((a, b) => a.size - b.size)[0];
+      if (!across) return fail("grip", `${obj.id} is too wide for the fingers whichever way it is taken`), false;
+      const yaw = Math.atan2(across.n[0], across.n[2]);
+      tip = { x: c[0], y: c[1] + ext[1] / 2 - ARM.grip, z: c[2], yaw };
+    } else {
+      const r = Math.hypot(c[0], c[2]) || 1;
+      const want: V3 = approach === "side" ? [c[0] / r, 0, c[2] / r] : FROM[approach];
+      // Square to a face, the fingers closing across the part, level. From a named side, the face that
+      // way; from "the side", the faces nearest the robot first, and the first one the arm can come in to cleanly.
+      const ways = level
+        .filter((l) => approach === "side" ? dot(l.n, want) > -0.5 : l === level.reduce((b, m) => (dot(m.n, want) > dot(b.n, want) ? m : b)))
+        .sort((x, y) => dot(y.n, want) - dot(x.n, want))
+        .map((face) => {
+          const a = face.n;
+          const f: V3 = [a[2], 0, -a[0]];
+          const width = level.find((l) => Math.abs(dot(l.n, f)) > 0.9)?.size ?? k.d;
+          const reach = face.size / 2 - ARM.grip;
+          const at = poseWith(c[0] - a[0] * reach, c[1], c[2] - a[2] * reach, a, f);
+          return { width, tip: at, standoff: { ...at, x: at.x - a[0] * SIDE_STANDOFF, z: at.z - a[2] * SIDE_STANDOFF } as Pose };
+        })
+        .filter((w) => fits(w.width));
+      if (!ways.length) return fail("grip", `${obj.id} is too wide for the fingers from ${approach === "side" ? "any side" : `the ${approach}`}`), false;
+      const way = ways.find((w) => clean([{ to: w.standoff, linear: false }, { to: w.tip, linear: true, ignore: [obj.id] }])) ?? ways[0];
+      tip = way.tip;
+      standoff = way.standoff;
+    }
+    const first = standoff ?? tip;
+    if (!carryTo(first.x, first.z, first.yaw, first.y + (standoff ? 0 : CLEARANCE), first.axes)) return false;
+    if (standoff && pose.y > standoff.y + 1e-3 && !moveL(standoff, false)) return false;
+    if (!moveL(tip, true, [obj.id])) return false;
+    segments.push({ kind: "grip", object: obj.id, duration: GRIP_TIME, step, hold: holdOf(tip, c, q) });
+    commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME });
+    holding = obj.id;
+    grasp = holdOf(tip, c, q);
+    if (canWeigh(k.kg)) {
+      moveL({ ...pose, y: pose.y + WEIGH_LIFT }, true);
+      segments.push({ kind: "weigh", object: obj.id, kg: k.kg, duration: WEIGH_TIME, step });
+      commands.push({ kind: "weigh", object: obj.id, kg: k.kg });
+    }
+    commands.push(payloadCommand(obj.kind, grasp.p));
+    // Straight up until the part's underside clears its own top, before swinging away.
+    const lift = Math.min(safeY(), tip.y + ext[1] + CLEARANCE);
+    if (pose.y < lift - 1e-3) moveL({ ...pose, y: lift }, false);
+    return !failed();
+  };
+
+  /**
+   * Tries something and keeps it only if it runs clean: no new problem and nothing touched.
+   * Otherwise the cell, the arm, the program and its record are put back as they were.
+   */
+  const attempt = (fn: () => boolean): boolean => {
+    const before = { at: snapshot(), issues: issues.length, commands: commands.length, collided: [...collided], notes: [...notes], lastLeg };
+    if (fn() && issues.length === before.issues) return true;
+    restore(before.at);
+    issues.length = before.issues;
+    commands.length = before.commands;
+    collided.clear();
+    for (const c of before.collided) collided.add(c);
+    notes.clear();
+    for (const n of before.notes) notes.add(n);
+    lastLeg = before.lastLeg;
+    return false;
+  };
+
+  /**
+   * Turns a part over where it lies, a quarter turn at a time, the way a person would with one
+   * hand: take it by the top, lift it clear, swing the tool over a quarter turn so it points level
+   * one way, which rolls the part that way, and set it down again on the same spot. The face that
+   * should end up on top is first turned, in hand, to face the way it will roll. Each pass tries
+   * rolling it towards the robot, away from it, then to either side, and keeps the first that is clean.
+   */
+  const flip = (id: string, to: FlipTo): boolean => {
+    for (let pass = 0; pass < 3; pass++) {
+      const obj = state.get(id)!;
+      const ownUp = axesFromQuat(partQuat(obj))[1];
+      const done = to === "upright" ? ownUp[1] > 0.9 : to === "upside_down" ? ownUp[1] < -0.9 : Math.abs(ownUp[1]) < 0.5;
+      if (done) return true;
+      const c = state.centre(id);
+      const r = Math.hypot(c[0], c[2]) || 1;
+      const out: V3 = [c[0] / r, 0, c[2] / r];
+      const ways: V3[] = [[-out[0], 0, -out[2]], out, [out[2], 0, -out[0]], [-out[2], 0, out[0]]];
+      if (ways.some((d) => attempt(() => roll(id, to, d)))) continue;
+      // None runs clean: make the usual one for real, so what stops it is reported.
+      roll(id, to, ways[0]);
+      return false;
+    }
+    return fail("blocked", `${id} couldn't be turned ${to.replace("_", " ")}`), false;
+  };
+
+  /** One quarter turn of a flip: the tool swings from pointing down to pointing level along d, and the part's face towards d comes up. */
+  const roll = (id: string, to: FlipTo, d: V3): boolean => {
+    const obj = state.get(id)!;
+    const ownUp = axesFromQuat(partQuat(obj))[1];
+    const { location, slot } = obj;
+    const k = kindOf(obj.kind);
+    const c = state.centre(id);
+    // The face that is to come up: the part's own top for upright, its bottom for upside down.
+    const want: V3 = to === "upside_down" ? (ownUp.map((v) => -v) as V3) : ownUp;
+    if (!pick(id)) return false;
+    // High enough over whatever is within its reach as it swings (not the whole cell) to turn it freely.
+    const swing = Math.hypot(k.w, k.h, k.d);
+    const nearby = state.obstacles([id]).filter((o) => !o.beside && Math.hypot(Math.max(o.min[0] - c[0], 0, c[0] - o.max[0]), Math.max(o.min[2] - c[2], 0, c[2] - o.max[2])) < swing);
+    const clear = Math.max(FLOOR_Y, ...nearby.map((o) => o.max[1])) + swing + CLEARANCE;
+    if (pose.y < clear - 1e-3 && !moveL({ ...pose, y: clear }, false)) return false;
+    if (to !== "on_side" && Math.abs(want[1]) < 0.5) {
+      // Lying with that face to one side: turn it in hand until the face looks the way it will roll.
+      const turn = Math.atan2(want[2] * d[0] - want[0] * d[2], want[0] * d[0] + want[2] * d[2]);
+      const n = Math.ceil(Math.abs(turn) / (Math.PI / 2) - 1e-9);
+      for (let i = 0; i < n; i++) if (!go({ to: turnPose(pose, [0, 1, 0], turn / n), linear: true })) return false;
+    }
+    if (!go({ to: turnPose(pose, cross3(axesOf(pose).a, d), Math.PI / 2), linear: true })) return false;
+    // Set down just as it now hangs (a turn of nothing), on the spot it came from.
+    return place(location, slot, 0);
+  };
+
+  /** The grasp of a part centred at c turned q, by a tool at tip. */
+  const holdOf = (tip: Pose, c: V3, q: Quat): Grasp => {
+    const t = toolQuat(tip);
+    return { p: quatApply(quatInv(t), [c[0] - tip.x, c[1] - tip.y, c[2] - tip.z]), q: quatMul(quatInv(t), q), top: !tip.axes && Math.abs(c[0] - tip.x) < 1e-6 && Math.abs(c[2] - tip.z) < 1e-6 };
+  };
+
+  /**
+   * Sets the held part down any other way than the usual: it lands with whichever of its faces is
+   * nearest down as it is held (turned by yaw about the vertical first, if given), and the tool goes
+   * wherever that puts it. It comes down from above, touches down on force, and backs off the way the
+   * tool points: straight up for a tool pointing down, back out sideways for a level one.
+   */
+  const placeTurned = (location: string, target: { slot: number; layer: number }, yaw: number | null): boolean => {
+    const obj = held()!;
+    const now = heldPose(pose).q;
+    let rest = snapRest(yaw !== null ? quatMul(quatFromYawAngle(yaw), now) : now);
+    if (yaw === null) {
+      // No heading asked for: of the four ways round it can land, the one that has the tool pointing
+      // out from the robot there, as an arm reaching for it naturally would (an upright tool can't tell).
+      const [sx, sz] = LOCATION_BY_ID.get(location)!.slotXZ[target.slot];
+      const r = Math.hypot(sx, sz) || 1;
+      const outward = (k: number) => {
+        const t = quatMul(quatMul(quatFromYawAngle((k * Math.PI) / 2), rest.turn ?? quatFromYawAngle(rest.yaw)), quatInv(grasp!.q));
+        const a = axesFromQuat(t)[2];
+        return (a[0] * sx + a[2] * sz) / r;
+      };
+      const best = [0, 1, 2, 3].reduce((b, k) => (outward(k) > outward(b) + 1e-6 ? k : b), 0);
+      if (best) rest = snapRest(quatMul(quatFromYawAngle((best * Math.PI) / 2), rest.turn ?? quatFromYawAngle(rest.yaw)));
+    }
+    const q = rest.turn ?? quatFromYawAngle(rest.yaw);
+    const up = extentsFor(obj.kind, q)[1];
+    const off = state.objects.get(obj.id)!;
+    state.objects.delete(obj.id);
+    const c = state.centreOn(location, target.slot, target.layer, obj.kind, up);
+    state.objects.set(obj.id, off);
+    const t = quatMul(q, quatInv(grasp!.q));
+    const back = quatApply(t, grasp!.p);
+    const [tx, , tz] = axesFromQuat(t);
+    let tip = poseWith(c[0] - back[0], c[1] - back[1], c[2] - back[2], tz, tx);
+    const bin = currentCell().stations.find((st) => st.id === location && st.kind === "bin");
+    const settle = () => {
+      state.move(obj.id, location, target.slot, target.layer, rest.yaw, rest.turn);
+      holding = null;
+    };
+    if (bin) {
+      // Let go with its underside just over the walls, as the usual way does.
+      const lift = Math.max(0, stationWallTop(bin) + DROP_CLEAR - (c[1] - up / 2));
+      tip = { ...tip, y: tip.y + lift };
+      if (!carryTo(tip.x, tip.z, tip.yaw, tip.y, tip.axes)) return false;
+      if (!moveL(tip, true)) return false;
+      const from: V3 = [c[0], c[1] + lift, c[2]];
+      const flight = Math.sqrt((2 * lift) / G);
+      segments.push({ kind: "throw", object: obj.id, from, to: c, rest: c, apex: from[1], flight, spin: 0, yaw: 0, landing: { location, ...target }, duration: flight, step });
+      commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
+      settle();
+      return true;
+    }
+    if (!carryTo(tip.x, tip.z, tip.yaw, tip.y + CLEARANCE, tip.axes)) return false;
+    if (!moveL({ ...tip, y: tip.y + TOUCH_FROM }, true)) return false;
+    if (!moveL(tip, true, [], { object: obj.id, limit: touchLimit(Boolean(obj.fragile)) })) return false;
+    segments.push({ kind: "release", object: obj.id, location, ...target, ...(rest.yaw && !rest.turn ? { yaw: rest.yaw } : {}), ...(rest.turn ? { turn: rest.turn } : {}), duration: GRIP_TIME, step });
+    commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
+    settle();
+    // Back off the way the tool points: up from above, out sideways from the side.
+    const a = axesOf(tip).a;
+    if (a[1] < -0.7) moveL({ ...tip, y: tip.y + CLEARANCE }, true, [obj.id]);
+    else {
+      const out: Pose = { ...tip, x: tip.x - a[0] * SIDE_STANDOFF, y: tip.y - a[1] * SIDE_STANDOFF, z: tip.z - a[2] * SIDE_STANDOFF };
+      // Then up until the lowest part of the level gripper is clear over the part's top.
+      const low = Math.min(...gripperObbs(currentArm(), out, currentArm().gripper.open).map((b) => obbBounds(b).min[1]));
+      const rise = Math.max(CLEARANCE, c[1] + up / 2 + CLEARANCE - low);
+      if (moveL(out, true, [obj.id])) moveL({ ...out, y: out.y + rise }, true, [obj.id]);
+    }
+    return !failed();
+  };
+
+  const pick = (id: string, approach: Approach = "top"): boolean => {
     const obj = state.get(id)!;
     const k = kindOf(obj.kind);
     commands.push({ kind: "comment", text: `${pad(step)} PICK ${id}` });
@@ -691,7 +956,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       return false;
     }
     const g = currentArm().gripper;
-    if (g.kind === "fingers" && k.d > g.open + 1e-6) {
+    const plain = approach === "top" && !obj.turn;
+    if (plain && g.kind === "fingers" && k.d > g.open + 1e-6) {
       fail("grip", `${id} is ${Math.round(k.d * 1000)} mm across and the fingers open ${Math.round(g.open * 1000)} mm`);
       return false;
     }
@@ -716,6 +982,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       commands.push({ kind: "feed", station: belt.id, io: belt.io });
       segments.push({ kind: "feed", station: belt.id, moves, duration: travel / BELT_SPEED + 0.3, step });
     }
+    if (!plain) return pickTurned(obj, approach);
     const [x, y, z] = state.centre(id);
     const yaw = obj.location === "floor" ? 0 : obj.yaw ?? 0;
     const top = y + k.h / 2;
@@ -726,6 +993,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     segments.push({ kind: "grip", object: id, duration: GRIP_TIME, step });
     commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME });
     holding = id;
+    grasp = { p: [0, 0, k.h / 2 - ARM.grip], q: quatMul(quatInv(toolQuat(pose)), quatFromYawAngle(yaw)), top: true };
     if (canWeigh(k.kg)) {
       moveL({ x, y: top - ARM.grip + WEIGH_LIFT, z, yaw }, true);
       segments.push({ kind: "weigh", object: id, kg: k.kg, duration: WEIGH_TIME, step });
@@ -738,7 +1006,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     return !failed();
   };
 
-  const place = (location: string, slot: number | undefined, yaw: number, maxLayers?: number): boolean => {
+  /** yaw: the heading to set it down at (the usual hold), or how far to turn it first (any other); null for as it is. */
+  const place = (location: string, slot: number | undefined, yaw: number | null, maxLayers?: number): boolean => {
     const loc = LOCATION_BY_ID.get(location)!;
     commands.push({ kind: "comment", text: `${pad(step)} PLACE ${holding} -> ${loc.label}` });
     const obj = held();
@@ -756,6 +1025,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     state.objects.delete(obj.id);
     const target = state.chooseSlot(location, slot, maxLayers ?? (plan.playground ? TOWER_LAYERS : undefined));
     const under = target && state.top(location, target.slot);
+    // Where it lands on the usual hold: on whatever really is under it there.
+    const landing = target && state.centreOn(location, target.slot, target.layer, obj.kind);
     state.objects.set(obj.id, off);
     if (!target) {
       fail("full", `${loc.label} has no room left`);
@@ -765,7 +1036,9 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       fail("fragile", `slot ${target.slot + 1} has a fragile box on top`);
       return false;
     }
-    const [x, y, z] = CellState.centreAt(location, target.slot, target.layer, obj.kind);
+    if (!plainHold(pose)) return placeTurned(location, target, yaw);
+    yaw ??= 0;
+    const [x, y, z] = landing!;
     const top = y + k.h / 2;
     const bin = currentCell().stations.find((st) => st.id === location && st.kind === "bin");
     if (bin) {
@@ -870,9 +1143,9 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   };
 
   /** Everything that must be put back to try the other side of a condition and then carry on from this one. */
-  const snapshot = () => ({ state: state.clone(), pose, joints, holding, planSpeed, segments: segments.length, path: path.length, actions });
+  const snapshot = () => ({ state: state.clone(), pose, joints, holding, grasp, planSpeed, segments: segments.length, path: path.length, actions });
   const restore = (s: ReturnType<typeof snapshot>) => {
-    ({ state, pose, joints, holding, planSpeed, actions } = s);
+    ({ state, pose, joints, holding, grasp, planSpeed, actions } = s);
     segments = segments.slice(0, s.segments);
     path = path.slice(0, s.path);
   };
@@ -1001,6 +1274,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     holding = null;
     out.push({ kind: "def", name: `pick_${from.id}` }, ...capture(() => pick(kind)), { kind: "end" });
     const lifted = { pose, joints };
+    const picked = grasp;
 
     // One routine for each place on each destination.
     for (const id of stations) {
@@ -1010,6 +1284,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
         state.objects.delete("_next");
         ({ pose, joints } = lifted);
         holding = kind;
+        grasp = picked;
         const moves = capture(() => {
           if (!place(id, undefined, 0)) return;
           state.objects.set("_next", part("_next", from.id, 0, 0));
@@ -1160,13 +1435,14 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       if (k.kg > PAYLOAD_KG) return fail("payload", `${between.id} weighs ${k.kg} kg`);
       if (g.kind === "fingers" && k.d > g.open + 1e-6) return fail("grip", `${between.id} is ${Math.round(k.d * 1000)} mm across and the fingers open ${Math.round(g.open * 1000)} mm`);
     }
-    segments.push({ kind: "grip", object: between?.id ?? "", duration: GRIP_TIME, step });
+    segments.push({ kind: "grip", object: between?.id ?? "", duration: GRIP_TIME, step, ...(between?.turn ? { hold: holdOf(pose, state.centre(between.id), partQuat(between)) } : {}) });
     if (!between) {
       commands.push({ kind: "gripper", close: true, empty: true }, { kind: "sleep", seconds: GRIP_TIME });
       return;
     }
-    commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(between.kind));
     holding = between.id;
+    grasp = holdOf(pose, state.centre(between.id), partQuat(between));
+    commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(between.kind, grasp.p));
   };
 
   /** Opens the gripper. A part resting on a station spot is set down there; anything else falls from where it is. */
@@ -1178,26 +1454,25 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     }
     commands.push(payloadCommand(null));
     const obj = held()!;
-    const k = kindOf(obj.kind);
-    const c = heldCentre(pose, k.h);
-    if (!pose.axes) {
-      for (const loc of LOCATIONS) {
-        if (!loc.accepts.includes(obj.kind)) continue;
-        for (let i = 0; i < loc.slots; i++) {
-          if (Math.hypot(loc.slotXZ[i][0] - c[0], loc.slotXZ[i][1] - c[2]) > 0.03) continue;
-          const at = state.chooseSlot(loc.id, i);
-          if (!at || at.slot !== i || Math.abs(CellState.centreAt(loc.id, i, at.layer, obj.kind)[1] - c[1]) > 0.015) continue;
-          segments.push({ kind: "release", object: obj.id, location: loc.id, slot: i, layer: at.layer, ...(pose.yaw ? { yaw: pose.yaw } : {}), duration: GRIP_TIME, step });
-          state.move(obj.id, loc.id, i, at.layer, pose.yaw);
-          holding = null;
-          return;
-        }
+    const { c, q: hq } = heldPose(pose);
+    const rest = snapRest(hq);
+    const up = extentsFor(obj.kind, rest.turn ?? quatFromYawAngle(rest.yaw))[1];
+    for (const loc of LOCATIONS) {
+      if (!loc.accepts.includes(obj.kind)) continue;
+      for (let i = 0; i < loc.slots; i++) {
+        if (Math.hypot(loc.slotXZ[i][0] - c[0], loc.slotXZ[i][1] - c[2]) > 0.03) continue;
+        const at = state.chooseSlot(loc.id, i);
+        if (!at || at.slot !== i || Math.abs(state.centreOn(loc.id, i, at.layer, obj.kind, up)[1] - c[1]) > 0.015) continue;
+        segments.push({ kind: "release", object: obj.id, location: loc.id, slot: i, layer: at.layer, ...(rest.yaw && !rest.turn ? { yaw: rest.yaw } : {}), ...(rest.turn ? { turn: rest.turn } : {}), duration: GRIP_TIME, step });
+        state.move(obj.id, loc.id, i, at.layer, rest.yaw, rest.turn);
+        holding = null;
+        return;
       }
     }
     holding = null;
     // Let go in mid-air: it falls, tumbling with real physics when that is loaded.
     const yaw = pose.yaw;
-    const frames = simulateThrow({ state, id: obj.id, from: c, yaw, velocity: [0, 0, 0], spin: [0, 0, 0] });
+    const frames = simulateThrow({ state, id: obj.id, from: c, yaw, q: hq, velocity: [0, 0, 0], spin: [0, 0, 0] });
     if (frames) {
       const end = frames[frames.length - 1];
       segments.push({ kind: "throw", object: obj.id, from: c, to: end.p, rest: end.p, apex: c[1], flight: end.t, spin: 0, yaw, landing: null, frames, duration: end.t, step });
@@ -1205,11 +1480,11 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       return;
     }
     // Without physics: straight down onto whatever is under it.
-    const under = state.obstacles([obj.id]).filter((o) => c[0] > o.min[0] && c[0] < o.max[0] && c[2] > o.min[2] && c[2] < o.max[2] && o.max[1] <= c[1] - k.h / 2 + 1e-6);
-    const rest: V3 = [c[0], Math.max(FLOOR_Y, ...under.map((o) => o.max[1])) + k.h / 2, c[2]];
-    const flight = Math.sqrt((2 * Math.max(0, c[1] - rest[1])) / G);
-    segments.push({ kind: "throw", object: obj.id, from: c, to: rest, rest, apex: c[1], flight, spin: 0, yaw, landing: null, duration: flight + 0.05, step });
-    state.drop(obj.id, [...rest, ...quatFromYaw(yaw)]);
+    const under = state.obstacles([obj.id]).filter((o) => c[0] > o.min[0] && c[0] < o.max[0] && c[2] > o.min[2] && c[2] < o.max[2] && o.max[1] <= c[1] - up / 2 + 1e-6);
+    const lands: V3 = [c[0], Math.max(FLOOR_Y, ...under.map((o) => o.max[1])) + up / 2, c[2]];
+    const flight = Math.sqrt((2 * Math.max(0, c[1] - lands[1])) / G);
+    segments.push({ kind: "throw", object: obj.id, from: c, to: lands, rest: lands, apex: c[1], flight, spin: 0, yaw, landing: null, duration: flight + 0.05, step });
+    state.drop(obj.id, [...lands, ...(rest.turn ?? quatFromYawAngle(rest.yaw))]);
   };
 
   const exec = (s: Step): void => {
@@ -1220,10 +1495,10 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       home();
     } else if (s.op === "pick") {
       const obj = s.object ? state.get(s.object) : next(s.select ?? {});
-      if (obj) pick(obj.id);
+      if (obj) pick(obj.id, s.approach);
       else fail("empty", s.select?.at ? `nothing to pick at ${LOCATION_BY_ID.get(s.select.at)?.label ?? s.select.at}` : "nothing like that to pick");
     } else if (s.op === "place") {
-      place(s.location, s.slot, ((s.yaw_deg ?? 0) * Math.PI) / 180);
+      place(s.location, s.slot, s.yaw_deg !== undefined ? (s.yaw_deg * Math.PI) / 180 : null);
     } else if (s.op === "wait") {
       commands.push({ kind: "comment", text: `${pad(step)} WAIT` }, { kind: "sleep", seconds: s.seconds });
       segments.push({ kind: "wait", duration: s.seconds, step });
@@ -1298,8 +1573,16 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       if (LOCATION_BY_ID.get(obj.location)!.io) return fail("blocked", `${obj.id} is on a running belt, where the next part takes its place: put it somewhere else turned instead`);
       commands.push({ kind: "comment", text: `${pad(step)} TURN ${obj.id}` });
       const { location, slot } = obj;
-      const yaw = wrap((obj.yaw ?? 0) + s.by_deg * DEG);
+      // Upright: set down at its new heading. Any other way up: turned by the angle as it is held.
+      const yaw = obj.turn ? s.by_deg * DEG : wrap((obj.yaw ?? 0) + s.by_deg * DEG);
       if (pick(obj.id)) place(location, slot, yaw);
+    } else if (s.op === "flip") {
+      const obj = s.object ? state.get(s.object) : next(s.select ?? {});
+      if (!obj) return fail("empty", "nothing like that to flip");
+      if (!LOCATION_BY_ID.has(obj.location)) return fail("blocked", `${obj.id} is lying loose, not on a station`);
+      if (LOCATION_BY_ID.get(obj.location)!.io) return fail("blocked", `${obj.id} is on a running belt, where the next part takes its place`);
+      commands.push({ kind: "comment", text: `${pad(step)} FLIP ${obj.id}` });
+      flip(obj.id, s.to ?? "upside_down");
     } else if (s.op === "save_waypoint") {
       commands.push({ kind: "comment", text: `${pad(step)} REMEMBER ${s.name}` });
       taught.set(s.name, pose);
@@ -1596,14 +1879,15 @@ function centreOf(points: [number, number][]): [number, number] {
  * set_payload for the arm in use: its gripper plus, when holding one, a part of this kind. The part's
  * centre hangs ARM.tool − ARM.grip + h/2 below the flange (the gripper takes it by the top).
  */
-export function payloadCommand(kind: ObjectKind | null): Extract<Command, { kind: "payload" }> {
+export function payloadCommand(kind: ObjectKind | null, at?: V3): Extract<Command, { kind: "payload" }> {
   const g = currentArm().gripper;
   const k = kind ? KINDS[kind] ?? BOX : null;
   const part = k ? k.kg : 0;
-  const partZ = k ? ARM.tool - ARM.grip + k.h / 2 : 0;
+  // The part's centre in the flange frame: taken by the top, straight down the tool; otherwise as held.
+  const [px, py, pz] = k ? (at ? [at[0], at[1], ARM.tool + at[2]] : [0, 0, ARM.tool - ARM.grip + k.h / 2]) : [0, 0, 0];
   const kg = g.kg + part;
-  const cogZ = (g.kg * g.cogZ + part * partZ) / kg;
-  return { kind: "payload", kg: round3(kg), part, cog: [0, 0, round3(cogZ)] };
+  const cog = (p: number, own: number) => round3((g.kg * own + part * p) / kg);
+  return { kind: "payload", kg: round3(kg), part, cog: [cog(px, 0), cog(py, 0), cog(pz, g.cogZ)] };
 }
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -1620,12 +1904,7 @@ function lineInReach(from: Pose, to: Pose): boolean {
   return true;
 }
 
-/** A held part as a box turned with the tool: its depth across the fingers, its height along the approach. */
-function heldObb(tip: Pose, kind: ObjectKind): Obb {
-  const k = KINDS[kind] ?? BOX;
-  const { a, f } = axesOf(tip);
-  return { c: heldCentre(tip, k.h), axes: [cross3(f, a), [-a[0], -a[1], -a[2]], f], half: [k.w / 2, k.h / 2, k.d / 2] };
-}
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 function pointBox(p: Pose): Aabb {
   return { min: [p.x, p.y, p.z], max: [p.x, p.y, p.z] };
