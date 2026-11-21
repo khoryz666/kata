@@ -39,7 +39,7 @@ test("a wall in the forearm's way is a collision even when the gripper and part 
     const plan = validatePlan(
       { language: "en", reply: "", question: null, max_speed_mm_s: 250, steps: [{ op: "pick", object: "billet_1" }, { op: "place", location: "done_tray" }, { op: "home" }] },
       start.describe(),
-      "offline",
+      "local",
     );
     const program = buildProgram(plan, start);
     assert.ok(program.issues.some((i) => i.kind === "collision"), JSON.stringify(program.issues));
