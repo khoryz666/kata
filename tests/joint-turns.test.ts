@@ -34,7 +34,7 @@ function mismatch(program: Program): string | null {
 test("every joint move turns on the arm exactly as it was simulated", () => {
   for (const arm of ["UR10e"] as const) {
     loadCell({ ...DEFAULT_CELL, arm });
-    for (const text of [...EXAMPLES.en, "Run production", "Sort by colour"]) {
+    for (const text of [...EXAMPLES, "Run production", "Sort by colour"]) {
       const start = CellState.initial();
       const plan = validatePlan(planOffline(text, start.describe()), start.describe(), "offline");
       if (!plan.steps.length || plan.playground) continue;
