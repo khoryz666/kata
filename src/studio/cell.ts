@@ -596,6 +596,7 @@ export class CellState {
       parts: Object.fromEntries(Object.entries(KINDS).map(([k, p]) => [k, { size_mm: [mm(p.w), mm(p.h), mm(p.d)] as [number, number, number], weight_kg: p.kg }])),
       ...(current.signals?.length ? { signals: current.signals.map(({ name, dir, means }) => ({ name, dir, ...(means ? { means } : {}) })) } : {}),
       ...(current.waypoints?.length ? { waypoints: current.waypoints.map((w) => w.name) } : {}),
+      safeguarding: safeguardingOf(current),
       ...([...this.counters.keys()].some((k) => !k.startsWith("_"))
         ? { counters: Object.fromEntries([...this.counters].filter(([k]) => !k.startsWith("_"))) }
         : {}),
