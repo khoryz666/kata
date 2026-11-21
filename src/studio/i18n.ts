@@ -19,7 +19,7 @@ export const EXAMPLES: string[] = [
   "Undo that.",
 ];
 
-/** Examples for the UR3e bench: only what makes sense there, and what the offline planner can do. */
+/** Examples for the UR3e bench: only what makes sense there. */
 export const BENCH_EXAMPLES: string[] = [
   "Tend the CNC: machine all the billets.",
   "Machine one billet.",
@@ -31,7 +31,8 @@ export const BENCH_EXAMPLES: string[] = [
 export const UI: Record<string, string> = {
   demoBanner: "Demo · Try Kata on our demo cell. Sign in to program your own cells.",
   demoSignIn: "Sign in",
-  demoBusy: "The demo's AI planner is busy; using the offline planner.",
+  noPlanner: "The AI planner isn't available here, so I can't plan anything yet. You can still look around the cell.",
+  demoNoPlanner: "The demo's AI planner isn't available right now. Sign in to program your own cells, or try again later.",
   placeholder: "Tell the robot what to do…",
   thinking: "Planning…",
   greeting:
