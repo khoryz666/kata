@@ -1,12 +1,12 @@
-// End-to-end check: plan an instruction with the Studio's own planner, run the
-// exported URScript on the controller, and compare where the arm actually went
-// with what the Studio simulated.
+// End-to-end check: simulate a saved plan in the Studio's demo cell, run the exported
+// URScript on the controller, and compare where the arm actually went with what the
+// Studio simulated. Plans are JSON files ({ instruction?, steps, max_speed_mm_s? }), such
+// as bridge/plans/stack-red.json or the steps of a program saved in the app.
 
 import { validatePlan } from "../../src/shared/plan.ts";
 import { CellState } from "../../src/studio/cell.ts";
 import { rotationVector, solveIK, wrap, type Joints, type Pose, type V3 } from "../../src/studio/kinematics.ts";
 import { HOME_JOINTS, buildProgram } from "../../src/studio/motion.ts";
-import { planOffline } from "../../src/studio/offline-planner.ts";
 import { toURScript } from "../../src/studio/urscript.ts";
 import type { Robot, RobotState } from "./robot.ts";
 
@@ -35,9 +35,11 @@ function turnBetween(a: number[], b: number[]): number {
   return 2 * Math.acos(Math.min(1, Math.abs(p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3])));
 }
 
-export async function verify(robot: Robot, instruction: string): Promise<boolean> {
+export async function verify(robot: Robot, raw: { instruction?: string }): Promise<boolean> {
   const state = CellState.initial();
-  const plan = validatePlan(planOffline(instruction, state.describe()), state.describe(), "offline");
+  const instruction = typeof raw.instruction === "string" ? raw.instruction : "bridge verify";
+  const plan = validatePlan(raw, state.describe(), "local");
+  if (!plan.steps.length) throw new Error("The plan file has no steps the demo cell understands");
   const program = buildProgram(plan, state);
   if (program.issues.length) throw new Error(`The Studio rejected this plan: ${JSON.stringify(program.issues)}`);
   if (program.commands.some((c) => c.kind === "cycle")) throw new Error("Pick a task without a CNC cycle: URSim has no machine to answer it");
