@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { validatePlan } from "../src/shared/plan.ts";
 import { CellState } from "../src/studio/cell.ts";
 import { buildProgram } from "../src/studio/motion.ts";
-import { planOffline } from "../src/studio/offline-planner.ts";
+import { recorded } from "./plans.ts";
 
 const run = (text: string, state = CellState.initial()) => {
-  const plan = validatePlan(planOffline(text, state.describe()), state.describe(), "offline");
+  const plan = validatePlan(recorded(text, state.describe()), state.describe(), "local");
   return { plan, program: buildProgram(plan, state) };
 };
 
