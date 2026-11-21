@@ -18,7 +18,7 @@ const where = (state: CellState, id: string) => {
   return [o.location, o.slot, o.layer];
 };
 
-test("validatePlan drops unknown ids and unpaired steps and ends at home", () => {
+test("validatePlan drops unknown ids and unpaired steps, keeps a last pick to hold, and ends at home", () => {
   const plan = validatePlan(
     {
       reply: "ok",
@@ -40,6 +40,8 @@ test("validatePlan drops unknown ids and unpaired steps and ends at home", () =>
   assert.deepEqual(plan.steps, [
     { op: "pick", object: "box_r1" },
     { op: "place", location: "pallet_a" },
+    // A plan may end holding a part: "pick up the blue box and hold it".
+    { op: "pick", object: "box_b1" },
     { op: "home" },
   ]);
   assert.equal(plan.max_speed_mm_s, 1000);
