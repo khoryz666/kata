@@ -270,6 +270,46 @@ export function rotationVector(p: Pose, into: (v: V3) => V3): V3 {
   return [(qx / s) * angle, (qy / s) * angle, (qz / s) * angle];
 }
 
+/** The circle through three points, as the controller's movec makes it: start, through via, to end. */
+export interface Arc {
+  centre: V3;
+  radius: number;
+  /** Unit vectors in the circle's plane: u towards the start, v a quarter turn on. */
+  u: V3;
+  v: V3;
+  /** Signed angle from start to end, radians, going the way that passes through via. */
+  sweep: number;
+  length: number;
+}
+
+export function arcThrough(a: V3, b: V3, c: V3): Arc | null {
+  const ab: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const ac: V3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const n = cross3(ab, ac);
+  const nn = dot3(n, n);
+  // Three points (nearly) in a line, or two of them the same, make no circle.
+  if (nn < 1e-10 || Math.hypot(...ab) < 1e-4 || Math.hypot(...ac) < 1e-4) return null;
+  const off = scale3(add3(scale3(cross3(n, ab), dot3(ac, ac)), scale3(cross3(ac, n), dot3(ab, ab))), 1 / (2 * nn));
+  const centre = add3(a, off);
+  const radius = Math.hypot(...off);
+  const u = unit3(scale3(off, -1));
+  const v = cross3(unit3(n), u);
+  const angle = (p: V3) => {
+    const d: V3 = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+    const t = Math.atan2(dot3(d, v), dot3(d, u));
+    return t < 0 ? t + 2 * Math.PI : t;
+  };
+  // With v taken from a × b × c, going the positive way from a reaches b before c.
+  const sweep = angle(c);
+  return { centre, radius, u, v, sweep, length: radius * Math.abs(sweep) };
+}
+
+/** The point at fraction t along an arc. */
+export function arcPoint(arc: Arc, t: number): V3 {
+  const th = arc.sweep * t;
+  return add3(arc.centre, add3(scale3(arc.u, arc.radius * Math.cos(th)), scale3(arc.v, arc.radius * Math.sin(th))));
+}
+
 /** Centre of a held part of height h: the gripper takes it by the top, ARM.grip down its sides. */
 export function heldCentre(tip: Pose, h: number): V3 {
   const { a } = axesOf(tip);
@@ -575,7 +615,16 @@ export function solveIK(p: Pose, near?: Joints): Joints | null {
   return p.axes ? solveAny(p, near) : solveDown(p);
 }
 
-function solveAny(p: Pose, near?: Joints): Joints | null {
+/**
+ * The configuration nearest `near` that puts the tool at p, on any branch (elbow up or down):
+ * how a straight move carries on from wherever a joint move has left the arm.
+ */
+export function solveNear(p: Pose, near: Joints): Joints | null {
+  if (Math.hypot(p.x, p.z) < spec.minRadius) return null;
+  return solveAny({ ...p, axes: axesOf(p) }, near, true);
+}
+
+function solveAny(p: Pose, near?: Joints, anyElbow = false): Joints | null {
   const ref = near ?? solveDown({ x: p.x, y: p.y, z: p.z, yaw: p.yaw }) ?? HOME_JOINTS;
   let best: Joints | null = null;
   let bestD = Infinity;
@@ -587,7 +636,7 @@ function solveAny(p: Pose, near?: Joints): Joints | null {
       q = s.q;
     }
     q = q.map(wrap) as Joints;
-    if (q[2] <= 0 || Math.abs(q[2]) > ELBOW_LIMIT) continue;
+    if (!anyElbow && (q[2] <= 0 || Math.abs(q[2]) > ELBOW_LIMIT)) continue;
     const d = q.reduce((sum, v, i) => sum + wrap(v - ref[i]) ** 2, 0);
     if (d < bestD) {
       best = q;
