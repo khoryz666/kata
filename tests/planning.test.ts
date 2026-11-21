@@ -22,7 +22,6 @@ test("validatePlan drops unknown ids and unpaired steps, keeps a last pick to ho
   const plan = validatePlan(
     {
       reply: "ok",
-      language: "ms",
       question: null,
       max_speed_mm_s: 5000,
       steps: [
@@ -45,7 +44,6 @@ test("validatePlan drops unknown ids and unpaired steps, keeps a last pick to ho
     { op: "home" },
   ]);
   assert.equal(plan.max_speed_mm_s, 1000);
-  assert.equal(plan.language, "ms");
 });
 
 test("validatePlan clamps machine cycles and drops them while holding", () => {
@@ -59,22 +57,18 @@ test("validatePlan clamps machine cycles and drops them while holding", () => {
   assert.deepEqual(plan.steps[0], { op: "machine", seconds: 20 });
 });
 
-const cases: [string, string, number, string][] = [
-  ["Stack the red boxes on pallet A, three high.", "en", 3, "pallet_a"],
-  ["Susun kotak merah atas palet A, tiga tingkat.", "ms", 3, "pallet_a"],
-  ["把红色箱子叠到A号托盘上，三层。", "zh", 3, "pallet_a"],
-  ["Boss, red boxes go pallet A, three layer can?", "en", 3, "pallet_a"],
-  ["Put the blue boxes on pallet B.", "en", 1, "pallet_b"],
-  ["Kotak kuning masuk tong reject.", "ms", 1, "reject_bin"],
-  ["黄色箱子放进废料箱。", "zh", 1, "reject_bin"],
-  ["Boss, move everything to pallet B, slowly can?", "en", 5, "pallet_b"],
+const cases: [string, number, string][] = [
+  ["Stack the red boxes on pallet A, three high.", 3, "pallet_a"],
+  ["Boss, red boxes go pallet A, three layer can?", 3, "pallet_a"],
+  ["Put the blue boxes on pallet B.", 1, "pallet_b"],
+  ["Put the yellow box in the reject bin.", 1, "reject_bin"],
+  ["Boss, move everything to pallet B, slowly can?", 5, "pallet_b"],
 ];
 
-for (const [instruction, lang, count, location] of cases) {
+for (const [instruction, count, location] of cases) {
   test(`offline planner: ${instruction}`, () => {
     const start = CellState.initial();
     const plan = offline(instruction, start);
-    assert.equal(plan.language, lang);
     assert.equal(plan.question, null);
     assert.equal(plan.steps.filter((s) => s.op === "pick").length, count);
     assert.ok(plan.steps.every((s) => s.op !== "place" || s.location === location));
@@ -86,17 +80,15 @@ for (const [instruction, lang, count, location] of cases) {
   });
 }
 
-test("every example chip plans cleanly in all three languages", () => {
-  for (const [lang, examples] of Object.entries(EXAMPLES)) {
-    for (const text of examples) {
-      if (UNDO.test(text)) continue;
-      const start = CellState.initial();
-      const plan = offline(text, start);
-      assert.ok(plan.steps.length > 0 || plan.question || plan.reply, `${lang}: ${text} produced nothing`);
-      if (plan.steps.length > 0) {
-        const program = buildProgram(plan, start);
-        assert.deepEqual(program.issues, [], `${lang}: ${text} ${JSON.stringify(program.issues)}`);
-      }
+test("every example chip plans cleanly", () => {
+  for (const text of EXAMPLES) {
+    if (UNDO.test(text)) continue;
+    const start = CellState.initial();
+    const plan = offline(text, start);
+    assert.ok(plan.steps.length > 0 || plan.question || plan.reply, `${text} produced nothing`);
+    if (plan.steps.length > 0) {
+      const program = buildProgram(plan, start);
+      assert.deepEqual(program.issues, [], `${text} ${JSON.stringify(program.issues)}`);
     }
   }
 });
@@ -143,9 +135,8 @@ test("tending the CNC machines every billet and returns it to its nest", () => {
   assert.match(script, /set_payload\(2\.60, \[0\.000, 0\.000, 0\.144\]\)/);
 });
 
-test("tending two parts in BM machines just two", () => {
-  const plan = offline("Proses dua bilet dalam mesin CNC.");
-  assert.equal(plan.language, "ms");
+test("tending two parts machines just two", () => {
+  const plan = offline("Machine two billets in the CNC.");
   assert.equal(plan.steps.filter((s) => s.op === "machine").length, 2);
 });
 
@@ -164,7 +155,7 @@ test("sorting by colour gives each colour its own stack and bins the damaged box
 test("sorting untangles a mixed stack through the conveyor", () => {
   let state = CellState.initial();
   state = buildProgram(offline("Move all the boxes to pallet A, four high.", state), state).final;
-  const program = buildProgram(offline("按颜色分拣箱子。", state), state);
+  const program = buildProgram(offline("Sort the boxes by colour.", state), state);
   assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
   for (const id of ["box_r1", "box_r2", "box_r3"]) assert.deepEqual(where(program.final, id).slice(0, 2), ["pallet_a", 3]);
   assert.deepEqual(where(program.final, "box_b1").slice(0, 2), ["pallet_b", 3]);
@@ -215,8 +206,6 @@ test("questions are answered without moving anything", () => {
   const count = offline("How many boxes are on the conveyor?");
   assert.equal(count.steps.length, 0);
   assert.match(count.question ?? count.reply, /6 boxes/);
-  const zh = offline("传送带上有几个箱子？");
-  assert.match(zh.question ?? zh.reply, /6个/);
   const lift = offline("Can you lift the crate?");
   assert.match(lift.question ?? lift.reply, /14 kg/);
   const fragile = offline("Where is the fragile box?");
@@ -228,11 +217,11 @@ test("questions are answered without moving anything", () => {
 test("undo puts everything back where it was", () => {
   const start = CellState.initial();
   const after = buildProgram(offline("Stack the red boxes on pallet A, three high.", start), start).final;
-  const undo = planUndo(start, after, "en");
+  const undo = planUndo(start, after);
   const program = buildProgram(undo, after);
   assert.deepEqual(program.issues, []);
   for (const id of start.objects.keys()) assert.deepEqual(where(program.final, id), where(start, id));
-  assert.equal(planUndo(start, start, "en").steps.length, 0);
+  assert.equal(planUndo(start, start).steps.length, 0);
 });
 
 test("an ambiguous instruction asks instead of moving", () => {
