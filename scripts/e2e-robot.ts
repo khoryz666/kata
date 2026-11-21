@@ -13,7 +13,6 @@ import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { serve, type BridgeConfig } from "../bridge/src/agent.ts";
 import { CellState } from "../src/studio/cell.ts";
-import { planOffline } from "../src/studio/offline-planner.ts";
 import { validatePlan } from "../src/shared/plan.ts";
 
 const env = Object.fromEntries(
@@ -109,9 +108,10 @@ try {
   await outsider.removeAllChannels();
   await admin.auth.admin.deleteUser(o.user!.id);
 
-  const instruction = "Kotak kuning masuk tong reject.";
+  const instruction = "Put the yellow box in the reject bin.";
   const start = CellState.initial();
-  const plan = validatePlan(planOffline(instruction, start.describe()), start.describe(), "offline");
+  const steps = [{ op: "pick", object: "box_y1" }, { op: "place", location: "reject_bin" }];
+  const plan = validatePlan({ reply: "", question: null, max_speed_mm_s: 250, steps }, start.describe(), "local");
   const saved = await api("programs", { orgId, instruction, plan });
   const program = saved.body.program;
   check("server builds and saves the program", saved.status === 201 && program.issues.length === 0, `cycle ${program?.cycle_seconds} s`);
