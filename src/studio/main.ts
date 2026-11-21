@@ -66,7 +66,8 @@ let state = CellState.initial();
 scene.syncObjects(state);
 scene.setRobot(HOME_JOINTS, 0.24);
 
-let mode: PlannerMode = "offline";
+/** Asked once at start-up; requests sent before it answers wait for it. */
+const modeReady: Promise<PlannerMode> = plannerMode();
 let busy = false;
 let player: Player | null = null;
 let current: { plan: Plan; program: Program; instruction: string; start: CellState; script: string } | null = null;
@@ -210,17 +211,15 @@ async function send(instruction: string): Promise<void> {
     const thinking = addBot(UI.thinking, { thinking: true });
     result = await planChecked(
       { instruction, scene: start.describe(), history: history.slice(-6), ...(current ? { program: current.plan.steps } : {}) },
-      mode,
+      await modeReady,
       { cell, state: start, edits: true },
-      () => {
-        if (isDemo) addBot(UI.demoBusy);
-      },
     );
     thinking.remove();
   }
   const { plan: p, program } = result;
   history.push({ role: "user", text: instruction });
-  const tag = p.source === "offline" ? "offline planner" : undefined;
+  // Nothing came back from the planner: the reply is why, and it should stand out.
+  const warn = p.source === "local" && !p.steps.length && !p.cell_edits?.length;
 
   // The plan changed the cell itself: show the new cell before anything moves in it.
   if (result.applied.length) {
@@ -231,7 +230,7 @@ async function send(instruction: string): Promise<void> {
   // Nothing it set out to do came off: its own account of the plan would only mislead.
   const nothing = Boolean(p.cell_edits?.length) && !result.applied.length && !program;
   const reply = nothing ? "" : [p.reply, p.question].filter((t) => t && t.trim()).join(" ");
-  if (reply) addBot(reply, { tag });
+  if (reply) addBot(reply, { warn });
   history.push({ role: "assistant", text: reply });
   if (result.applied.length) addBot(`${UI.cellUpdated} ${result.applied.join(". ")}.`);
   const refused = [...result.refused, ...(p.refused ?? [])];
@@ -662,7 +661,7 @@ function finishLive(): void {
   history.push({ role: "assistant", text });
   // Back to home from wherever the last pass ended.
   const begin = state.clone();
-  const home = buildProgram({ reply: "", question: null, steps: [{ op: "home" }], max_speed_mm_s: 500, source: "offline" }, begin, { from: run.at });
+  const home = buildProgram({ reply: "", question: null, steps: [{ op: "home" }], max_speed_mm_s: 500, source: "local" }, begin, { from: run.at });
   player = new Player(scene, home, begin, run.at?.joints);
   player.onEnd = () => scene.stopFollow();
   scene.showPath(home.path);
@@ -764,10 +763,10 @@ renderChrome();
 addBot(greeting());
 setPlayable(false);
 
-plannerMode().then((m) => {
-  mode = m;
-  els.mode.textContent = m === "ai" ? "AI planner online" : "Offline planner";
-  els.mode.className = `chip ${m === "ai" ? "chip-twin" : "chip-offline"}`;
+void modeReady.then((m) => {
+  els.mode.textContent = m === "ai" ? "AI planner online" : "AI planner unavailable";
+  els.mode.className = `chip ${m === "ai" ? "chip-twin" : "chip-down"}`;
+  if (m !== "ai") addBot(isDemo ? UI.demoNoPlanner : UI.noPlanner, { warn: true });
   const q = new URLSearchParams(location.search).get("q");
   if (q) send(q.slice(0, 2000));
 });
