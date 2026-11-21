@@ -233,7 +233,8 @@ export interface Plan {
   question: string | null;
   steps: Step[];
   max_speed_mm_s: number;
-  source: "ai" | "offline";
+  /** "local" when built here rather than by the AI planner: undo, going home, recorded test plans. */
+  source: "ai" | "local";
   /** Simulation-only stunts: throws, juggling, towers above max_layers. Never exportable. */
   playground?: boolean;
   /** Changes to the cell itself, applied before the steps run. */
