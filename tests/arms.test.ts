@@ -5,7 +5,7 @@ import { ARMS } from "../src/studio/arms.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, KINDS, LOCATIONS, loadCell, type CellDefinition } from "../src/studio/cell.ts";
 import { PAYLOAD_KG, REACH, currentArm, forward, solveIK } from "../src/studio/kinematics.ts";
 import { buildProgram } from "../src/studio/motion.ts";
-import { planOffline } from "../src/studio/offline-planner.ts";
+import { recorded } from "./plans.ts";
 
 const close = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 
@@ -64,7 +64,7 @@ test("every slot in the bench cell is reachable, to pick and to carry over the c
 test("the UR3e tends the CNC on the bench without issues", () => {
   withCell(BENCH_CELL, () => {
     const start = CellState.initial();
-    const plan = validatePlan(planOffline("Tend the CNC: machine all the billets.", start.describe()), start.describe(), "offline");
+    const plan = validatePlan(recorded("Tend the CNC: machine all the billets.", start.describe()), start.describe(), "local");
     assert.ok(plan.steps.some((s) => s.op === "machine"), "the plan machines something");
     const program = buildProgram(plan, start);
     assert.deepEqual(program.issues, []);
