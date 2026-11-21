@@ -152,7 +152,7 @@ test("a collision says what would touch what", () => {
   const issue = turns[1].program!.issues.find((i) => i.kind === "collision");
   assert.ok(issue, "a collision");
   assert.match(issue.detail, /: the \w+( \w+)? and [\w ]+$/);
-  assert.match(describeIssue(issue, "en"), /would touch/);
+  assert.match(describeIssue(issue), /would touch/);
 });
 
 test("jobs joined by 'then' are planned in turn, each against what the last one left", () => {
