@@ -1,6 +1,9 @@
 import { SAFEGUARDING, currentCell, safeguardingOf } from "./cell.ts";
-import { ARM, currentArm } from "./kinematics.ts";
-import type { Joints, Pose } from "./kinematics.ts";
+import { ARM, currentArm, rotationVector } from "./kinematics.ts";
+import type { Joints, Pose, V3 } from "./kinematics.ts";
+
+/** A Studio direction in the controller's base frame. */
+const toBase = (v: V3): V3 => [-v[0], v[2], v[1]];
 import { HOME_JOINTS, TOUCH_OVERSHOOT, WEIGH_TOLERANCE, payloadCommand, type Command, type Program } from "./motion.ts";
 import { JOINT_ACCEL, JOINT_SPEED, LIN_ACCEL, TOUCH_SPEED } from "./profile.ts";
 
@@ -16,7 +19,9 @@ export const FT_LOG_ONLY_REGISTER = 65;
 // Studio point (x, y, z) is (-x, z, y) there. The tool points straight down:
 // a half turn about a horizontal axis at angle phi/2, where phi is the angle of
 // the gripper's finger axis in the base frame.
-function urPose(p: Pose): string {
+// Any other orientation is written as the rotation vector of the tool frame in the base frame.
+export function urPose(p: Pose): string {
+  if (p.axes) return `p[${[-p.x, p.z, p.y, ...rotationVector(p, toBase)].map(fmt).join(", ")}]`;
   const phi = p.yaw + Math.PI / 2;
   const rx = Math.PI * Math.cos(phi / 2);
   const ry = Math.PI * Math.sin(phi / 2);
