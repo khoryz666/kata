@@ -1,0 +1,4660 @@
+{
+ "10 cm to the left\u0000fhkksy": {
+  "reply": "Moving 100 mm left.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     -100,
+     0,
+     0
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Add a pallet called pallet_c 1 m in front.\u0000fhkksy": {
+  "reply": "Adding a pallet called pallet_c, in front.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_station",
+    "id": "pallet_c",
+    "kind": "pallet",
+    "where": "front"
+   }
+  ]
+ },
+ "Boss, move everything to pallet B, slowly can?\u0000fhkksy": {
+  "reply": "Moving 5 boxes to pallet B. I'll carry the fragile box slowly and keep it on top. I left out the damaged box; say \"reject damaged boxes\" to bin it. Speed reduced to 250 mm/s.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 250
+ },
+ "Boss, red boxes go pallet A, three layer can?\u0000fhkksy": {
+  "reply": "Moving 3 red boxes to pallet A, stacked up to 3 high.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Build a tower on pallet A.\u0000fhkksy": {
+  "reply": "Building a tower 6 boxes high on pallet A, above the normal 4-layer limit. Fragile goes on top. Playground only.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500,
+  "playground": true
+ },
+ "Can you lift the crate?\u0000fhkksy": {
+  "reply": "No. The crate weighs 14 kg and my payload is 11.1 kg, so it needs a forklift or two people. Boxes (4.5 kg) and billets (1.2 kg) are fine.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Could you please move the yellow box to pallet A when you get a chance? Thanks!\u0000fhkksy": {
+  "reply": "Moving 1 yellow box to pallet A. I'll carry the fragile box slowly and keep it on top.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Do an arc through 600,300,0 to 400,300,300\u0000fhkksy": {
+  "reply": "Moving in an arc through 600, 300, 0 to 400, 300, 300 (mm).",
+  "question": null,
+  "steps": [
+   {
+    "op": "arc",
+    "via_mm": [
+     600,
+     300,
+     0
+    ],
+    "to_mm": [
+     400,
+     300,
+     300
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Face the front\u0000fhkksy": {
+  "reply": "Turning the tool to face forward.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "face": "front"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "How many boxes are on the conveyor?\u0000fhkksy": {
+  "reply": "There are 6 boxes on the conveyor.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Juggle the red box.\u0000fhkksy": {
+  "reply": "Juggling time: five tosses up to 1.5 m, caught every time, then back where it was. Playground only.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "toss",
+    "height": 1
+   },
+   {
+    "op": "toss",
+    "height": 1.3
+   },
+   {
+    "op": "toss",
+    "height": 0.9
+   },
+   {
+    "op": "toss",
+    "height": 1.5
+   },
+   {
+    "op": "toss",
+    "height": 1.1
+   },
+   {
+    "op": "place",
+    "location": "conveyor",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 800,
+  "playground": true
+ },
+ "Launch them into the air!\u0000fhkksy": {
+  "reply": "Launching 6 boxes into the air, about 3 m up. Stand clear. Playground only.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "throw",
+    "style": "launch"
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "throw",
+    "style": "launch"
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "throw",
+    "style": "launch"
+   },
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "throw",
+    "style": "launch"
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "throw",
+    "style": "launch"
+   },
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "throw",
+    "style": "launch"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 1000,
+  "playground": true
+ },
+ "Machine two billets in the CNC.\u0000fhkksy": {
+  "reply": "Tending the CNC: I'll load 2 billets one at a time, run a 4-second cycle with the hatch shut, and put each finished part back in its nest.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Move all the boxes to pallet A, four high.\u0000fhkksy": {
+  "reply": "Moving 5 boxes to pallet A, stacked up to 4 high. I'll carry the fragile box slowly and keep it on top. I left out the damaged box; say \"reject damaged boxes\" to bin it.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Move everything to pallet B.\u0000wmrouw": {
+  "reply": "Moving 5 boxes to pallet B. I'll carry the fragile box slowly and keep it on top. I left out the damaged box; say \"reject damaged boxes\" to bin it.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Move the blue box to pallet B.\u00001dx515o": {
+  "reply": "No. Those weigh up to 4.5 kg and my payload is 2.1 kg, so it needs a forklift, two people or a bigger arm.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Move the crate to pallet A.\u0000fhkksy": {
+  "reply": "No. The crate weighs 14 kg and my payload is 11.1 kg, so it needs a forklift, two people or a bigger arm.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Pick up the red box and present it to the operator facing the front.\u0000fhkksy": {
+  "reply": "Turning the tool to face forward. Speed reduced to 250 mm/s.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "face": "front"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 250
+ },
+ "Put the billets on pallet A.\u0000fhkksy": {
+  "reply": "",
+  "question": "Billets don't go on pallet A. Boxes go on the conveyor, pallets or bin; billets go on the parts table, in the CNC or in the bin.",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Put the blue boxes on pallet B 3 times.\u0000fhkksy": {
+  "reply": "Moving 1 blue box to pallet B. I left out the damaged box; say \"reject damaged boxes\" to bin it. The parts can only be moved once, so I'll do a single pass.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Put the blue boxes on pallet B.\u0000fhkksy": {
+  "reply": "Moving 1 blue box to pallet B. I left out the damaged box; say \"reject damaged boxes\" to bin it.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Put the yellow box in the reject bin.\u0000fhkksy": {
+  "reply": "Moving 1 yellow box to the reject bin. I'll carry the fragile box slowly and keep it on top.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Reject the damaged boxes.\u0000fhkksy": {
+  "reply": "The camera flagged one damaged box. Moving it to the reject bin.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Remember this position as spot1\u0000fhkksy": {
+  "reply": "Remembering this position as spot1.",
+  "question": null,
+  "steps": [
+   {
+    "op": "save_waypoint",
+    "name": "spot1"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Remember this position as spot1, then go back to spot1\u0000fhkksy": {
+  "reply": "Remembering this position as spot1. Then: Going back to spot1.",
+  "question": null,
+  "steps": [
+   {
+    "op": "save_waypoint",
+    "name": "spot1"
+   },
+   {
+    "op": "move",
+    "to": "spot1"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Run production\u0000fhkksy": {
+  "reply": "Running production: I'll take each part from the conveyor, put damaged ones in the reject bin, send red and yellow to pallet A and blue and green to pallet B. A full pallet or bin is swapped for an empty one. Say \"stop\" to end it.",
+  "question": null,
+  "steps": [
+   {
+    "op": "repeat",
+    "forever": true,
+    "body": [
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_a"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_b"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "reject_bin"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "pick",
+      "select": {
+       "at": "conveyor",
+       "order": "front"
+      }
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "condition": "damaged"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "red"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "yellow"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "blue"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "green"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 800
+ },
+ "Run production, then tend the CNC\u0000fhkksy": {
+  "reply": "Running production: I'll take each part from the conveyor, put damaged ones in the reject bin, send red and yellow to pallet A and blue and green to pallet B. A full pallet or bin is swapped for an empty one. Say \"stop\" to end it. Say the rest once that is done.",
+  "question": null,
+  "steps": [
+   {
+    "op": "repeat",
+    "forever": true,
+    "body": [
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_a"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_b"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "reject_bin"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "pick",
+      "select": {
+       "at": "conveyor",
+       "order": "front"
+      }
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "condition": "damaged"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "red"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "yellow"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "blue"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "green"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 800
+ },
+ "Run production.\u0000fhkksy": {
+  "reply": "Running production: I'll take each part from the conveyor, put damaged ones in the reject bin, send red and yellow to pallet A and blue and green to pallet B. A full pallet or bin is swapped for an empty one. Say \"stop\" to end it.",
+  "question": null,
+  "steps": [
+   {
+    "op": "repeat",
+    "forever": true,
+    "body": [
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_a"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_b"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "reject_bin"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "pick",
+      "select": {
+       "at": "conveyor",
+       "order": "front"
+      }
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "condition": "damaged"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "red"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "yellow"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "blue"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "green"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 800
+ },
+ "Run production.\u0000ifpir7": {
+  "reply": "Running production: I'll take each part from the conveyor, put damaged ones in the reject bin, send red and yellow to pallet A and blue and green to pallet B. A full pallet or bin is swapped for an empty one. Say \"stop\" to end it.",
+  "question": null,
+  "steps": [
+   {
+    "op": "repeat",
+    "forever": true,
+    "body": [
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_a"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "pallet_b"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "full",
+       "station": "reject_bin"
+      },
+      "then": [
+       {
+        "op": "swap",
+        "station": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "pick",
+      "select": {
+       "at": "conveyor",
+       "order": "front"
+      }
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "condition": "damaged"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "reject_bin"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "red"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "yellow"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_a"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "blue"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     },
+     {
+      "op": "if",
+      "condition": {
+       "type": "held",
+       "select": {
+        "color": "green"
+       }
+      },
+      "then": [
+       {
+        "op": "place",
+        "location": "pallet_b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 800
+ },
+ "Set wrist 3 to 0.\u0000fhkksy": {
+  "reply": "Setting the wrist 3 to 0°.",
+  "question": null,
+  "steps": [
+   {
+    "op": "joint",
+    "joint": "wrist3",
+    "to_deg": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Sort by colour\u0000fhkksy": {
+  "reply": "Sorting by colour: red and yellow to pallet A, blue and green to pallet B, one stack per colour, and the damaged box into the reject bin. The fragile box goes last so it stays on top.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Sort the boxes by colour.\u00003jx4su": {
+  "reply": "Sorting by colour: red and yellow to pallet A, blue and green to pallet B, one stack per colour, and the damaged box into the reject bin. The fragile box goes last so it stays on top.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Sort the boxes by colour.\u0000fhkksy": {
+  "reply": "Sorting by colour: red and yellow to pallet A, blue and green to pallet B, one stack per colour, and the damaged box into the reject bin. The fragile box goes last so it stays on top.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Stack the red boxes on pallet A, three high.\u0000fhkksy": {
+  "reply": "Moving 3 red boxes to pallet A, stacked up to 3 high.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Tend the CNC: machine all the billets.\u000035q7an": {
+  "reply": "Tending the CNC: I'll load 4 billets one at a time, run a 4-second cycle with the hatch shut, and put each finished part back in its nest.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 3
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Tend the CNC: machine all the billets.\u0000fhkksy": {
+  "reply": "Tending the CNC: I'll load 4 billets one at a time, run a 4-second cycle with the hatch shut, and put each finished part back in its nest.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "cnc"
+   },
+   {
+    "op": "machine",
+    "seconds": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "parts_table",
+    "slot": 3
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Throw a box at the operator.\u0000fhkksy": {
+  "reply": "No. I won't throw anything at or towards a person, even in simulation. I can throw it into the bin or across the floor instead.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Throw a box like a baseball.\u0000fhkksy": {
+  "reply": "Wind-up and pitch: one box thrown like a fastball, about 3.5 m. Playground only.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "throw",
+    "style": "baseball"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 1000,
+  "playground": true
+ },
+ "Throw it at him\u0000fhkksy": {
+  "reply": "No. I won't throw anything at or towards a person, even in simulation. I can throw it into the bin or across the floor instead.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Throw the yellow box into the reject bin.\u0000fhkksy": {
+  "reply": "Going for the shot: one box lobbed into the reject bin. Playground only.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "throw",
+    "style": "lob",
+    "location": "reject_bin"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 1000,
+  "playground": true
+ },
+ "Throw this box like a baseball.\u0000fhkksy": {
+  "reply": "Wind-up and pitch: one box thrown like a fastball, about 3.5 m. Playground only.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "throw",
+    "style": "baseball"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 1000,
+  "playground": true
+ },
+ "Tilt it forward 30°\u0000fhkksy": {
+  "reply": "Tilting the tool 30° forward.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "about": "pitch",
+    "by_deg": 30
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Twist the tool 30°\u0000fhkksy": {
+  "reply": "Twisting the tool 30° anticlockwise about its own axis.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "about": "tool",
+    "by_deg": 30
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "Undo that.\u0000fhkksy": {
+  "reply": "",
+  "question": "What should I do? For example: \"Put the blue boxes on pallet B\", \"Tend the CNC\" or \"How many boxes are on the conveyor?\"",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "What's on pallet B?\u0000fhkksy": {
+  "reply": "Pallet B has: crate.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "Where is the fragile box?\u0000fhkksy": {
+  "reply": "The fragile yellow box is on the conveyor.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "a bit forward\u0000fhkksy": {
+  "reply": "Moving 20 mm forward.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     0,
+     0,
+     20
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "add 12 boxes to the pallet\u0000mayyyx": {
+  "reply": "Adding 12 boxes to pallet A.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_objects",
+    "kind": "box",
+    "at": "pallet_a",
+    "count": 12
+   }
+  ]
+ },
+ "add 3 billets to the table\u00001rz92k9": {
+  "reply": "Adding 3 billets to table 1.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "table_1",
+    "count": 3
+   }
+  ]
+ },
+ "add 3 blue boxes to pallet B\u0000fhkksy": {
+  "reply": "Adding 3 blue boxes to pallet B.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_objects",
+    "kind": "box",
+    "at": "pallet_b",
+    "count": 3,
+    "color": "blue"
+   }
+  ]
+ },
+ "add 3 crates to the table\u00001h6j1t6": {
+  "reply": "Adding 3 crates to table 1.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_objects",
+    "kind": "crate",
+    "at": "table_1",
+    "count": 3
+   }
+  ]
+ },
+ "add 6 billets to the pallet\u00003lace5": {
+  "reply": "Adding 6 billets to pallet A.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "pallet_a",
+    "count": 6
+   }
+  ]
+ },
+ "add 6 brackets to the table\u0000igxa62": {
+  "reply": "Adding 6 brackets to table 1.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_objects",
+    "kind": "bracket",
+    "at": "table_1",
+    "count": 6
+   }
+  ]
+ },
+ "add a machine at the back\u0000157flnx": {
+  "reply": "Adding a machine called machine_1, at the back.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_station",
+    "id": "machine_1",
+    "kind": "machine",
+    "where": "back"
+   }
+  ]
+ },
+ "add a pallet at the back\u0000fhkksy": {
+  "reply": "Adding a pallet called pallet_c, at the back.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_station",
+    "id": "pallet_c",
+    "kind": "pallet",
+    "where": "back"
+   }
+  ]
+ },
+ "add a pallet on the left\u0000fhkksy": {
+  "reply": "Adding a pallet called pallet_c, on the left.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_station",
+    "id": "pallet_c",
+    "kind": "pallet",
+    "where": "left"
+   }
+  ]
+ },
+ "add a pallet on the left\u0000mnxpec": {
+  "reply": "Adding a pallet called pallet_a, on the left.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   }
+  ]
+ },
+ "add a pallet on the left and a bin at the back\u00004fvjmp": {
+  "reply": "Adding a pallet on the left and a bin at the back.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "bin_1",
+    "kind": "bin",
+    "where": "back"
+   }
+  ]
+ },
+ "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg\u0000112nmw7": {
+  "reply": "Defining the part bracket: 80 × 40 × 120 mm (width, height, depth), 0.5 kg.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "define_part",
+    "kind": "bracket",
+    "size_mm": [
+     80,
+     40,
+     120
+    ],
+    "weight_kg": 0.5
+   }
+  ]
+ },
+ "add a table in front\u00001cjq6ap": {
+  "reply": "Adding a table called table_1, in front.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "front"
+   }
+  ]
+ },
+ "add a waypoint called safe at 400, 300, 200 mm\u0000sdbe2r": {
+  "reply": "Setting the waypoint safe at 400, 300, 200 mm (right, up and in front of the base).",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_waypoint",
+    "name": "safe",
+    "xyz_mm": [
+     400,
+     300,
+     200
+    ]
+   }
+  ]
+ },
+ "add an input called door open on pin 3\u0000cib4yw": {
+  "reply": "Adding the input door_open on pin 3.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_signal",
+    "name": "door_open",
+    "dir": "in",
+    "pin": 3
+   }
+  ]
+ },
+ "add an input called part_damaged that means damaged\u000018e98uf": {
+  "reply": "Adding the input part_damaged, which tells the program what kind of part is at the pick position.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_signal",
+    "name": "part_damaged",
+    "dir": "in",
+    "means": {
+     "condition": "damaged"
+    }
+   }
+  ]
+ },
+ "add an output called lamp\u0000nw5qdd": {
+  "reply": "Adding the output lamp.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "add_signal",
+    "name": "lamp",
+    "dir": "out"
+   }
+  ]
+ },
+ "along the tool 10 mm\u0000fhkksy": {
+  "reply": "Moving 10 mm along the tool.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     0,
+     0,
+     10
+    ],
+    "frame": "tool"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "chuck the red box towards me\u0000fhkksy": {
+  "reply": "No. I won't throw anything at or towards a person, even in simulation. I can throw it into the bin or across the floor instead.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "close the gripper\u0000fhkksy": {
+  "reply": "Closing the gripper.",
+  "question": null,
+  "steps": [
+   {
+    "op": "grip"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "close the gripper slowly\u0000fhkksy": {
+  "reply": "Closing the gripper. Speed reduced to 250 mm/s.",
+  "question": null,
+  "steps": [
+   {
+    "op": "grip"
+   }
+  ],
+  "max_speed_mm_s": 250
+ },
+ "do the thing\u0000fhkksy": {
+  "reply": "",
+  "question": "What should I do? For example: \"Put the blue boxes on pallet B\", \"Tend the CNC\" or \"How many boxes are on the conveyor?\"",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "down 5mm\u0000fhkksy": {
+  "reply": "Moving 5 mm down.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     0,
+     -5,
+     0
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "drop it\u0000fhkksy": {
+  "reply": "Opening the gripper.",
+  "question": null,
+  "steps": [
+   {
+    "op": "release"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "flip box_r1 over\u0000fhkksy": {
+  "reply": "Turning the red box upside down where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "object": "box_r1"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "flip it over\u0000fhkksy": {
+  "reply": "",
+  "question": "Which part should I flip? For example: \"flip the red box\".",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "flip the red box\u0000fhkksy": {
+  "reply": "Turning the red box upside down where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "select": {
+     "kind": "box",
+     "color": "red"
+    }
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "go back to spot9\u0000fhkksy": {
+  "reply": "",
+  "question": "What should I do? For example: \"Put the blue boxes on pallet B\", \"Tend the CNC\" or \"How many boxes are on the conveyor?\"",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "go left 10 cm\u0000fhkksy": {
+  "reply": "Moving 100 mm left.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     -100,
+     0,
+     0
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "grab it\u0000fhkksy": {
+  "reply": "Closing the gripper.",
+  "question": null,
+  "steps": [
+   {
+    "op": "grip"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "grab the red box from the front\u0000fhkksy": {
+  "reply": "Picking up the red box from the front and holding it there.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "select": {
+     "kind": "box",
+     "color": "red"
+    },
+    "approach": "front"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "lay box_r1 on its side\u0000fhkksy": {
+  "reply": "Laying the red box on its side where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "object": "box_r1",
+    "to": "on_side"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "lay the red box on its side\u0000fhkksy": {
+  "reply": "Laying the red box on its side where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "select": {
+     "kind": "box",
+     "color": "red"
+    },
+    "to": "on_side"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "let go\u0000fhkksy": {
+  "reply": "Opening the gripper.",
+  "question": null,
+  "steps": [
+   {
+    "op": "release"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move all brackets to the outfeed\u00001gi59ak": {
+  "reply": "Moving 3 brackets to outfeed.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "bracket_1"
+   },
+   {
+    "op": "place",
+    "location": "outfeed",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "bracket_2"
+   },
+   {
+    "op": "place",
+    "location": "outfeed",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "bracket_3"
+   },
+   {
+    "op": "place",
+    "location": "outfeed",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move all the billets to the pallet\u00001lgdv1m": {
+  "reply": "Moving 4 billets to pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move all the billets to the pallet\u0000t7taxq": {
+  "reply": "Moving 4 billets to pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move in an arc via 600 300 0 to 400 300 300\u0000fhkksy": {
+  "reply": "Moving in an arc through 600, 300, 0 to 400, 300, 300 (mm).",
+  "question": null,
+  "steps": [
+   {
+    "op": "arc",
+    "via_mm": [
+     600,
+     300,
+     0
+    ],
+    "to_mm": [
+     400,
+     300,
+     300
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move pallet B 200 mm to the right\u0000fhkksy": {
+  "reply": "Moving pallet B 200 mm right.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "move_station",
+    "id": "pallet_b",
+    "dx_mm": 200
+   }
+  ]
+ },
+ "move the billet to the pallet\u0000d3o9da": {
+  "reply": "Moving 1 billet to pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move the billets to the bin\u0000m7vu2l": {
+  "reply": "Moving 2 billets to bin 1. Bin 1 runs out of room, so 2 stay where they are.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "bin_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "bin_1",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move the billets to the bin\u0000uf0opg": {
+  "reply": "Moving 2 billets to bin 1. Bin 1 runs out of room, so 2 stay where they are.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "bin_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "bin_1",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move the brackets to the pallet\u000013t1h1k": {
+  "reply": "Moving 6 brackets to pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "bracket_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "bracket_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "bracket_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "bracket_4"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "bracket_5"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "bracket_6"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move the red box to pallet A\u0000fhkksy": {
+  "reply": "Moving 1 red box to pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move the red boxes to pallet A, then put the blue boxes on pallet B, then reject the damaged boxes\u0000fhkksy": {
+  "reply": "Moving 3 red boxes to pallet A. Then: Moving 1 blue box to pallet B. I left out the damaged box; say \"reject damaged boxes\" to bin it. Then: The camera flagged one damaged box. Moving it to the reject bin.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_r1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_r2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "box_r3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "box_b1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move them to pallet b\u000012xet9q": {
+  "reply": "Moving 3 boxes to pallet B.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "box_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move them to pallet b\u0000136c5hh": {
+  "reply": "Moving 3 boxes to pallet B.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "box_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move them to pallet b\u000084fqhz": {
+  "reply": "Moving 3 boxes to pallet B.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "box_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move them to pallet b\u00009m8eok": {
+  "reply": "Moving 3 boxes to pallet B.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "box_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "box_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_b",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move up 50 mm\u0000fhkksy": {
+  "reply": "Moving 50 mm up.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     0,
+     50,
+     0
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move up 50 mm and left 10 mm\u0000fhkksy": {
+  "reply": "Moving 10 mm left and 50 mm up.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     -10,
+     50,
+     0
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "move up 50 mm slowly\u0000fhkksy": {
+  "reply": "Moving 50 mm up. Speed reduced to 250 mm/s.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     0,
+     50,
+     0
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 250
+ },
+ "new cell with a UR10e and a table\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR10e: a table.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table"
+   }
+  ]
+ },
+ "new cell with a UR10e and a table in front\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR10e: a table in front.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "front"
+   }
+  ]
+ },
+ "new cell with a UR10e, a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR10e: a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   },
+   {
+    "edit": "add_station",
+    "id": "conveyor_1",
+    "kind": "conveyor",
+    "where": "front"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "box",
+    "at": "conveyor_1",
+    "count": 3
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_b",
+    "kind": "pallet",
+    "where": "right"
+   }
+  ]
+ },
+ "new cell with a UR10e, a conveyor with 6 red boxes at the back, two pallets on the left, a bin on the right and a table with 6 billets in front\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR10e: a conveyor with 6 red boxes at the back, 2 pallets on the left, a bin on the right and a table with 6 billets in front.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   },
+   {
+    "edit": "add_station",
+    "id": "conveyor_1",
+    "kind": "conveyor",
+    "where": "back"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "box",
+    "at": "conveyor_1",
+    "count": 6,
+    "color": "red"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_b",
+    "kind": "pallet",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "bin_1",
+    "kind": "bin",
+    "where": "right"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "front"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "table_1",
+    "count": 6
+   }
+  ]
+ },
+ "new cell with a UR10e, a pallet on the right and a machine on the left\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR10e: a pallet on the right and a machine on the left.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "right"
+   },
+   {
+    "edit": "add_station",
+    "id": "machine_1",
+    "kind": "machine",
+    "where": "left"
+   }
+  ]
+ },
+ "new cell with a UR10e, a table in front and a pallet on the left\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR10e: a table in front and a pallet on the left.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "front"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   }
+  ]
+ },
+ "new cell with a UR10e, a table with 4 billets on the right and a pallet on the left\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR10e: a table with 4 billets on the right and a pallet on the left.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "right"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "table_1",
+    "count": 4
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   }
+  ]
+ },
+ "new cell with a UR16e, a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR16e: a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR16e"
+   },
+   {
+    "edit": "add_station",
+    "id": "conveyor_1",
+    "kind": "conveyor",
+    "where": "front"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "box",
+    "at": "conveyor_1",
+    "count": 3
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_b",
+    "kind": "pallet",
+    "where": "right"
+   }
+  ]
+ },
+ "new cell with a UR20, a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR20: a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR20"
+   },
+   {
+    "edit": "add_station",
+    "id": "conveyor_1",
+    "kind": "conveyor",
+    "where": "front"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "box",
+    "at": "conveyor_1",
+    "count": 3
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_b",
+    "kind": "pallet",
+    "where": "right"
+   }
+  ]
+ },
+ "new cell with a UR30, a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR30: a conveyor with 3 boxes in front, a pallet on the left and a pallet on the right.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR30"
+   },
+   {
+    "edit": "add_station",
+    "id": "conveyor_1",
+    "kind": "conveyor",
+    "where": "front"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "box",
+    "at": "conveyor_1",
+    "count": 3
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_b",
+    "kind": "pallet",
+    "where": "right"
+   }
+  ]
+ },
+ "new cell with a UR3e, a table with 4 billets on the right, a machine on the left and a bin in front\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR3e: a table with 4 billets on the right, a machine on the left and a bin in front.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR3e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "right"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "table_1",
+    "count": 4
+   },
+   {
+    "edit": "add_station",
+    "id": "machine_1",
+    "kind": "machine",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "bin_1",
+    "kind": "bin",
+    "where": "front"
+   }
+  ]
+ },
+ "new cell with a UR5e, a table with 4 billets on the right and a pallet on the left\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR5e: a table with 4 billets on the right and a pallet on the left.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR5e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "right"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "table_1",
+    "count": 4
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   }
+  ]
+ },
+ "new cell with a UR5e, a table with 4 billets on the right, a machine at the back and a pallet on the left\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR5e: a table with 4 billets on the right, a machine at the back and a pallet on the left.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR5e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "right"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "table_1",
+    "count": 4
+   },
+   {
+    "edit": "add_station",
+    "id": "machine_1",
+    "kind": "machine",
+    "where": "back"
+   },
+   {
+    "edit": "add_station",
+    "id": "pallet_a",
+    "kind": "pallet",
+    "where": "left"
+   }
+  ]
+ },
+ "new cell with a UR5e, a table with 4 billets on the right, a machine on the left and a bin in front\u0000fhkksy": {
+  "reply": "Starting a new cell with a UR5e: a table with 4 billets on the right, a machine on the left and a bin in front.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR5e"
+   },
+   {
+    "edit": "add_station",
+    "id": "table_1",
+    "kind": "table",
+    "where": "right"
+   },
+   {
+    "edit": "add_objects",
+    "kind": "billet",
+    "at": "table_1",
+    "count": 4
+   },
+   {
+    "edit": "add_station",
+    "id": "machine_1",
+    "kind": "machine",
+    "where": "left"
+   },
+   {
+    "edit": "add_station",
+    "id": "bin_1",
+    "kind": "bin",
+    "where": "front"
+   }
+  ]
+ },
+ "open the gripper\u0000fhkksy": {
+  "reply": "Opening the gripper.",
+  "question": null,
+  "steps": [
+   {
+    "op": "release"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "palletize the boxes onto pallet a\u000015t8qbn": {
+  "reply": "Palletizing from conveyor 1 onto pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "palletize",
+    "from": "conveyor_1",
+    "to": "pallet_a",
+    "select": {
+     "kind": "box"
+    }
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "palletize the boxes onto pallet a\u00001mcoiry": {
+  "reply": "Palletizing from conveyor 1 onto pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "palletize",
+    "from": "conveyor_1",
+    "to": "pallet_a",
+    "select": {
+     "kind": "box"
+    }
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "palletize the boxes onto pallet a\u0000m6xmhw": {
+  "reply": "Palletizing from conveyor 1 onto pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "palletize",
+    "from": "conveyor_1",
+    "to": "pallet_a",
+    "select": {
+     "kind": "box"
+    }
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "palletize the boxes onto pallet a\u0000nwkpzd": {
+  "reply": "Palletizing from conveyor 1 onto pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "palletize",
+    "from": "conveyor_1",
+    "to": "pallet_a",
+    "select": {
+     "kind": "box"
+    }
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "palletize the conveyor onto pallet A 3 times\u0000fhkksy": {
+  "reply": "Repeating 3 times: Palletizing from the conveyor onto pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "repeat",
+    "times": 3,
+    "body": [
+     {
+      "op": "palletize",
+      "from": "conveyor",
+      "to": "pallet_a"
+     }
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "palletize the conveyor onto pallet A, 2 layers, interlocked\u0000fhkksy": {
+  "reply": "Palletizing from the conveyor onto pallet A, 2 layers high, turning every other layer so they interlock.",
+  "question": null,
+  "steps": [
+   {
+    "op": "palletize",
+    "from": "conveyor",
+    "to": "pallet_a",
+    "layers": 2,
+    "interlock": true
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "palletize the conveyor onto pallet A, interlocked\u0000fhkksy": {
+  "reply": "Palletizing from the conveyor onto pallet A, turning every other layer so they interlock.",
+  "question": null,
+  "steps": [
+   {
+    "op": "palletize",
+    "from": "conveyor",
+    "to": "pallet_a",
+    "interlock": true
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "pick up billet_2 from the back\u0000fhkksy": {
+  "reply": "Picking up the billet from the back and holding it there.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_2",
+    "approach": "back"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "pick up billet_2 from the right\u0000fhkksy": {
+  "reply": "Picking up the billet from the right and holding it there.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_2",
+    "approach": "right"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "pick up billet_2 from the side and put it in the bin\u0000fhkksy": {
+  "reply": "Picking up the billet from the side and putting it in the reject bin.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_2",
+    "approach": "side"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "pick up the billet from the side\u0000fhkksy": {
+  "reply": "Picking up the billet from the side and holding it there.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "select": {
+     "kind": "billet"
+    },
+    "approach": "side"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "pick up the red box and hold it\u0000fhkksy": {
+  "reply": "Picking up the red box and holding it there.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "select": {
+     "kind": "box",
+     "color": "red"
+    }
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "pick up the yellow box and rotate it 90 degrees\u0000fhkksy": {
+  "reply": "Picking up the fragile yellow box, turning the tool 90° anticlockwise where it stands and holding it there.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_y1"
+   },
+   {
+    "op": "rotate",
+    "by_deg": 90
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "point the tool left\u0000fhkksy": {
+  "reply": "Turning the tool to face left.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "face": "left"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "push in 10 mm\u0000fhkksy": {
+  "reply": "Moving 10 mm along the tool.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     0,
+     0,
+     10
+    ],
+    "frame": "tool"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "put them back on the table\u00001vo3458": {
+  "reply": "Moving 4 billets to table 1.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 3
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "put them back on the table\u00001ym5r6w": {
+  "reply": "Moving 4 billets to table 1.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 3
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "raise 50 mm\u0000fhkksy": {
+  "reply": "Moving 50 mm up.",
+  "question": null,
+  "steps": [
+   {
+    "op": "move",
+    "by_mm": [
+     0,
+     50,
+     0
+    ]
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "release the gripper\u0000fhkksy": {
+  "reply": "Opening the gripper.",
+  "question": null,
+  "steps": [
+   {
+    "op": "release"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "remove the damaged boxes\u0000fhkksy": {
+  "reply": "The camera flagged one damaged box. Moving it to the reject bin.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "box_b2"
+   },
+   {
+    "op": "place",
+    "location": "reject_bin",
+    "slot": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "remove the reject bin\u0000fhkksy": {
+  "reply": "Removing the reject bin from the cell.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "remove_station",
+    "id": "reject_bin"
+   }
+  ]
+ },
+ "rename the cell to Bracket line 2\u0000yzvgoq": {
+  "reply": "Naming the cell \"Bracket line 2\".",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "rename",
+    "name": "Bracket line 2"
+   }
+  ]
+ },
+ "rotate 45 degrees clockwise\u0000fhkksy": {
+  "reply": "Turning the tool 45° clockwise where it stands.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": -45
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "rotate 90 degrees\u0000fhkksy": {
+  "reply": "Turning the tool 90° anticlockwise where it stands.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "rotate box_r1 by 45°\u0000fhkksy": {
+  "reply": "Turning the red box 45° anticlockwise where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "turn_part",
+    "object": "box_r1",
+    "by_deg": 45
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "rotate in place\u0000fhkksy": {
+  "reply": "Turning the tool 90° anticlockwise where it stands.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "rotate it 90 degrees\u0000fhkksy": {
+  "reply": "Turning the tool 90° anticlockwise where it stands.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "rotate it 90 degrees slowly\u0000fhkksy": {
+  "reply": "Turning the tool 90° anticlockwise where it stands. Speed reduced to 250 mm/s.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 250
+ },
+ "rotate the elbow -20°\u0000fhkksy": {
+  "reply": "Turning the elbow 20° clockwise.",
+  "question": null,
+  "steps": [
+   {
+    "op": "joint",
+    "joint": "elbow",
+    "by_deg": -20
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "rotate the red box 90 degrees\u0000fhkksy": {
+  "reply": "Turning the red box 90° anticlockwise where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "turn_part",
+    "select": {
+     "kind": "box",
+     "color": "red"
+    },
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "rotate the shoulder 30 degrees\u0000fhkksy": {
+  "reply": "Turning the shoulder 30° anticlockwise.",
+  "question": null,
+  "steps": [
+   {
+    "op": "joint",
+    "joint": "shoulder",
+    "by_deg": 30
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "save this position\u0000fhkksy": {
+  "reply": "Remembering this position as here.",
+  "question": null,
+  "steps": [
+   {
+    "op": "save_waypoint",
+    "name": "here"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "save this position as spot2\u0000fhkksy": {
+  "reply": "Remembering this position as spot2.",
+  "question": null,
+  "steps": [
+   {
+    "op": "save_waypoint",
+    "name": "spot2"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "set the red box upright\u0000fhkksy": {
+  "reply": "Standing the red box back upright where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "select": {
+     "kind": "box",
+     "color": "red"
+    },
+    "to": "upright"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "set wrist 3 to 0\u0000fhkksy": {
+  "reply": "Setting the wrist 3 to 0°.",
+  "question": null,
+  "steps": [
+   {
+    "op": "joint",
+    "joint": "wrist3",
+    "to_deg": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "slowly rotate it 90 degrees\u0000fhkksy": {
+  "reply": "Turning the tool 90° anticlockwise where it stands. Speed reduced to 250 mm/s.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 250
+ },
+ "spin it around\u0000fhkksy": {
+  "reply": "Turning the tool 180° anticlockwise where it stands.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": 180
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "stand box_r1 up\u0000fhkksy": {
+  "reply": "Standing the red box back upright where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "object": "box_r1",
+    "to": "upright"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "start a new cell with a UR10e\u0000fhkksy": {
+  "reply": "Starting a blank cell with a UR10e.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "new_cell",
+    "arm": "UR10e"
+   }
+  ]
+ },
+ "switch the lamp on\u0000fhkksy": {
+  "reply": "",
+  "question": "What should I do? For example: \"Put the blue boxes on pallet B\", \"Tend the CNC\" or \"How many boxes are on the conveyor?\"",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "switch to a UR5e\u0000fhkksy": {
+  "reply": "Switching the arm to a UR5e.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "set_arm",
+    "arm": "UR5e"
+   }
+  ]
+ },
+ "take billet_2 from the left\u0000fhkksy": {
+  "reply": "Picking up the billet from the left and holding it there.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_2",
+    "approach": "left"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "tend the machine\u000019rr0z": {
+  "reply": "Tending machine 1: I'll load 6 billets one at a time, run a 4-second cycle with the hatch shut, and put each finished part on table 1.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_5"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_5"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_6"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_6"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 4
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 5
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "tend the machine\u00001cjq6ap": {
+  "reply": "",
+  "question": "The raw parts on pallet A are stacked, so finished ones can't go back there. Add a table or pallet for the finished parts first.",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "tend the machine\u00001ub4a2s": {
+  "reply": "Tending machine 1: I'll load 4 billets one at a time, run a 4-second cycle with the hatch shut, and put each finished part back in its nest.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 3
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "tend the machine\u00004p0a45": {
+  "reply": "Tending machine 1: I'll load 4 billets one at a time, run a 4-second cycle with the hatch shut, and put each finished part back in its nest.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 3
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "tend the machine, then move all the billets to the pallet\u0000r92hwa": {
+  "reply": "Tending machine 1: I'll load 4 billets one at a time, run a 4-second cycle with the hatch shut, and put each finished part back in its nest. Then: Moving 4 billets to pallet A.",
+  "question": null,
+  "steps": [
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 2
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "machine_1"
+   },
+   {
+    "op": "machine",
+    "seconds": 4,
+    "station": "machine_1"
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "table_1",
+    "slot": 3
+   },
+   {
+    "op": "pick",
+    "object": "billet_1"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_2"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "pick",
+    "object": "billet_3"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 0
+   },
+   {
+    "op": "pick",
+    "object": "billet_4"
+   },
+   {
+    "op": "place",
+    "location": "pallet_a",
+    "slot": 1
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "tilt it back 30 degrees\u0000fhkksy": {
+  "reply": "Tilting the tool 30° back.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "about": "pitch",
+    "by_deg": -30
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "tip it to the left 20 degrees\u0000fhkksy": {
+  "reply": "Tilting the tool 20° left.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "about": "roll",
+    "by_deg": -20
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "trace a circle on the parts table\u0000fhkksy": {
+  "reply": "Tracing a circle on the parts table, 5 mm above the surface at 100 mm/s.",
+  "question": null,
+  "steps": [
+   {
+    "op": "trace",
+    "station": "parts_table",
+    "shape": "circle",
+    "height_mm": 5,
+    "speed_mm_s": 100
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "turn box_r1 back upright\u0000fhkksy": {
+  "reply": "Standing the red box back upright where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "object": "box_r1",
+    "to": "upright"
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "turn every other layer\u0000fhkksy": {
+  "reply": "",
+  "question": "What should I do? For example: \"Put the blue boxes on pallet B\", \"Tend the CNC\" or \"How many boxes are on the conveyor?\"",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "turn it 30 degrees anticlockwise\u0000fhkksy": {
+  "reply": "Turning the tool 30° anticlockwise where it stands.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": 30
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "turn off the lamp\u0000fhkksy": {
+  "reply": "",
+  "question": "What should I do? For example: \"Put the blue boxes on pallet B\", \"Tend the CNC\" or \"How many boxes are on the conveyor?\"",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "turn on the lamp\u0000fhkksy": {
+  "reply": "",
+  "question": "What should I do? For example: \"Put the blue boxes on pallet B\", \"Tend the CNC\" or \"How many boxes are on the conveyor?\"",
+  "steps": [],
+  "max_speed_mm_s": 500
+ },
+ "turn the base 90 degrees\u0000fhkksy": {
+  "reply": "Turning the base 90° anticlockwise.",
+  "question": null,
+  "steps": [
+   {
+    "op": "joint",
+    "joint": "base",
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "turn the gripper 45° clockwise\u0000fhkksy": {
+  "reply": "Turning the tool 45° clockwise where it stands.",
+  "question": null,
+  "steps": [
+   {
+    "op": "rotate",
+    "by_deg": -45
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "turn the red box upside down\u0000fhkksy": {
+  "reply": "Turning the red box upside down where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "flip",
+    "select": {
+     "kind": "box",
+     "color": "red"
+    }
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "turn the yellow box 90 degrees\u0000fhkksy": {
+  "reply": "Turning the fragile yellow box 90° anticlockwise where it lies.",
+  "question": null,
+  "steps": [
+   {
+    "op": "turn_part",
+    "object": "box_y1",
+    "by_deg": 90
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "use a UR30\u0000fhkksy": {
+  "reply": "Switching the arm to a UR30.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "set_arm",
+    "arm": "UR30"
+   }
+  ]
+ },
+ "use a vacuum gripper\u0000fhkksy": {
+  "reply": "Fitting the vacuum gripper.",
+  "question": null,
+  "steps": [],
+  "max_speed_mm_s": 500,
+  "cell_edits": [
+   {
+    "edit": "set_gripper",
+    "gripper": "vacuum"
+   }
+  ]
+ },
+ "wait for door open then turn on the lamp\u00001gi59ak": {
+  "reply": "Waiting up to 30 s for door open. Turning lamp on.",
+  "question": null,
+  "steps": [
+   {
+    "op": "wait_input",
+    "signal": "door_open",
+    "value": true,
+    "timeout_s": 30
+   },
+   {
+    "op": "set_output",
+    "signal": "lamp",
+    "value": true
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ },
+ "wrist 3 to 0 degrees\u0000fhkksy": {
+  "reply": "Setting the wrist 3 to 0°.",
+  "question": null,
+  "steps": [
+   {
+    "op": "joint",
+    "joint": "wrist3",
+    "to_deg": 0
+   },
+   {
+    "op": "home"
+   }
+  ],
+  "max_speed_mm_s": 500
+ }
+}
