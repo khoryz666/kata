@@ -72,3 +72,25 @@ test("a move over a bin or a machine stays above its walls (H: w2-1-0)", async (
     assert.ok(lowest > wall, `${to}: went down to ${lowest.toFixed(3)} m, walls at ${wall.toFixed(3)} m`);
   }
 });
+
+test("a production loop routed with if/else, or by 'not damaged', exports as a real endless loop", async () => {
+  const { buildProgram } = await import("../src/studio/motion.ts");
+  const { toURScript } = await import("../src/studio/urscript.ts");
+  loadCell(DEFAULT_CELL);
+  const held = (select: object) => ({ type: "held", select });
+  const swaps = ["pallet_a", "pallet_b", "reject_bin"].map((station) => ({ op: "if", condition: { type: "full", station }, then: [{ op: "swap", station }] }));
+  const bodies = [
+    // if damaged → bin, else if red → A, else → B
+    [...swaps, { op: "pick", select: { kind: "box", at: "conveyor" } }, { op: "if", condition: held({ condition: "damaged" }), then: [{ op: "place", location: "reject_bin" }], else: [{ op: "if", condition: held({ color: "red" }), then: [{ op: "place", location: "pallet_a" }], else: [{ op: "place", location: "pallet_b" }] }] }],
+    // damaged → bin, in good condition → A
+    [...swaps, { op: "pick", select: { kind: "box", at: "conveyor" } }, { op: "if", condition: held({ condition: "damaged" }), then: [{ op: "place", location: "reject_bin" }] }, { op: "if", condition: held({ condition: "ok" }), then: [{ op: "place", location: "pallet_a" }] }],
+  ];
+  for (const body of bodies) {
+    const start = CellState.initial();
+    const plan = validatePlan({ reply: "", question: null, max_speed_mm_s: 500, steps: [{ op: "repeat", forever: true, body }] }, start.describe(), "ai");
+    const p = buildProgram(plan, start);
+    assert.deepEqual(p.issues, []);
+    assert.ok(p.loop?.routed, JSON.stringify({ loop: p.loop, notes: p.notes }));
+    assert.match(toURScript(p, { instruction: "production", generatedAt: new Date(0) }), /while \(True\):/);
+  }
+});
