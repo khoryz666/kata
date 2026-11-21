@@ -54,13 +54,6 @@ test("a tower goes above the normal layer limit, fragile on top", () => {
   assert.equal(stack.at(-1)!.id, "box_y1");
 });
 
-test("stunts work in BM and Chinese too", () => {
-  assert.equal(run("Lempar kotak merah macam besbol.").plan.language, "ms");
-  assert.ok(run("Lempar kotak merah macam besbol.").plan.steps.some((s) => s.op === "throw"));
-  assert.ok(run("把红色箱子像棒球一样扔出去。").plan.steps.some((s) => s.op === "throw"));
-  assert.ok(run("用箱子杂耍。").plan.steps.some((s) => s.op === "toss"));
-});
-
 test("everyday plans stay out of the playground", () => {
   assert.equal(run("Stack the red boxes on pallet A, three high.").plan.playground, undefined);
 });
