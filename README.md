@@ -18,7 +18,7 @@ The simulator checks every move, goes round obstacles where it can, and sends wh
 
 | Path | What it is |
 | --- | --- |
-| `studio.html`, `src/studio/` | The Studio, Kata's planning and simulation workspace: the 3D cell, kinematics for six UR arms, the program interpreter with reach, clearance and payload checks and route search, cell editing by language, physics, the offline planner, URScript export. Also served as the public demo at `/studio` |
+| `studio.html`, `src/studio/` | The Studio, Kata's planning and simulation workspace: the 3D cell, kinematics for six UR arms, the program interpreter with reach, clearance and payload checks and route search, cell editing by language, physics, URScript export. Also served as the public demo at `/studio` |
 | `app.html`, `src/app/` | The app: workspaces, robots, cells, programs, runs and team, on Supabase |
 | `api/plan.ts` | Turns an instruction and the cell state into a structured plan with Gemini |
 | `api/approve.ts`, `src/shared/approval.ts` | Signs an approval for exactly one run of one program on one robot |
@@ -55,7 +55,7 @@ Live at https://kata-seventh-axis.vercel.app (Vercel project `kata`). Import thi
 
 `/demo` opens the Studio on the demo cell with no sign-in, so anyone with the link can try Kata. A banner points to `/app` for people who want their own cells; `/studio`, `/app` and `/admin` are unchanged. In dev, `/demo` is served by a small middleware in `vite.config.ts`; in production, by a rewrite in `vercel.json`.
 
-The Gemini planner works for anonymous visitors only under strict limits, and only when Redis (`KV_REST_API_*` or `UPSTASH_REDIS_REST_*`) is configured: 10 requests per IP per 10 minutes and 500 per day across everyone, answered with 429 beyond that. Without Redis the limits can't be enforced, so anonymous requests get 401 and the demo uses the offline planner. Signed-in access-list users keep their own limit (30 per 10 minutes). The Studio falls back to the offline planner whenever the AI planner is unavailable.
+The Gemini planner works for anonymous visitors only under strict limits, and only when Redis (`KV_REST_API_*` or `UPSTASH_REDIS_REST_*`) is configured: 10 requests per IP per 10 minutes and 500 per day across everyone, answered with 429 beyond that. Without Redis the limits can't be enforced, so anonymous requests get 401 and the demo says it can't plan. Signed-in access-list users keep their own limit (30 per 10 minutes). Kata only plans with the AI planner: when it is unavailable, busy or doesn't answer, the Studio says so and nothing is planned.
 
 ## Credits
 
