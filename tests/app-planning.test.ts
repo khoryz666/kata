@@ -6,12 +6,13 @@ import assert from "node:assert/strict";
 const { CellState, DEFAULT_CELL, feedConveyor, loadCell } = await import("../src/studio/cell.ts");
 const { applyCellEdits } = await import("../src/studio/celledit.ts");
 const { planChecked } = await import("../src/studio/planner.ts");
+const { recordedPlanner } = await import("./plans.ts");
 const { planRows, programNotes } = await import("../src/studio/plantext.ts");
 
 const ask = (instruction: string, edits: boolean) => {
   loadCell(DEFAULT_CELL);
   const state = CellState.initial();
-  return planChecked({ instruction, scene: state.describe() }, "offline", { cell: DEFAULT_CELL, state, edits });
+  return planChecked({ instruction, scene: state.describe() }, recordedPlanner, { cell: DEFAULT_CELL, state, edits });
 };
 
 test("where the cell can't be changed, a request to change it is flagged and leaves no edits in the plan", async () => {
