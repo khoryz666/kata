@@ -76,7 +76,7 @@ export async function programView(root: HTMLElement): Promise<void> {
 
   const cellSelect = h("select", { "aria-label": "Cell" });
   const robotSelect = h("select", { "aria-label": "Robot" });
-  const input = h("textarea", { rows: 3, maxlength: 2000, placeholder: 'e.g. "Stack the red boxes on pallet A, three high" or "Susun kotak merah atas palet A"' });
+  const input = h("textarea", { rows: 3, maxlength: 2000, placeholder: 'e.g. "Stack the red boxes on pallet A, three high"' });
   const planBtn = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Plan it");
   const result = h("div", { class: "result" });
   const cellBar = h("div", { class: "cellbar" });
@@ -400,12 +400,12 @@ export async function programView(root: HTMLElement): Promise<void> {
       const issues = saved ? saved.issues : program.issues;
       if (issues.length) {
         parts.push(
-          h("div", { class: "issues" }, h("strong", {}, "The simulator found problems:"), h("ul", {}, ...issues.map((i) => h("li", {}, describeIssue(i as never, plan.language))))),
+          h("div", { class: "issues" }, h("strong", {}, "The simulator found problems:"), h("ul", {}, ...issues.map((i) => h("li", {}, describeIssue(i as never))))),
         );
       } else {
         parts.push(h("p", { class: "ok" }, `Simulation passed: ${plan.steps.length} steps, ${program.cycleTime.toFixed(1)} s, no collisions.`));
         // Slowed moves, detours, and how a loop will be written for the controller.
-        for (const text of programNotes(plan, program, plan.language)) parts.push(h("p", { class: "muted" }, text));
+        for (const text of programNotes(plan, program)) parts.push(h("p", { class: "muted" }, text));
       }
 
       // The plan, step by step, and the program the controller would get.
