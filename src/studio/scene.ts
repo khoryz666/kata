@@ -734,6 +734,7 @@ export class CellScene {
       }
       mesh.position.set(...state.centre(o.id));
       if (o.location === "floor" && o.pose) mesh.quaternion.set(o.pose[3], o.pose[4], o.pose[5], o.pose[6]);
+      else if (o.turn) mesh.quaternion.set(...o.turn);
       else mesh.rotation.set(0, o.yaw ?? 0, 0);
       if (onBelt(o) && this.arrivals.has(o.id)) this.applyRide(o.id, mesh);
       else {
