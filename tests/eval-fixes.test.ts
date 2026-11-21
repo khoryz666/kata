@@ -94,3 +94,16 @@ test("a production loop routed with if/else, or by 'not damaged', exports as a r
     assert.match(toURScript(p, { instruction: "production", generatedAt: new Date(0) }), /while \(True\):/);
   }
 });
+
+test("a turn that would wind wrist 3 past its limit is reported, not unwound in an instant (URSim C150A0)", async () => {
+  const { buildProgram } = await import("../src/studio/motion.ts");
+  loadCell(DEFAULT_CELL);
+  const turn = (by_deg: number) => {
+    const start = CellState.initial();
+    return buildProgram(validatePlan({ reply: "", question: null, max_speed_mm_s: 500, steps: [{ op: "rotate", by_deg }] }, start.describe(), "ai"), start);
+  };
+  // From home, wrist 3 is at -22.8°: anticlockwise a full turn takes it to -382.8°, past -360°.
+  assert.ok(turn(360).issues.some((i) => i.kind === "limit"), JSON.stringify(turn(360).issues));
+  // The other way round stays inside the limit, and URSim ran it cleanly.
+  assert.deepEqual(turn(-360).issues, []);
+});
