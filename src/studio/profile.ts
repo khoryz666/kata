@@ -14,6 +14,9 @@ export const JOINT_SPEED_SLOW = 0.5;
 export const APPROACH_SPEED = 0.15;
 export const FRAGILE_SPEED = 0.25;
 export const TOUCH_SPEED = 0.02;
+/** How fast the tool may turn in a straight move, rad/s (about 45°/s), and how quickly it gets there, rad/s². */
+export const ROT_SPEED = 0.8;
+export const ROT_ACCEL = 1.6;
 
 /** A move along one axis of travel (metres, or radians for the slowest joint). */
 export interface Profile {
