@@ -3,6 +3,8 @@ import {
   MACHINE_SECONDS,
   type CellEdit,
   type Color,
+  type Facing,
+  type JointName,
   type Lang,
   type ObjectKind,
   type SceneDescription,
@@ -139,7 +141,7 @@ const TOWER = /\b(tower|skyscraper|tallest|menara)\b|高塔|叠成塔|塔/i;
 const TOWER_MAX = 6;
 
 const BM_WORDS =
-  /\b(kotak|susun|ambil|letak|atas|semua|pindah|pindahkan|masuk|tingkat|perlahan|palet|dari|dan|berapa|apa|ada|rosak|asingkan|ikut|warna|mesin|proses|bilet|peti|boleh|angkat|buang|tolong|kosongkan|meja|mana|gam|tambah|stesen|ulang|kali|tunggu|kemudian|hidupkan|matikan|jalankan|mulakan|pengeluaran|berterusan|selang)\b/i;
+  /\b(kotak|susun|ambil|letak|atas|semua|pindah|pindahkan|masuk|tingkat|perlahan|palet|dari|dan|berapa|apa|ada|rosak|asingkan|ikut|warna|mesin|proses|bilet|peti|boleh|angkat|buang|tolong|kosongkan|meja|mana|gam|tambah|stesen|ulang|kali|tunggu|kemudian|hidupkan|matikan|jalankan|mulakan|pengeluaran|berterusan|selang|putar|darjah|tutup|buka|pencengkam|lepaskan|hadap|condongkan|naik|turun|kiri|kanan|depan|belakang|tapak|bahu|siku|pergelangan|ingat|simpan|kembali|lengkok)\b/i;
 
 // Each colour's stack: the pallet's far corner and the far end of its front row, so the arm never
 // reaches down past one colour's stack to get to the other's.
@@ -424,6 +426,7 @@ const IN_TURN = /\s*[,;.，；。]?\s*(?:\band then\b|\bthen\b|\bafter that\b|\b
 function after(scene: SceneDescription, steps: Step[]): SceneDescription | null {
   const objects = scene.objects.map((o) => ({ ...o }));
   let holding: SceneObject | undefined;
+  const saved: string[] = [];
   for (const step of steps) {
     if (step.op === "pick") {
       if (!step.object) return null;
@@ -439,10 +442,12 @@ function after(scene: SceneDescription, steps: Step[]): SceneDescription | null 
     } else if (step.op === "machine") {
       const station = step.station ?? scene.locations.find((l) => l.kind === "machine")?.id;
       for (const o of objects) if (o.at === station) o.state = "finished";
-    } else if (!["home", "wait", "move", "set_speed", "set_output", "pulse_output", "wait_input", "message", "counter", "trace"].includes(step.op)) return null;
+    } else if (step.op === "save_waypoint") {
+      saved.push(step.name);
+    } else if (!["home", "wait", "move", "rotate", "joint", "arc", "set_speed", "set_output", "pulse_output", "wait_input", "message", "counter", "trace"].includes(step.op)) return null;
   }
   const locations = scene.locations.map((l) => ({ ...l, fill: Array.from({ length: l.slots }, (_, s) => objects.filter((o) => o.at === l.id && (o.slot ?? 0) === s).length) }));
-  return { ...scene, objects, locations };
+  return { ...scene, objects, locations, ...(saved.length ? { waypoints: [...(scene.waypoints ?? []), ...saved] } : {}) };
 }
 
 export function planOffline(instruction: string, scene: SceneDescription): Result {
@@ -561,7 +566,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   // Programs and cell edits. These come before the playground and the generic moves, so
   // "palletize it 3 times" or "add a pallet" are never mistaken for moving boxes.
   const parsed: Parsed = { text, lang, speed, scene, colours, kinds, source, targets, hits };
-  for (const intent of [defineIntent, repeatIntent, productionIntent, palletizeIntent, signalIntent, traceIntent, editIntent]) {
+  for (const intent of [defineIntent, repeatIntent, productionIntent, palletizeIntent, signalIntent, traceIntent, editIntent, manoeuvreIntent]) {
     const result = intent(parsed);
     if (result) return result;
   }
@@ -981,6 +986,415 @@ function liftReply(scene: SceneDescription, heavyAsked: boolean): Text {
 
 function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+// Manoeuvres: turning, nudging, joints, the gripper, waypoints and arcs ------------------
+
+const UNIT = "(mm|millimet\\w*|cm|centimet\\w*|metres?|meters?|m(?![a-z])|毫米|厘米|公分|米)";
+const DIST_G = new RegExp(`(-?\\d+(?:\\.\\d+)?)\\s*${UNIT}`, "gi");
+const HAS_DIST = new RegExp(`\\d\\s*${UNIT}`, "i");
+const ANGLE = /(-?\d+(?:\.\d+)?)\s*(?:°|º|˚|degrees?(?![a-z])|degs?(?![a-z])|darjah|度)/i;
+const ANGLE_WORD = /\b(ten|fifteen|twenty|thirty|forty[- ]five|sixty|ninety|(?:one |a )?hundred(?: and)? eighty|one eighty)\s*(?:degrees?|deg|darjah)(?![a-z])/i;
+const ANGLE_TURN = /\b(quarter|half|full)[- ]turn\b/i;
+const WORD_ANGLES: Record<string, number> = { ten: 10, fifteen: 15, twenty: 20, thirty: 30, "forty five": 45, sixty: 60, ninety: 90 };
+const BARE = /(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])/;
+const CCW = /\b(anti-?\s?clockwise|counter-?\s?clockwise|ccw)\b|\b(lawan|berlawanan arah) jam\b|逆时针/i;
+const CW = /\bclockwise\b|\bcw\b|\b(mengikut arah|ikut) jam\b|顺时针/i;
+
+const ROT_VERB = /\b(rotate|spin|twist|turn|swivel|putar|pusing)\b|旋转|转动|转|扭/i;
+const STRONG_ROT = /\b(rotate|spin|twist|putar|pusing)\b|旋转|转动|扭/i;
+const WEAK_OK = /\b(it|around|in place|on the spot|gripper|tool|wrist|hand)\b|原地|工具|夹爪/i;
+const SPIN_180 = /\bspin\b|\b(turn|flip)\b[^.]*\baround\b|掉头|转身|转个圈|转一圈/i;
+const TWIST = /\btwist\b|\btool'?s? (own )?axis\b|\b(its|own) axis\b|扭/i;
+const TILT_VERB = /\b(tilt|tip|lean|condongkan|condong|sengetkan|senget)\b|倾斜|倾/i;
+const FACE_VERB = /\b(face|facing|point|aim|hadap|menghadap|halakan|arahkan)\b|朝|面向|对准/i;
+const GRIPPER = /\b(gripper|grippers|fingers?|jaws?|pencengkam)\b|夹爪|夹具|手爪|吸盘/i;
+const GRIP_CLOSE = /\b(close|shut|tutup)\b[^.]*(?:\b(?:gripper|fingers?|jaws?|pencengkam)\b|夹爪)|\b(grip|clamp|clench|grab)\b|闭合|夹紧|夹住|合上/i;
+const GRIP_OPEN = /\b(open|buka)\b[^.]*(?:\b(?:gripper|fingers?|jaws?|pencengkam)\b|夹爪)|\b(release|let go|drop|lepaskan)\b|张开|松开|放开/i;
+const PICK_UP = /\b(pick|lift|take|grab|angkat|ambil)\b|拿起|捡起|抓起|提起|夹起/i;
+const HOLD = /\b(hold|pegang|kekalkan)\b|拿着|举着|握着|抓着/i;
+const MOVES = /\b(put|place|move|stack|carry|bring|send|pick|take|grab|letak|pindah\w*|susun|ambil|angkat)\b|放|搬|拿|捡|抓/i;
+const LAYER = /\b(layers?|lapisan)\b|层/i;
+const BIT = /\b(a bit|a little|slightly|a touch|a tad|sedikit|sikit)\b|一点|稍微|稍稍/i;
+const TOOL_AXIS = /\balong the (?:tool|gripper)\b|\bpush(?: it)? in\b|\bplunge\b|\bsepanjang (?:alat|tool)\b|沿(?:着)?(?:工具|夹爪)/i;
+const RETRACT = /\b(retract|withdraw|pull (?:it )?(?:out|back))\b|退出|缩回/i;
+const ARC_WORD = /\barc\b|\bbusur\b|\blengkok\b|圆弧/i;
+const ARC_POINT = new RegExp(`(-?\\d+(?:\\.\\d+)?)(?:\\s*[,，]\\s*|\\s+)(-?\\d+(?:\\.\\d+)?)(?:\\s*[,，]\\s*|\\s+)(-?\\d+(?:\\.\\d+)?)\\s*(mm|cm|m(?![a-z]))?`, "gi");
+const SAVE_WP = /\b(remember|save|store|mark|ingat|simpan)\b[^.]*\b(position|pose|spot|location|place|point|here|kedudukan|posisi|tempat|titik)\b|记住|记下|保存|存下/i;
+const THIS_POS = /\b(this|current|here|ini|sekarang|semasa)\b|这个|这里|当前|此处|现在/i;
+const WP_NAME = /\b(?:as|called|named|sebagai|bernama)\s+["“']?([a-z][a-z0-9_-]*)|(?:叫做?|为|作为|命名为|记为)\s*["“']?([a-z][a-z0-9_]*)/i;
+const GO_WORD = /\b(go|move|return|back|navigate|head|kembali|pergi)\b|回到|返回|去|移到|到/i;
+const ABSOLUTE = /\b(set|to|ke)\s*-?\d|\bset\b|转到|设为|设成|设置|调到/i;
+const JOINT_WORDS: [JointName, RegExp][] = [
+  ["wrist3", /\bwrist\s*(?:joint\s*)?(?:3|three)\b|\bpergelangan\s*(?:3|tiga)\b|(?:手)?腕\s*(?:3|三)/i],
+  ["wrist2", /\bwrist\s*(?:joint\s*)?(?:2|two)\b|\bpergelangan\s*(?:2|dua)\b|(?:手)?腕\s*(?:2|二)/i],
+  ["wrist1", /\bwrist\s*(?:joint\s*)?(?:1|one)\b|\bpergelangan\s*(?:1|satu)\b|(?:手)?腕\s*(?:1|一)/i],
+  ["base", /\b(base|tapak|pangkal)\b|底座|基座/i],
+  ["shoulder", /\b(shoulder|bahu)\b|肩/i],
+  ["elbow", /\b(elbow|siku)\b|肘/i],
+];
+const JOINT_NAME: Record<JointName, Text> = {
+  base: { en: "base", ms: "tapak", zh: "底座" },
+  shoulder: { en: "shoulder", ms: "bahu", zh: "肩部" },
+  elbow: { en: "elbow", ms: "siku", zh: "肘部" },
+  wrist1: { en: "wrist 1", ms: "pergelangan 1", zh: "腕1" },
+  wrist2: { en: "wrist 2", ms: "pergelangan 2", zh: "腕2" },
+  wrist3: { en: "wrist 3", ms: "pergelangan 3", zh: "腕3" },
+};
+
+// Words for the six ways the tool can point or move: up, down, left, right, front, back.
+const DIR_WORDS: [Facing, RegExp][] = [
+  ["up", /\b(up|upwards?|raise|naik|atas)\b|[向往朝]上|上升|抬高/gi],
+  ["down", /\b(down|downwards?|lower|turun|bawah)\b|[向往朝]下|下降/gi],
+  ["left", /\b(left|kiri)\b|左/gi],
+  ["right", /\b(right|kanan)\b|右/gi],
+  ["front", /\b(front|forwards?|ahead|depan|hadapan)\b|前/gi],
+  ["back", /\b(back|backwards?|rear|behind|belakang|undur)\b|后/gi],
+];
+const DIR: Record<Facing, Text> = {
+  up: { en: "up", ms: "atas", zh: "上" },
+  down: { en: "down", ms: "bawah", zh: "下" },
+  left: { en: "left", ms: "kiri", zh: "左" },
+  right: { en: "right", ms: "kanan", zh: "右" },
+  front: { en: "forward", ms: "depan", zh: "前" },
+  back: { en: "back", ms: "belakang", zh: "后" },
+};
+const VEC: Record<Facing, [number, number]> = { right: [0, 1], left: [0, -1], up: [1, 1], down: [1, -1], front: [2, 1], back: [2, -1] };
+const AXIS_DIRS: [Facing, Facing][] = [["right", "left"], ["up", "down"], ["front", "back"]];
+const SENSE: Record<"ccw" | "cw", Text> = {
+  ccw: { en: "anticlockwise", ms: "melawan arah jam", zh: "逆时针" },
+  cw: { en: "clockwise", ms: "mengikut arah jam", zh: "顺时针" },
+};
+
+const TILT_ASK: Text = {
+  en: 'Which way and how far should I tilt it? For example: "tilt it forward 30°".',
+  ms: 'Ke arah mana dan berapa darjah saya perlu condongkan? Contoh: "condongkan ke depan 30 darjah".',
+  zh: "往哪个方向倾斜多少度？例如：“向前倾斜30度”。",
+};
+const PART_ASK: Text = {
+  en: 'Which part should I pick up? For example: "pick up the red box and hold it".',
+  ms: 'Bahagian mana yang perlu saya ambil? Contoh: "ambil kotak merah dan pegang".',
+  zh: "要拿起哪个零件？例如：“拿起红色箱子并夹着”。",
+};
+const ARC_ASK: Text = {
+  en: 'Give me a point to pass through and a point to end at, in mm. For example: "arc through 600,300,0 to 400,300,300".',
+  ms: 'Beri satu titik untuk dilalui dan satu titik akhir dalam mm. Contoh: "lengkok melalui 600,300,0 ke 400,300,300".',
+  zh: "请给出经过的点和终点，单位毫米。例如：“走圆弧，经过600,300,0到400,300,300”。",
+};
+const jointAsk = (joint: JointName): Text => ({
+  en: `How far should the ${JOINT_NAME[joint].en} turn? For example: "turn the ${JOINT_NAME[joint].en} 90 degrees".`,
+  ms: `Berapa darjah ${JOINT_NAME[joint].ms} perlu diputar?`,
+  zh: `${JOINT_NAME[joint].zh}要转多少度？`,
+});
+
+/** What a manoeuvre does: its steps, a short phrase for the reply, and whether it leaves a part held. */
+interface Doing {
+  steps: Step[];
+  say: Text;
+  holding?: boolean;
+}
+type Made = Doing | Result | null;
+const isDoing = (x: Made): x is Doing => x !== null && "say" in x;
+
+const fmt = (n: number): string => String(Math.round(n * 10) / 10);
+
+function toMm(n: number, unit: string): number {
+  return n * (/^(cm|centi|厘米|公分)/i.test(unit) ? 10 : /^(m|metres?|meters?|米)$/i.test(unit) ? 1000 : 1);
+}
+
+/** The angle in the text, in degrees. Loose reads a bare number too, when no length is given. */
+function angleOf(text: string, loose = false): number | null {
+  const t = text.replace(/[−–]/g, "-");
+  const digits = t.match(ANGLE);
+  if (digits) return Number(digits[1]);
+  const word = t.match(ANGLE_WORD);
+  if (word) return /eighty/i.test(word[1]) ? 180 : WORD_ANGLES[word[1].toLowerCase().replace("-", " ")];
+  const turn = t.match(ANGLE_TURN);
+  if (turn) return { quarter: 90, half: 180, full: 360 }[turn[1].toLowerCase() as "quarter" | "half" | "full"];
+  const bare = loose && !HAS_DIST.test(t) ? t.match(BARE) : null;
+  return bare ? Number(bare[0]) : null;
+}
+
+/** Clockwise is negative, anticlockwise positive; a bare number keeps its own sign. */
+const signed = (text: string, angle: number): number => (CCW.test(text) ? Math.abs(angle) : CW.test(text) ? -Math.abs(angle) : angle);
+const sense = (by: number): Text => (by < 0 ? SENSE.cw : SENSE.ccw);
+
+/** Direction words in the text, in the order they come. */
+function dirsIn(text: string): { dir: Facing; at: number; end: number }[] {
+  const out: { dir: Facing; at: number; end: number }[] = [];
+  for (const [dir, re] of DIR_WORDS) {
+    for (const m of text.matchAll(re)) out.push({ dir, at: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** "up 50 mm and left 10 mm", "10 cm to the left", "a bit forward" as one [right, up, front] vector. */
+function relativeMm(text: string): [number, number, number] | null {
+  const v: [number, number, number] = [0, 0, 0];
+  const add = (dir: Facing, mm: number) => {
+    const [axis, sign] = VEC[dir];
+    v[axis] += sign * mm;
+  };
+  const found = [...text.matchAll(DIST_G)];
+  let used = 0;
+  found.forEach((m, i) => {
+    const mm = toMm(Number(m[1]), m[2]);
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const prev = i ? (found[i - 1].index ?? 0) + found[i - 1][0].length : 0;
+    let dirs = dirsIn(text.slice(Math.max(used, prev), start));
+    if (dirs.length === 0) {
+      dirs = dirsIn(text.slice(end, found[i + 1]?.index ?? text.length)).map((d) => ({ ...d, at: d.at + end, end: d.end + end }));
+      used = dirs.at(-1)?.end ?? used;
+    }
+    for (const d of dirs) add(d.dir, mm);
+  });
+  if (found.length === 0 && BIT.test(text)) for (const d of dirsIn(text)) add(d.dir, 20);
+  return v.some((n) => n !== 0) ? v : null;
+}
+
+function finish(p: Parsed, doing: Doing): Result {
+  const slow: Text = { en: " Speed reduced to 250 mm/s.", ms: " Kelajuan dikurangkan ke 250 mm/s.", zh: " 速度降到250 mm/s。" };
+  const say = doing.say;
+  const sentence: Text = { en: `${cap(say.en)}.`, ms: `${cap(say.ms)}.`, zh: `${say.zh}。` };
+  const reply = sentence[p.lang] + (p.speed < 500 ? slow[p.lang] : "");
+  // A plan that ends holding a part leaves it in the gripper: no home then.
+  if (doing.holding) return { reply, language: p.lang, question: null, steps: doing.steps, max_speed_mm_s: p.speed };
+  return done(p.lang, { en: reply, ms: reply, zh: reply }, doing.steps, p.speed);
+}
+
+interface Part {
+  ref: { object: string } | { select: Selector };
+  label: Text;
+}
+
+/** The part a sentence names: by id when exactly one matches, otherwise by selector. */
+function findPart(p: Parsed): Part | null {
+  const { text, scene, colours, kinds } = p;
+  const byId = scene.objects.find((o) => phrase(o.id).test(text));
+  if (!byId && kinds.length === 0 && colours.length === 0) return null;
+  const at = p.source ?? p.targets[0];
+  const matches = byId
+    ? [byId]
+    : scene.objects.filter(
+        (o) =>
+          (kinds.length === 0 || kinds.includes(o.kind)) &&
+          (colours.length === 0 || (o.color !== undefined && colours.includes(o.color))) &&
+          (!at || o.at === at) &&
+          (!FRAGILE.test(text) || o.fragile) &&
+          (!DAMAGED.test(text) || o.condition === "damaged"),
+      );
+  if (matches.length === 0) return null;
+  const one = matches.length === 1;
+  const shown: SceneObject = one ? matches[0] : { ...matches[0], fragile: false, condition: "ok" };
+  const label: Text = { en: `the ${describe(shown, "en")}`, ms: describe(shown, "ms"), zh: describe(shown, "zh") };
+  const select: Selector = { ...(kinds.length === 1 ? { kind: kinds[0] } : {}), ...(colours.length === 1 ? { color: colours[0] } : {}), ...(at ? { at } : {}) };
+  return { ref: one ? { object: matches[0].id } : { select }, label };
+}
+
+/** "Remember this position as spot1": the name after "as", or `here`. */
+function saveOf(p: Parsed): Made {
+  const { text } = p;
+  if (!SAVE_WP.test(text) || !THIS_POS.test(text) || p.kinds.length || p.colours.length) return null;
+  const m = text.match(WP_NAME);
+  const raw = (m?.[1] ?? m?.[2] ?? "here").toLowerCase().replace(/-/g, "_");
+  const name = ID.test(raw) ? raw : "here";
+  return {
+    steps: [{ op: "save_waypoint", name }],
+    say: { en: `remembering this position as ${name}`, ms: `mengingat kedudukan ini sebagai ${name}`, zh: `把当前位置记为${name}` },
+  };
+}
+
+/** "Go back to spot1", for a waypoint the cell has. */
+function goOf(p: Parsed): Made {
+  const wp = (p.scene.waypoints ?? []).find((w) => new RegExp(`(?<![a-z0-9_])${esc(w)}(?![a-z0-9_])`, "i").test(p.text));
+  if (!wp || !GO_WORD.test(p.text)) return null;
+  return { steps: [{ op: "move", to: wp }], say: { en: `going back to ${wp}`, ms: `kembali ke ${wp}`, zh: `回到${wp}` } };
+}
+
+/** "Do an arc through 600,300,0 to 400,300,300": two points in mm. */
+function arcOf(p: Parsed): Made {
+  if (!ARC_WORD.test(p.text)) return null;
+  const points = [...p.text.matchAll(ARC_POINT)].map((m) => {
+    const k = m[4] ? toMm(1, m[4]) : 1;
+    return [Number(m[1]) * k, Number(m[2]) * k, Number(m[3]) * k] as [number, number, number];
+  });
+  if (points.length < 2) return ask(p.lang, ARC_ASK, p.speed);
+  const [via, to] = points;
+  return {
+    steps: [{ op: "arc", via_mm: via, to_mm: to }],
+    say: {
+      en: `moving in an arc through ${via.join(", ")} to ${to.join(", ")} (mm)`,
+      ms: `bergerak melengkok melalui ${via.join(", ")} ke ${to.join(", ")} (mm)`,
+      zh: `走圆弧，经过${via.join("、")}，到${to.join("、")}（毫米）`,
+    },
+  };
+}
+
+/** "Pick up the red box and hold it", "pick it up and rotate it 90 degrees": a pick, maybe a turn, no place. */
+function holdOf(p: Parsed): Made {
+  const { text } = p;
+  if (!PICK_UP.test(text)) return null;
+  const made = ROT_VERB.test(text) || TILT_VERB.test(text) ? (tiltOf(p) ?? spinOf(p)) : null;
+  if (made && !isDoing(made)) return made;
+  const turn: Doing | null = made;
+  if (!turn && !HOLD.test(text)) return null;
+  const part = findPart(p);
+  if (!part) return ask(p.lang, PART_ASK, p.speed);
+  const l = part.label;
+  return {
+    steps: [{ op: "pick", ...part.ref }, ...(turn?.steps ?? [])],
+    say: {
+      en: `picking up ${l.en}${turn ? `, ${turn.say.en}` : ""} and holding it there`,
+      ms: `mengambil ${l.ms}${turn ? `, ${turn.say.ms}` : ""} dan memegangnya`,
+      zh: `拿起${l.zh}${turn ? `，${turn.say.zh}` : ""}并一直夹着`,
+    },
+    holding: true,
+  };
+}
+
+/** "Turn the base 90 degrees", "set wrist 3 to 0": one joint, by an angle or to one. */
+function jointOf(p: Parsed): Made {
+  const found = JOINT_WORDS.find(([, re]) => re.test(p.text));
+  if (!found) return null;
+  const [joint, re] = found;
+  const rest = p.text.replace(re, " ");
+  const absolute = ABSOLUTE.test(rest);
+  if (!ROT_VERB.test(rest) && !absolute) return null;
+  const angle = angleOf(rest, true);
+  if (angle === null) return ask(p.lang, jointAsk(joint), p.speed);
+  const j = JOINT_NAME[joint];
+  if (absolute) {
+    return {
+      steps: [{ op: "joint", joint, to_deg: angle }],
+      say: { en: `setting the ${j.en} to ${fmt(angle)}°`, ms: `menetapkan ${j.ms} kepada ${fmt(angle)}°`, zh: `把${j.zh}设到${fmt(angle)}度` },
+    };
+  }
+  const by = signed(rest, angle);
+  const [s, mag] = [sense(by), fmt(Math.abs(by))];
+  return {
+    steps: [{ op: "joint", joint, by_deg: by }],
+    say: { en: `turning the ${j.en} ${mag}° ${s.en}`, ms: `memutar ${j.ms} ${mag}° ${s.ms}`, zh: `把${j.zh}${s.zh}转${mag}度` },
+  };
+}
+
+/** "Turn the red box 90 degrees": a named part is turned where it lies. */
+function turnPartOf(p: Parsed): Made {
+  const { text } = p;
+  if (!ROT_VERB.test(text) || TILT_VERB.test(text)) return null;
+  const part = findPart(p);
+  if (!part) return null;
+  const by = signed(text, angleOf(text, true) ?? 90);
+  const [l, s, mag] = [part.label, sense(by), fmt(Math.abs(by))];
+  const step: Step = { op: "turn_part", ...part.ref, by_deg: by };
+  return {
+    steps: [step],
+    say: { en: `turning ${l.en} ${mag}° ${s.en} where it lies`, ms: `memutar ${l.ms} ${mag}° ${s.ms} di tempatnya`, zh: `把${l.zh}${s.zh}转${mag}度` },
+  };
+}
+
+/** "Close the gripper", "grab it", "let go": the gripper alone, unless a part is named. */
+function gripOf(p: Parsed): Made {
+  const { text } = p;
+  const alone = p.kinds.length === 0 && p.colours.length === 0 && p.hits.length === 0 && !p.scene.objects.some((o) => phrase(o.id).test(text));
+  if (!GRIPPER.test(text) && !alone) return null;
+  const close = text.search(GRIP_CLOSE);
+  const open = text.search(GRIP_OPEN);
+  if (close < 0 && open < 0) return null;
+  if (open < 0 || (close >= 0 && close < open)) {
+    return { steps: [{ op: "grip" }], say: { en: "closing the gripper", ms: "menutup pencengkam", zh: "闭合夹爪" }, holding: true };
+  }
+  return { steps: [{ op: "release" }], say: { en: "opening the gripper", ms: "membuka pencengkam", zh: "张开夹爪" } };
+}
+
+/** "Tilt it forward 30°": pitch for front and back, roll for left and right. */
+function tiltOf(p: Parsed): Made {
+  const { text } = p;
+  if (!TILT_VERB.test(text)) return null;
+  const side = dirsIn(text).find((d) => d.dir !== "up" && d.dir !== "down")?.dir;
+  const angle = angleOf(text);
+  if (!side || !angle) return ask(p.lang, TILT_ASK, p.speed);
+  const by = Math.abs(angle) * (side === "front" || side === "right" ? 1 : -1);
+  const [d, mag] = [DIR[side], fmt(Math.abs(angle))];
+  return {
+    steps: [{ op: "rotate", about: side === "front" || side === "back" ? "pitch" : "roll", by_deg: by }],
+    say: { en: `tilting the tool ${mag}° ${d.en}`, ms: `mencondongkan alat ${mag}° ke ${d.ms}`, zh: `把工具向${d.zh}倾斜${mag}度` },
+  };
+}
+
+/** "Face the front", "point the tool left": only the orientation changes. */
+function faceOf(p: Parsed): Made {
+  if (!FACE_VERB.test(p.text)) return null;
+  const dir = dirsIn(p.text)[0]?.dir;
+  if (!dir) return null;
+  const d = DIR[dir];
+  return { steps: [{ op: "move", face: dir }], say: { en: `turning the tool to face ${d.en}`, ms: `menghadapkan alat ke ${d.ms}`, zh: `让工具朝${d.zh}` } };
+}
+
+/** "Rotate it 90 degrees", "spin it around", "twist the tool 30°": a turn where the tool stands. */
+function spinOf(p: Parsed): Made {
+  const { text } = p;
+  if (!ROT_VERB.test(text)) return null;
+  let angle = angleOf(text, true);
+  if (angle === null) {
+    if (!STRONG_ROT.test(text) && !WEAK_OK.test(text)) return null;
+    angle = SPIN_180.test(text) ? 180 : 90;
+  }
+  if (angle === 0) return null;
+  const by = signed(text, angle);
+  const [s, mag] = [sense(by), fmt(Math.abs(by))];
+  if (TWIST.test(text)) {
+    return {
+      steps: [{ op: "rotate", about: "tool", by_deg: by }],
+      say: { en: `twisting the tool ${mag}° ${s.en} about its own axis`, ms: `memulas alat ${mag}° ${s.ms} pada paksinya`, zh: `让工具绕自身轴${s.zh}扭转${mag}度` },
+    };
+  }
+  return {
+    steps: [{ op: "rotate", by_deg: by }],
+    say: { en: `turning the tool ${mag}° ${s.en} where it stands`, ms: `memutar alat ${mag}° ${s.ms} di tempat`, zh: `让工具原地${s.zh}转${mag}度` },
+  };
+}
+
+/** "Move up 50 mm", "go left 10 cm", "push in 10 mm": a straight move from where the tool is. */
+function nudgeOf(p: Parsed): Made {
+  const { text } = p;
+  if (p.kinds.length || p.colours.length || p.hits.length || ADD_WORD.test(text) || STATION_WORDS.some(([, re]) => re.test(text))) return null;
+  if (TOOL_AXIS.test(text)) {
+    const first = text.match(new RegExp(DIST_G.source, "i"));
+    if (!first) return null;
+    const mm = toMm(Number(first[1]), first[2]) * (RETRACT.test(text) ? -1 : 1);
+    return {
+      steps: [{ op: "move", by_mm: [0, 0, mm], frame: "tool" }],
+      say: { en: `moving ${fmt(mm)} mm along the tool`, ms: `bergerak ${fmt(mm)} mm sepanjang alat`, zh: `沿工具方向移动${fmt(mm)}毫米` },
+    };
+  }
+  const v = relativeMm(text);
+  if (!v) return null;
+  const bits = AXIS_DIRS.flatMap(([pos, neg], i) => (v[i] === 0 ? [] : [{ d: DIR[v[i] > 0 ? pos : neg], mm: fmt(Math.abs(v[i])) }]));
+  return {
+    steps: [{ op: "move", by_mm: v }],
+    say: {
+      en: `moving ${bits.map((b) => `${b.mm} mm ${b.d.en}`).join(" and ")}`,
+      ms: `bergerak ${bits.map((b) => `${b.mm} mm ke ${b.d.ms}`).join(" dan ")}`,
+      zh: bits.map((b) => `向${b.d.zh}移动${b.mm}毫米`).join("，"),
+    },
+  };
+}
+
+/**
+ * Turns, nudges, joint moves, the gripper, waypoints and arcs. Signals ("turn on the lamp") and
+ * palletizing ("turn every other layer") keep their own meaning, and so does moving parts to a station.
+ */
+function manoeuvreIntent(p: Parsed): Result | null {
+  const { text } = p;
+  if (PALLETIZE.test(text) || INTERLOCK.test(text) || LAYER.test(text)) return null;
+  if ((TURN_ON.test(text) || TURN_OFF.test(text)) && angleOf(text) === null && !GRIPPER.test(text)) return null;
+  if (MOVES.test(text) && p.targets.length > 0) return null;
+  for (const make of [saveOf, goOf, arcOf, holdOf, jointOf, turnPartOf, gripOf, tiltOf, faceOf, spinOf, nudgeOf]) {
+    const made = make(p);
+    if (made) return isDoing(made) ? finish(p, made) : made;
+  }
+  return null;
 }
 
 // Intents beyond moving things ---------------------------------------------------
