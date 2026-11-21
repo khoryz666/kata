@@ -4,7 +4,7 @@
 
 import { validatePlan } from "../../src/shared/plan.ts";
 import { CellState } from "../../src/studio/cell.ts";
-import { solveIK, wrap, type Joints, type Pose } from "../../src/studio/kinematics.ts";
+import { rotationVector, solveIK, wrap, type Joints, type Pose, type V3 } from "../../src/studio/kinematics.ts";
 import { HOME_JOINTS, buildProgram } from "../../src/studio/motion.ts";
 import { planOffline } from "../../src/studio/offline-planner.ts";
 import { toURScript } from "../../src/studio/urscript.ts";
@@ -16,10 +16,24 @@ const JOINT_TOL = 0.002;
 const TCP_TOL = 0.001;
 /** A straight-line target must be reached in the same arm configuration as simulated, rad. */
 const BRANCH_TOL = 0.01;
+/** Tool orientation error allowed at a straight-line target, rad (about 0.1 degree). */
+const TURN_TOL = 0.002;
 
 const jointErr = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(wrap(v - b[i]))));
 /** Studio (y-up) point to the controller's base frame, as in urscript.ts. */
 const toBase = (p: Pose) => [-p.x, p.z, p.y];
+const dirToBase = (v: V3): V3 => [-v[0], v[2], v[1]];
+
+/** The angle between two orientations given as rotation vectors, rad. */
+function turnBetween(a: number[], b: number[]): number {
+  const quat = ([x, y, z]: number[]) => {
+    const t = Math.hypot(x, y, z);
+    const s = t < 1e-12 ? 0 : Math.sin(t / 2) / t;
+    return [x * s, y * s, z * s, Math.cos(t / 2)];
+  };
+  const [p, q] = [quat(a), quat(b)];
+  return 2 * Math.acos(Math.min(1, Math.abs(p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3])));
+}
 
 export async function verify(robot: Robot, instruction: string): Promise<boolean> {
   const state = CellState.initial();
@@ -30,10 +44,11 @@ export async function verify(robot: Robot, instruction: string): Promise<boolean
   const script = toURScript(program, { instruction, generatedAt: new Date() });
 
   // Targets, in order: the program starts by moving home.
-  const targets: ({ kind: "joint"; q: Joints } | { kind: "line"; xyz: number[]; q: Joints })[] = [{ kind: "joint", q: HOME_JOINTS }];
+  const targets: ({ kind: "joint"; q: Joints } | { kind: "line"; xyz: number[]; rot: V3; q: Joints })[] = [{ kind: "joint", q: HOME_JOINTS }];
+  let last = HOME_JOINTS;
   for (const c of program.commands) {
-    if (c.kind === "movej") targets.push({ kind: "joint", q: c.joints });
-    if (c.kind === "movel") targets.push({ kind: "line", xyz: toBase(c.pose), q: solveIK(c.pose)! });
+    if (c.kind === "movej") targets.push({ kind: "joint", q: (last = c.joints) });
+    if (c.kind === "movel") targets.push({ kind: "line", xyz: toBase(c.pose), rot: rotationVector(c.pose, dirToBase), q: (last = solveIK(c.pose, last)!) });
   }
 
   console.log(`Plan: ${plan.steps.length} steps, ${targets.length} moves, simulated cycle ${program.cycleTime.toFixed(1)} s`);
@@ -46,6 +61,7 @@ export async function verify(robot: Robot, instruction: string): Promise<boolean
   let worstJ = 0;
   let worstP = 0;
   let worstB = 0;
+  let worstR = 0;
   const failures: string[] = [];
   targets.forEach((t, i) => {
     let best = Infinity;
@@ -71,6 +87,9 @@ export async function verify(robot: Robot, instruction: string): Promise<boolean
       worstP = Math.max(worstP, best);
       const branch = jointErr(trace[at].q, t.q);
       worstB = Math.max(worstB, branch);
+      const turn = turnBetween(trace[at].tcp.slice(3, 6), t.rot);
+      worstR = Math.max(worstR, turn);
+      if (turn > TURN_TOL) failures.push(`move ${i + 1} (line): tool turned ${((turn * 180) / Math.PI).toFixed(3)} deg off`);
       if (best > TCP_TOL) failures.push(`move ${i + 1} (line): off by ${(best * 1000).toFixed(2)} mm`);
       if (branch > BRANCH_TOL) failures.push(`move ${i + 1} (line): arm configuration differs by ${((branch * 180) / Math.PI).toFixed(2)} deg`);
     }
@@ -79,6 +98,7 @@ export async function verify(robot: Robot, instruction: string): Promise<boolean
   console.log(`Worst joint-target error   ${((worstJ * 180) / Math.PI).toFixed(4)} deg`);
   console.log(`Worst line-target error    ${(worstP * 1000).toFixed(3)} mm`);
   console.log(`Worst configuration drift  ${((worstB * 180) / Math.PI).toFixed(4)} deg`);
+  console.log(`Worst tool orientation     ${((worstR * 180) / Math.PI).toFixed(4)} deg`);
   if (failures.length) {
     console.log(`FAIL\n  ${failures.join("\n  ")}`);
     return false;
