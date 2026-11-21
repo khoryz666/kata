@@ -31,8 +31,6 @@ export const PEDESTAL_HEIGHT = 0.6;
 export const FLOOR_Y = -PEDESTAL_HEIGHT;
 
 export interface LocationDef extends SceneLocation {
-  labelMs: string;
-  labelZh: string;
   surface: number;
   slotXZ: [number, number][];
   io?: ConveyorIO;
@@ -102,8 +100,6 @@ export interface StationDef {
   id: string;
   kind: StationKind;
   label: string;
-  labelMs?: string;
-  labelZh?: string;
   /** Footprint centre (x, z) and size (x, z) in metres, in the robot base frame (y up). */
   center: [number, number];
   size: [number, number];
@@ -254,35 +250,35 @@ export const DEFAULT_CELL: CellDefinition = {
   ],
   stations: [
     {
-      id: "conveyor", kind: "conveyor", label: "Conveyor", labelMs: "Konveyor", labelZh: "传送带",
+      id: "conveyor", kind: "conveyor", label: "Conveyor",
       center: [(CONVEYOR.x0 + CONVEYOR.x1) / 2, CONVEYOR.z], size: [CONVEYOR.x1 - CONVEYOR.x0, CONVEYOR.width],
       surface: 0.15, slots: conveyorSlots, maxLayers: 1, accepts: ["box", "crate"],
       // Production: boxes keep coming out of the infeed hood, one in nine of them damaged.
       source: { kind: "box", mix: ["red", "blue", "yellow", "red", "green", "blue"], damagedEvery: 9 },
     },
     {
-      id: "pallet_a", kind: "pallet", label: "Pallet A", labelMs: "Palet A", labelZh: "A号托盘",
+      id: "pallet_a", kind: "pallet", label: "Pallet A",
       center: [0.72, 0.36], size: [PALLET_SIZE[0], PALLET_SIZE[1]], surface: -0.45, maxLayers: 4, accepts: ["box", "crate"],
       // 250 mm apart across the gripper, so its open fingers clear the next stack.
       slots: [[0.58, 0.25], [0.86, 0.25], [0.58, 0.5], [0.86, 0.5]],
     },
     {
-      id: "pallet_b", kind: "pallet", label: "Pallet B", labelMs: "Palet B", labelZh: "B号托盘",
+      id: "pallet_b", kind: "pallet", label: "Pallet B",
       center: [-0.72, 0.36], size: [PALLET_SIZE[0], PALLET_SIZE[1]], surface: -0.45, maxLayers: 4, accepts: ["box", "crate"],
       slots: [[-0.58, 0.25], [-0.86, 0.25], [-0.58, 0.5], [-0.86, 0.5]],
     },
     {
-      id: "reject_bin", kind: "bin", label: "Reject bin", labelMs: "Tong reject", labelZh: "废料箱",
+      id: "reject_bin", kind: "bin", label: "Reject bin",
       center: BIN.center, size: [BIN.size[0], BIN.size[1]], surface: -0.53, wallTop: BIN.wallTop, maxLayers: 2, accepts: ["box", "billet"],
       slots: [[-0.15, 0.8], [0.15, 0.8]],
     },
     {
-      id: "parts_table", kind: "table", label: "Parts table", labelMs: "Meja komponen", labelZh: "零件台",
+      id: "parts_table", kind: "table", label: "Parts table",
       center: PARTS_TABLE.center, size: [PARTS_TABLE.size[0], PARTS_TABLE.size[1]], surface: -0.15, maxLayers: 1, accepts: ["billet"],
       slots: [[0.67, -0.3], [0.8, -0.3], [0.93, -0.3], [0.67, -0.1], [0.8, -0.1], [0.93, -0.1]],
     },
     {
-      id: "cnc", kind: "machine", label: "CNC machine", labelMs: "Mesin CNC", labelZh: "数控机床",
+      id: "cnc", kind: "machine", label: "CNC machine",
       center: CNC.center, size: [CNC.size[0], CNC.size[1]], surface: -0.1, wallTop: CNC.wallTop, maxLayers: 1, accepts: ["billet"],
       slots: [CNC.center],
     },
@@ -305,24 +301,24 @@ export const BENCH_CELL: CellDefinition = {
   stations: [
     {
       // "parts_table", like cell 1's, so the offline planner tends the CNC here too.
-      id: "parts_table", kind: "table", label: "Parts tray", labelMs: "Dulang komponen", labelZh: "零件盘",
+      id: "parts_table", kind: "table", label: "Parts tray",
       // Nests 140 mm apart across the gripper (z), so the open fingers clear the next billet.
       center: [0.27, -0.13], size: [0.2, 0.26], surface: -0.25, maxLayers: 1, accepts: ["billet"],
       slots: [[0.22, -0.2], [0.32, -0.2], [0.22, -0.06], [0.32, -0.06]],
     },
     {
-      id: "done_tray", kind: "table", label: "Finished tray", labelMs: "Dulang siap", labelZh: "成品盘",
+      id: "done_tray", kind: "table", label: "Finished tray",
       center: [0.27, 0.15], size: [0.2, 0.26], surface: -0.25, maxLayers: 1, accepts: ["billet"],
       slots: [[0.22, 0.08], [0.32, 0.08], [0.22, 0.22], [0.32, 0.22]],
     },
     {
-      id: "cnc", kind: "machine", label: "CNC machine", labelMs: "Mesin CNC", labelZh: "数控机床",
+      id: "cnc", kind: "machine", label: "CNC machine",
       // Deep enough inside the guard for the open fingers.
       center: [-0.3, -0.08], size: [0.2, 0.22], surface: -0.25, wallTop: -0.13, maxLayers: 1, accepts: ["billet"],
       slots: [[-0.3, -0.08]],
     },
     {
-      id: "reject_bin", kind: "bin", label: "Reject bin", labelMs: "Tong reject", labelZh: "废料箱",
+      id: "reject_bin", kind: "bin", label: "Reject bin",
       center: [-0.24, 0.2], size: [0.26, 0.22], surface: -0.36, wallTop: -0.24, maxLayers: 1, accepts: ["billet"],
       slots: [[-0.3, 0.2], [-0.18, 0.2]],
     },
@@ -360,8 +356,6 @@ export function loadCell(def: CellDefinition): void {
       id: st.id,
       kind: st.kind,
       label: st.label,
-      labelMs: st.labelMs ?? st.label,
-      labelZh: st.labelZh ?? st.label,
       surface: st.surface,
       slots: slotXZ.length,
       max_layers: st.maxLayers,
@@ -870,8 +864,6 @@ export function validateCell(raw: unknown): { cell: CellDefinition | null; error
     ...(waypoints.length ? { waypoints } : {}),
     stations: stations.map((st) => ({
       id: st.id, kind: st.kind, label: st.label.trim(), center: st.center, size: st.size, surface: st.surface,
-      ...(st.labelMs ? { labelMs: st.labelMs } : {}),
-      ...(st.labelZh ? { labelZh: st.labelZh } : {}),
       ...(st.slots ? { slots: st.slots } : { grid: st.grid }),
       ...(st.wallTop !== undefined ? { wallTop: st.wallTop } : {}),
       maxLayers: st.maxLayers, accepts: st.accepts,
