@@ -5,7 +5,6 @@ import {
   type Color,
   type Facing,
   type JointName,
-  type Lang,
   type ObjectKind,
   type SceneDescription,
   type SceneObject,
@@ -17,109 +16,104 @@ import {
 
 // A rule-based planner for when the AI planner is unreachable. It understands
 // moving, stacking and sorting boxes, rejecting damaged ones, tending the CNC,
-// questions about the cell, and the payload and fragile rules, in English, BM
-// and Chinese. It reads the stations, parts, payload and signals of the cell it
-// is given, repeats tasks, palletizes, runs production, traces paths and edits
-// the cell by description. A small simulation keeps every pick on top of its stack.
+// questions about the cell, and the payload and fragile rules. It reads the
+// stations, parts, payload and signals of the cell it is given, repeats tasks,
+// palletizes, runs production, traces paths and edits the cell by description.
+// A small simulation keeps every pick on top of its stack.
 
 type Result = {
   reply: string;
-  language: Lang;
   question: string | null;
   steps: Step[];
   max_speed_mm_s: number;
   playground?: boolean;
   cell_edits?: CellEdit[];
 };
-type Text = Record<Lang, string>;
 
 const COLORS: [Color, RegExp][] = [
-  ["red", /\b(red|merah)\b|红/i],
-  ["blue", /\b(blue|biru)\b|蓝/i],
-  ["yellow", /\b(yellow|kuning)\b|黄/i],
-  ["green", /\b(green|hijau)\b|绿/i],
+  ["red", /\bred\b/i],
+  ["blue", /\bblue\b/i],
+  ["yellow", /\byellow\b/i],
+  ["green", /\bgreen\b/i],
 ];
 
 const KIND_WORDS: [ObjectKind, RegExp][] = [
-  ["billet", /\b(billets?|parts?|blanks?|bilet|komponen)\b|坯料|零件|工件/i],
-  ["crate", /\b(crates?|peti)\b|板条箱|木箱/i],
-  ["box", /\b(box(es)?|cartons?|kotak)\b|箱子|纸箱/i],
+  ["billet", /\b(billets?|parts?|blanks?)\b/i],
+  ["crate", /\bcrates?\b/i],
+  ["box", /\b(box(es)?|cartons?)\b/i],
 ];
 
 const PLACES: [string, RegExp][] = [
-  ["pallet_a", /\b(pallet|palet)\s*a\b|a\s*号?\s*托盘|托盘\s*a/gi],
-  ["pallet_b", /\b(pallet|palet)\s*b\b|b\s*号?\s*托盘|托盘\s*b/gi],
-  ["reject_bin", /\b(reject|bin|scrap|trash|buang)\b|\btong\b|废料箱|废料|垃圾/gi],
-  ["parts_table", /\b(parts?\s+table|table|meja)\b|零件台/gi],
-  ["cnc", /\b(cnc|machine)\b|\bmesin\b|机床|数控/gi],
-  ["conveyor", /\b(conveyor|konveyor)\b|传送带/gi],
+  ["pallet_a", /\bpallet\s*a\b/gi],
+  ["pallet_b", /\bpallet\s*b\b/gi],
+  ["reject_bin", /\b(reject|bin|scrap|trash)\b/gi],
+  ["parts_table", /\b(parts?\s+table|table)\b/gi],
+  ["cnc", /\b(cnc|machine)\b/gi],
+  ["conveyor", /\bconveyor\b/gi],
 ];
-const FROM = /\b(from|off|dari)\s*(the\s+)?$|从\s*$/i;
+const FROM = /\b(from|off)\s*(the\s+)?$/i;
 
 const NUMBERS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
-  satu: 1, dua: 2, tiga: 3, empat: 4, lima: 5, enam: 6,
-  一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6,
 };
-const NUM = "(\\d+|one|two|three|four|five|six|satu|dua|tiga|empat|lima|enam|一|二|两|三|四|五|六)";
-const STACK_HEIGHT = new RegExp(`${NUM}\\s*(high|tall|layers?|levels?|tingkat|lapis|层)`, "i");
-const STACK_WORD = /\b(stack|susun|tindih)\b|叠|堆/i;
-const COUNT = new RegExp(`${NUM}\\s*(red|blue|yellow|green|merah|biru|kuning|hijau|raw|mentah)?\\s*(boxes|box|kotak|billets?|parts?|bilet|komponen|个|箱|件|根)`, "i");
-const SINGLE = /\b(a|an|one|satu|sebuah|sebiji)\s+(red|blue|yellow|green|box|billet|part|crate|merah|biru|kuning|hijau|kotak|bilet)\b|一个|一件|一根/i;
-const ALL = /\b(all|every|everything|semua|segala|kesemua)\b|所有|全部/i;
-const SLOW = /\b(slow|slowly|careful|carefully|gently|perlahan|lambat|pelan|hati-hati)\b|慢|小心/i;
-const FAST = /\b(fast|quick|quickly|faster|cepat|laju)\b|快/i;
-const PEOPLE = /\b(people|person|worker|operator|orang|pekerja)\b|工人|有人/i;
+const NUM = "(\\d+|one|two|three|four|five|six)";
+const STACK_HEIGHT = new RegExp(`${NUM}\\s*(high|tall|layers?|levels?)`, "i");
+const STACK_WORD = /\bstack\b/i;
+const COUNT = new RegExp(`${NUM}\\s*(red|blue|yellow|green|raw)?\\s*(boxes|box|billets?|parts?)`, "i");
+const SINGLE = /\b(a|an|one)\s+(red|blue|yellow|green|box|billet|part|crate)\b/i;
+const ALL = /\b(all|every|everything)\b/i;
+const SLOW = /\b(slow|slowly|careful|carefully|gently)\b/i;
+const FAST = /\b(fast|quick|quickly|faster)\b/i;
+const PEOPLE = /\b(people|person|worker|operator)\b/i;
 
-const HELP = /\b(help|what can you do|bantuan|boleh buat apa)\b|你能做什么|帮助|怎么用/i;
-const HOW_MANY = /\b(how many|count|berapa)\b|多少|几个|几件|几根/i;
-const WHERE = /\b(where|di mana|mana)\b|在哪/i;
-const WHATS_ON = /\b(what'?s|what is|what are|apa (yang )?ada)\b|有什么|有哪些/i;
-const CAN_LIFT = /\b(can you|could you|are you able|boleh(kah)?)\b.*\b(lift|carry|move|pick|handle|angkat|bawa|pindah)|能不能|能否|能.{0,2}(搬|举|拿)|可以.{0,4}(搬|举|拿)|搬得动/i;
-const TEND = /\b(tend|machine|machining|mill|process|cut|mesinkan|proses|larik)\b|加工|上下料/i;
-const SORT = /\b(sort|organi[sz]e|by colou?r|asingkan|isih|ikut warna)\b|分类|分拣|按颜色/i;
-const DAMAGED = /\b(damaged?|broken|defect(ive|s)?|faulty|rosak|cacat|pecah|qc)\b|损坏|破损|次品|坏/i;
-const FRAGILE = /\b(fragile|mudah pecah)\b|易碎/i;
-const CLEAR = /\b(clear|empty|unload|kosongkan)\b|清空|卸/i;
+const HELP = /\b(help|what can you do)\b/i;
+const HOW_MANY = /\b(how many|count)\b/i;
+const WHERE = /\bwhere\b/i;
+const WHATS_ON = /\b(what'?s|what is|what are)\b/i;
+const CAN_LIFT = /\b(can you|could you|are you able)\b.*\b(lift|carry|move|pick|handle)/i;
+const TEND = /\b(tend|machine|machining|mill|process|cut)\b/i;
+const SORT = /\b(sort|organi[sz]e|by colou?r)\b/i;
+const DAMAGED = /\b(damaged?|broken|defect(ive|s)?|faulty|qc)\b/i;
+const FRAGILE = /\bfragile\b/i;
+const CLEAR = /\b(clear|empty|unload)\b/i;
 
 // Programs: loops, palletizing, production, signals and paths
-const TIMES_EN = new RegExp(`\\b${NUM}\\s*(?:times|kali)\\b`, "i");
-const TIMES_ZH = new RegExp(`${NUM}\\s*次|重复\\s*${NUM}`, "i");
-const REPEAT_WORD = /\b(repeat|ulang)\b|重复/gi;
-const PALLETIZE = /\bpalleti[sz](e|ing)\b|码垛/i;
-const INTERLOCK = /\b(interlock(ed|ing)?|alternate|alternating|brick|selang(-seli)?)\b|交错/i;
-const PRODUCTION = /\b(run|start|begin)\s+(the\s+)?production\b|\bproduction mode\b|\b(jalankan|mulakan)\s+(mod\s+)?pengeluaran\b|开始生产|运行生产/i;
-const CONTINUOUS = /\bkeep\b.*\bgoing\b|\bcontinuous(ly)?\b|\bnon-?stop\b|\bforever\b|\bberterusan\b|持续/i;
-const THEN = /\b(then|kemudian|lepas itu)\b|然后/i;
-const WAIT = /\b(wait|tunggu)\b|等待|等/i;
-const TURN_OFF = /\b(turn|switch|set)\b[^.]*?\boff\b|\bmatikan\b|关闭|关掉/i;
-const TURN_ON = /\b(turn|switch|set)\b[^.]*?\bon\b|\bhidupkan\b|打开|开启/i;
-const TRACE = /\b(trace|glue|dispense|seal|inspect)\b|\bgam\b|涂胶|点胶/i;
+const TIMES = new RegExp(`\\b${NUM}\\s*times\\b`, "i");
+const REPEAT_WORD = /\brepeat\b/gi;
+const PALLETIZE = /\bpalleti[sz](e|ing)\b/i;
+const INTERLOCK = /\b(interlock(ed|ing)?|alternate|alternating|brick)\b/i;
+const PRODUCTION = /\b(run|start|begin)\s+(the\s+)?production\b|\bproduction mode\b/i;
+const CONTINUOUS = /\bkeep\b.*\bgoing\b|\bcontinuous(ly)?\b|\bnon-?stop\b|\bforever\b/i;
+const THEN = /\bthen\b/i;
+const WAIT = /\bwait\b/i;
+const TURN_OFF = /\b(turn|switch|set)\b[^.]*?\boff\b/i;
+const TURN_ON = /\b(turn|switch|set)\b[^.]*?\bon\b/i;
+const TRACE = /\b(trace|glue|dispense|seal|inspect)\b/i;
 const TRACE_SHAPE_WORDS: [TraceShape, RegExp][] = [
-  ["circle", /\b(circle|circular|round|bulatan|bulat)\b|圆/i],
-  ["zigzag", /\b(zig-?zag)\b|之字|锯齿/i],
-  ["line", /\b(line|garis|garisan)\b|直线|线/i],
-  ["rectangle", /\b(rectangle|rectangular|square|segi empat)\b|矩形|方形/i],
+  ["circle", /\b(circle|circular|round)\b/i],
+  ["zigzag", /\bzig-?zag\b/i],
+  ["line", /\bline\b/i],
+  ["rectangle", /\b(rectangle|rectangular|square)\b/i],
 ];
 
 // Cell edits by description
-const ADD_WORD = /\b(add|tambah|insert|new)\b|添加|加一个|加个|再加|新增/i;
-const REMOVE_WORD = /\b(remove|delete|get rid of|take away)\b|\b(buang|alih keluar|padam)\s+(stesen|konveyor|palet|tong|meja|mesin)\b|删除|移除/i;
-const MOVE_WORD = /\b(move|shift|nudge|slide|geser|alih|pindah(kan)?)\b|移动|挪/i;
+const ADD_WORD = /\b(add|insert|new)\b/i;
+const REMOVE_WORD = /\b(remove|delete|get rid of|take away)\b/i;
+const MOVE_WORD = /\b(move|shift|nudge|slide)\b/i;
 const STATION_WORDS: [StationKind, RegExp][] = [
-  ["conveyor", /\b(conveyor|konveyor)\b|传送带/i],
-  ["pallet", /\b(pallet|palet)s?\b|托盘/i],
-  ["bin", /\b(bin|tong)\b|废料箱/i],
-  ["table", /\b(table|tray|meja|dulang)\b|零件台|桌/i],
-  ["machine", /\b(machine|cnc|mesin)\b|机床|数控/i],
+  ["conveyor", /\bconveyor\b/i],
+  ["pallet", /\bpallets?\b/i],
+  ["bin", /\bbin\b/i],
+  ["table", /\b(table|tray)\b/i],
+  ["machine", /\b(machine|cnc)\b/i],
 ];
-const NAMED = /\b(?:called|named|bernama)\s+["“']?([^\s"”',.]+(?:\s+(?!(?:on|at|to|in|di|ke)\b)[^\s"”',.]+)*)|叫(?:做)?\s*([^\s，。,.在到]+)/i;
-const DIRECTION = /\b(front|forward|back|rear|behind|left|right|depan|belakang|kiri|kanan)\b|前|后|左|右/gi;
-const DISTANCE = /(-?\d+(?:\.\d+)?)\s*(mm|cm|millimet\w*|centimet\w*|毫米|厘米|公分)/i;
+const NAMED = /\b(?:called|named)\s+["“']?([^\s"”',.]+(?:\s+(?!(?:on|at|to|in)\b)[^\s"”',.]+)*)/i;
+const DIRECTION = /\b(front|forward|back|rear|behind|left|right)\b/gi;
+const DISTANCE = /(-?\d+(?:\.\d+)?)\s*(mm|cm|millimet\w*|centimet\w*)/i;
 const ARM = /\bUR\s?(3e|5e|10e|16e|20|30)\b/i;
-const USE_ARM = /\b(use|switch to|change to|guna(kan)?)\b|使用|换成|换|用/i;
-const VACUUM = /\b(vacuum|suction|vakum|sedutan)\b|真空|吸盘/i;
-const FINGERS = /\b(fingers?|two-finger|jari)\b|手指|夹爪|二指|两指/i;
+const USE_ARM = /\b(use|switch to|change to)\b/i;
+const VACUUM = /\b(vacuum|suction)\b/i;
+const FINGERS = /\b(fingers?|two-finger)\b/i;
 /** "a table", "two pallets", "another bin": a station to build, as opposed to "the table" already there. */
 const NEW_STATION = new RegExp(
   `\\b(?:(a|an|another|one more)|${NUM})\\s+(?:(?:new|more|extra|second|third|big|small|empty)\\s+)*(conveyor|belt|pallets?|bins?|tables?|trays?|machines?|cnc)\\b`,
@@ -128,20 +122,17 @@ const NEW_STATION = new RegExp(
 /** "with 4 red billets", "holding six boxes": what a new station starts with. */
 const LOADED_WITH = new RegExp(`\\b(?:with|holding|carrying|of)\\s+${NUM}\\s+(?:(red|blue|yellow|green)\\s+)?[a-z_ ]+`, "i");
 /** "them", "those": whatever the last sentence was about, which here is whatever is not where it should go. */
-const THEM = /\b(them|those|these|the lot|the rest)\b|它们|semuanya\b/i;
-const IT = /\b(it|that one|this one)\b|它(?!们)/i;
-const NEW_CELL = /\b(new|blank|empty|fresh)\s+cell\b|\bsel\s+(baharu|baru|kosong)\b|新建|空白(的)?(工作)?单元|新的?(工作)?单元/i;
+const THEM = /\b(them|those|these|the lot|the rest)\b/i;
+const IT = /\b(it|that one|this one)\b/i;
+const NEW_CELL = /\b(new|blank|empty|fresh)\s+cell\b/i;
 
 // Playground: simulation-only stunts
-const THROW = /\b(throw|chuck|fling|pitch|hurl|yeet|lempar|baling|campak)\b|扔|投|抛出|丢/i;
-const BASKET = /\b(shoot|basket|dunk|masukkan)\b|投篮/i;
-const LAUNCH = /\b(launch|rocket|catapult|lancar|lontar)\b|in(to)? the (air|sky)|ke udara|发射|弹射|抛向空中|飞上天|抛到空中/i;
-const JUGGLE = /\b(juggle|juggling|keepy|lambung)\b|杂耍|抛接|颠球/i;
-const TOWER = /\b(tower|skyscraper|tallest|menara)\b|高塔|叠成塔|塔/i;
+const THROW = /\b(throw|chuck|fling|pitch|hurl|yeet)\b/i;
+const BASKET = /\b(shoot|basket|dunk)\b/i;
+const LAUNCH = /\b(launch|rocket|catapult)\b|in(to)? the (air|sky)/i;
+const JUGGLE = /\b(juggle|juggling|keepy)\b/i;
+const TOWER = /\b(tower|skyscraper|tallest)\b/i;
 const TOWER_MAX = 6;
-
-const BM_WORDS =
-  /\b(kotak|susun|ambil|letak|atas|semua|pindah|pindahkan|masuk|tingkat|perlahan|palet|dari|dan|berapa|apa|ada|rosak|asingkan|ikut|warna|mesin|proses|bilet|peti|boleh|angkat|buang|tolong|kosongkan|meja|mana|gam|tambah|stesen|ulang|kali|tunggu|kemudian|hidupkan|matikan|jalankan|mulakan|pengeluaran|berterusan|selang|putar|darjah|tutup|buka|pencengkam|lepaskan|hadap|condongkan|naik|turun|kiri|kanan|depan|belakang|tapak|bahu|siku|pergelangan|ingat|simpan|kembali|lengkok)\b/i;
 
 // Each colour's stack: the pallet's far corner and the far end of its front row, so the arm never
 // reaches down past one colour's stack to get to the other's.
@@ -152,38 +143,31 @@ const SORT_SLOTS: Record<Color, [string, number]> = {
   green: ["pallet_b", 1],
 };
 
-function detectLang(text: string): Lang {
-  if (/[一-鿿]/.test(text)) return "zh";
-  return BM_WORDS.test(text) ? "ms" : "en";
-}
-
 function toNumber(word: string): number {
   return NUMBERS[word.toLowerCase()] ?? Number(word);
 }
 
-const COLOR_NAMES: Record<Lang, Record<Color, string>> = {
-  en: { red: "red", blue: "blue", yellow: "yellow", green: "green" },
-  ms: { red: "merah", blue: "biru", yellow: "kuning", green: "hijau" },
-  zh: { red: "红色", blue: "蓝色", yellow: "黄色", green: "绿色" },
+const PLACE_NAMES: Record<string, string> = {
+  pallet_a: "pallet A",
+  pallet_b: "pallet B",
+  reject_bin: "the reject bin",
+  conveyor: "the conveyor",
+  parts_table: "the parts table",
+  cnc: "the CNC",
 };
 
-const PLACE_NAMES: Record<Lang, Record<string, string>> = {
-  en: { pallet_a: "pallet A", pallet_b: "pallet B", reject_bin: "the reject bin", conveyor: "the conveyor", parts_table: "the parts table", cnc: "the CNC" },
-  ms: { pallet_a: "palet A", pallet_b: "palet B", reject_bin: "tong reject", conveyor: "konveyor", parts_table: "meja komponen", cnc: "mesin CNC" },
-  zh: { pallet_a: "A号托盘", pallet_b: "B号托盘", reject_bin: "废料箱", conveyor: "传送带", parts_table: "零件台", cnc: "机床" },
+const KIND_NAMES: Record<string, [string, string]> = {
+  box: ["box", "boxes"],
+  crate: ["crate", "crates"],
+  billet: ["billet", "billets"],
 };
 
-function kindName(kind: ObjectKind, n: number, lang: Lang): string {
-  const names: Record<ObjectKind, Text> = {
-    box: { en: n === 1 ? "box" : "boxes", ms: "kotak", zh: "箱子" },
-    crate: { en: n === 1 ? "crate" : "crates", ms: "peti", zh: "板条箱" },
-    billet: { en: n === 1 ? "billet" : "billets", ms: "bilet", zh: "坯料" },
-  };
-  const known = names[kind] as Text | undefined;
-  if (known) return known[lang];
-  // A part the cell defines itself has no translation: use its own name.
+function kindName(kind: ObjectKind, n: number): string {
+  const known = KIND_NAMES[kind] as [string, string] | undefined;
+  if (known) return n === 1 ? known[0] : known[1];
+  // A part the cell defines itself: use its own name.
   const own = kind.replace(/_/g, " ");
-  return lang === "en" && n !== 1 ? `${own}s` : own;
+  return n !== 1 ? `${own}s` : own;
 }
 
 /** A payload or weight with at most one decimal: 11.1, 12.5, 10. */
@@ -191,8 +175,8 @@ function kgText(kg: number): string {
   return String(Math.round(kg * 10) / 10);
 }
 
-function placeName(id: string, lang: Lang, scene: SceneDescription): string {
-  const known = PLACE_NAMES[lang][id] as string | undefined;
+function placeName(id: string, scene: SceneDescription): string {
+  const known = PLACE_NAMES[id] as string | undefined;
   return known ?? scene.locations.find((l) => l.id === id)?.label.toLowerCase() ?? id.replace(/_/g, " ");
 }
 
@@ -214,22 +198,14 @@ function kindsIn(text: string, scene: SceneDescription): ObjectKind[] {
   return found;
 }
 
-function describe(o: SceneObject, lang: Lang): string {
-  const colour = o.color ? COLOR_NAMES[lang][o.color] : "";
-  const flag =
-    o.fragile ? { en: "fragile ", ms: "", zh: "易碎的" }[lang] : o.condition === "damaged" ? { en: "damaged ", ms: "", zh: "损坏的" }[lang] : "";
-  const flagMs = o.fragile ? " mudah pecah" : o.condition === "damaged" ? " rosak" : "";
-  if (lang === "ms") return `${kindName(o.kind, 1, lang)}${colour ? " " + colour : ""}${flagMs}`;
-  if (lang === "zh") return `${flag}${colour}${kindName(o.kind, 1, lang)}`;
-  return `${flag}${colour ? colour + " " : ""}${kindName(o.kind, 1, lang)}`;
+function describe(o: SceneObject): string {
+  const flag = o.fragile ? "fragile " : o.condition === "damaged" ? "damaged " : "";
+  return `${flag}${o.color ? o.color + " " : ""}${kindName(o.kind, 1)}`;
 }
 
-/** "3 red boxes", "3 kotak merah", "3个红色箱子" */
-function countText(n: number, kind: ObjectKind, lang: Lang, colour?: Color): string {
-  const c = colour ? COLOR_NAMES[lang][colour] : "";
-  if (lang === "ms") return `${n} ${kindName(kind, n, lang)}${c ? " " + c : ""}`;
-  if (lang === "zh") return `${n}个${c}${kindName(kind, n, lang)}`;
-  return `${n} ${c ? c + " " : ""}${kindName(kind, n, lang)}`;
+/** "3 red boxes" */
+function countText(n: number, kind: ObjectKind, colour?: Color): string {
+  return `${n} ${colour ? colour + " " : ""}${kindName(kind, n)}`;
 }
 
 // A tiny copy of the cell, so plans pick from the top and never bury what they still need.
@@ -330,17 +306,17 @@ function speedFor(text: string): number {
   return SLOW.test(text) || PEOPLE.test(text) ? 250 : FAST.test(text) ? 800 : 500;
 }
 
-function ask(lang: Lang, question: Text, speed = 500): Result {
-  return { reply: "", language: lang, question: question[lang], steps: [], max_speed_mm_s: speed };
+function ask(question: string, speed = 500): Result {
+  return { reply: "", question, steps: [], max_speed_mm_s: speed };
 }
 
-function answer(lang: Lang, reply: Text): Result {
-  return { reply: reply[lang], language: lang, question: null, steps: [], max_speed_mm_s: 500 };
+function answer(reply: string): Result {
+  return { reply, question: null, steps: [], max_speed_mm_s: 500 };
 }
 
-function done(lang: Lang, reply: Text, steps: Step[], speed: number): Result {
-  if (steps.length === 0) return ask(lang, reply, speed);
-  return { reply: reply[lang].replace(/\s+/g, " ").trim(), language: lang, question: null, steps: [...steps, { op: "home" }], max_speed_mm_s: speed };
+function done(reply: string, steps: Step[], speed: number): Result {
+  if (steps.length === 0) return ask(reply, speed);
+  return { reply: reply.replace(/\s+/g, " ").trim(), question: null, steps: [...steps, { op: "home" }], max_speed_mm_s: speed };
 }
 
 interface Hit {
@@ -350,11 +326,11 @@ interface Hit {
 }
 
 const KIND_ALONE: [StationKind, RegExp][] = [
-  ["pallet", /\b(pallet|palet)\b|托盘/giu],
-  ["table", /\b(table|tray|meja|dulang)\b|台|盘/giu],
-  ["conveyor", /\b(conveyor|belt|konveyor)\b|传送带/giu],
-  ["bin", /\b(bin|tong)\b|箱(?!子)/giu],
-  ["machine", /\b(machine|mesin)\b|机床/giu],
+  ["pallet", /\bpallet\b/giu],
+  ["table", /\b(table|tray)\b/giu],
+  ["conveyor", /\b(conveyor|belt)\b/giu],
+  ["bin", /\bbin\b/giu],
+  ["machine", /\bmachine\b/giu],
 ];
 
 /**
@@ -403,20 +379,14 @@ function places(text: string, scene: SceneDescription): { source?: string; targe
   return { source, targets, hits };
 }
 
-const HELP_TEXT: Text = {
-  en: 'I can move and stack boxes by colour or count, sort them by colour, reject damaged ones, tend the CNC with the billets, answer questions about the cell and undo my last move. I can also repeat tasks, palletize, run production, trace paths, use signals, and add or move stations by description. Try "Tend the CNC" or "Sort the boxes by colour".',
-  ms: 'Saya boleh pindah dan susun kotak ikut warna atau bilangan, asingkan ikut warna, buang kotak rosak, kendalikan mesin CNC dengan bilet, jawab soalan tentang sel dan batalkan langkah terakhir. Saya juga boleh ulang tugas, susun atas palet, jalankan pengeluaran, jejak laluan, guna isyarat, serta tambah atau alih stesen mengikut penerangan. Cuba "Proses bilet dalam CNC" atau "Asingkan kotak ikut warna".',
-  zh: "我可以按颜色或数量搬运、堆叠箱子，按颜色分拣，把损坏的箱子放进废料箱，给数控机床上下料，回答关于工作单元的问题，还能撤销上一步。我还可以重复任务、码垛、运行生产、走轨迹、使用信号，并按描述添加或移动工位。试试“给机床上下料”或“按颜色分拣箱子”。",
-};
+const HELP_TEXT =
+  'I can move and stack boxes by colour or count, sort them by colour, reject damaged ones, tend the CNC with the billets, answer questions about the cell and undo my last move. I can also repeat tasks, palletize, run production, trace paths, use signals, and add or move stations by description. Try "Tend the CNC" or "Sort the boxes by colour".';
 
-const ASK_TEXT: Text = {
-  en: 'What should I do? For example: "Put the blue boxes on pallet B", "Tend the CNC" or "How many boxes are on the conveyor?"',
-  ms: 'Apa yang perlu saya buat? Contoh: "Letak kotak biru atas palet B", "Proses bilet dalam CNC" atau "Berapa kotak di konveyor?"',
-  zh: "要我做什么？例如：“把蓝色箱子放到B号托盘”、“给机床上下料”或“传送带上有几个箱子？”",
-};
+const ASK_TEXT =
+  'What should I do? For example: "Put the blue boxes on pallet B", "Tend the CNC" or "How many boxes are on the conveyor?"';
 
 /** "…, then …", "… and after that …": one request made of jobs to do in turn. */
-const IN_TURN = /\s*[,;.，；。]?\s*(?:\band then\b|\bthen\b|\bafter that\b|\bafterwards\b|\bnext,|\bkemudian\b|\b(?:se)?lepas itu\b|然后|接着|之后|再把)\s*[,，]?\s*/giu;
+const IN_TURN = /\s*[,;.]?\s*(?:\band then\b|\bthen\b|\bafter that\b|\bafterwards\b|\bnext,)\s*,?\s*/giu;
 
 /**
  * The cell as a list of plain picks, places and machine cycles leaves it, so the next job in a
@@ -459,15 +429,10 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
 
   // Each job is planned against the cell as the one before leaves it.
   const first = planOne(jobs[0], scene);
-  const lang = first.language;
-  const later: Text = {
-    en: "Say the rest once that is done.",
-    ms: "Beritahu yang selebihnya selepas itu siap.",
-    zh: "这一步完成后，再告诉我后面的。",
-  };
+  const later = "Say the rest once that is done.";
   // A question, an answer, a change to the cell or a stunt stands alone.
   if (first.question || first.steps.length === 0 || first.cell_edits?.length || first.playground) {
-    return first.question ? first : { ...first, reply: `${first.reply} ${later[lang]}`.trim() };
+    return first.question ? first : { ...first, reply: `${first.reply} ${later}`.trim() };
   }
   const steps: Step[] = [];
   const replies: string[] = [];
@@ -477,7 +442,7 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
   for (const [i, job] of jobs.entries()) {
     const r: Result = i === 0 ? first : planOne(job, now!);
     if (r.question || r.steps.length === 0 || r.cell_edits?.length || r.playground) {
-      left = r.question ?? later[lang];
+      left = r.question ?? later;
       break;
     }
     const body = r.steps.at(-1)?.op === "home" ? r.steps.slice(0, -1) : r.steps;
@@ -486,17 +451,15 @@ export function planOffline(instruction: string, scene: SceneDescription): Resul
     speed = Math.min(speed, r.max_speed_mm_s);
     now = after(now!, body);
     if (!now && i < jobs.length - 1) {
-      left = later[lang];
+      left = later;
       break;
     }
   }
-  const then = { en: " Then: ", ms: " Kemudian: ", zh: " 然后：" }[lang];
-  return { reply: `${replies.join(then)}${left ? ` ${left}` : ""}`, language: lang, question: null, steps: [...steps, { op: "home" }], max_speed_mm_s: speed };
+  return { reply: `${replies.join(" Then: ")}${left ? ` ${left}` : ""}`, question: null, steps: [...steps, { op: "home" }], max_speed_mm_s: speed };
 }
 
 function planOne(instruction: string, scene: SceneDescription): Result {
   const text = instruction.trim();
-  const lang = detectLang(text);
   const speed = speedFor(text);
   const sim = new Sim(scene);
   const objects = scene.objects;
@@ -504,15 +467,15 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   const kinds = kindsIn(text, scene);
   const { source, targets, hits } = places(text, scene);
   const target = targets.at(-1);
-  const pname = (id: string, l: Lang = lang) => placeName(id, l, scene);
+  const pname = (id: string) => placeName(id, scene);
 
-  if (!text) return ask(lang, ASK_TEXT);
-  if (HELP.test(text)) return answer(lang, HELP_TEXT);
+  if (!text) return ask(ASK_TEXT);
+  if (HELP.test(text)) return answer(HELP_TEXT);
 
   // Questions about the cell
   if (CAN_LIFT.test(text)) {
-    const heavy = kinds.includes("crate") || /\b(heavy|berat)\b|重/i.test(text);
-    return answer(lang, liftReply(scene, heavy));
+    const heavy = kinds.includes("crate") || /\bheavy\b/i.test(text);
+    return answer(liftReply(scene, heavy));
   }
 
   if (HOW_MANY.test(text)) {
@@ -524,25 +487,21 @@ function planOne(instruction: string, scene: SceneDescription): Result {
         (colours.length === 0 || (o.color && colours.includes(o.color))) &&
         (!at || o.at === at) &&
         (!DAMAGED.test(text) || o.condition === "damaged") &&
-        (!/\b(finished|machined|siap)\b|已加工|加工好/i.test(text) || o.state === "finished") &&
-        (!/\b(raw|mentah)\b|未加工|毛坯/i.test(text) || o.state === "raw"),
+        (!/\b(finished|machined)\b/i.test(text) || o.state === "finished") &&
+        (!/\braw\b/i.test(text) || o.state === "raw"),
     );
     const n = matches.length;
-    const what = countText(n, kind, lang, colours.length === 1 ? colours[0] : undefined);
-    const where = at ? pname(at) : { en: "in the cell", ms: "dalam sel", zh: "工作单元里" }[lang];
-    return answer(lang, {
-      en: `There ${n === 1 ? "is" : "are"} ${what} ${at ? inOn(at, scene) + " " + where : where}.`,
-      ms: `Ada ${what} ${at ? "di " + where : where}.`,
-      zh: `${at ? where + "上" : where}有${what}。`,
-    });
+    const what = countText(n, kind, colours.length === 1 ? colours[0] : undefined);
+    const where = at ? pname(at) : "in the cell";
+    return answer(`There ${n === 1 ? "is" : "are"} ${what} ${at ? inOn(at, scene) + " " + where : where}.`);
   }
 
   if (WHATS_ON.test(text) && target && !kinds.length && !colours.length) {
     const here = objects.filter((o) => o.at === target);
     const where = pname(target);
-    if (here.length === 0) return answer(lang, { en: `${cap(where)} is empty.`, ms: `${cap(where)} kosong.`, zh: `${where}是空的。` });
-    const list = here.map((o) => describe(o, lang)).join(lang === "zh" ? "、" : ", ");
-    return answer(lang, { en: `${cap(where)} has: ${list}.`, ms: `${cap(where)} ada: ${list}.`, zh: `${where}上有：${list}。` });
+    if (here.length === 0) return answer(`${cap(where)} is empty.`);
+    const list = here.map((o) => describe(o)).join(", ");
+    return answer(`${cap(where)} has: ${list}.`);
   }
 
   if (WHERE.test(text) && !target) {
@@ -554,18 +513,14 @@ function planOne(instruction: string, scene: SceneDescription): Result {
         (!DAMAGED.test(text) || o.condition === "damaged"),
     );
     if (matches.length > 0 && matches.length <= 4) {
-      const parts = matches.map((o) => {
-        const where = pname(o.at);
-        return lang === "zh" ? `${describe(o, lang)}在${where}` : lang === "ms" ? `${describe(o, lang)} di ${where}` : `the ${describe(o, lang)} is ${inOn(o.at, scene)} ${where}`;
-      });
-      const joined = parts.join(lang === "zh" ? "，" : "; ");
-      return answer(lang, { en: cap(joined) + ".", ms: cap(joined) + ".", zh: joined + "。" });
+      const parts = matches.map((o) => `the ${describe(o)} is ${inOn(o.at, scene)} ${pname(o.at)}`);
+      return answer(cap(parts.join("; ")) + ".");
     }
   }
 
   // Programs and cell edits. These come before the playground and the generic moves, so
   // "palletize it 3 times" or "add a pallet" are never mistaken for moving boxes.
-  const parsed: Parsed = { text, lang, speed, scene, colours, kinds, source, targets, hits };
+  const parsed: Parsed = { text, speed, scene, colours, kinds, source, targets, hits };
   for (const intent of [defineIntent, repeatIntent, productionIntent, palletizeIntent, signalIntent, traceIntent, editIntent, manoeuvreIntent]) {
     const result = intent(parsed);
     if (result) return result;
@@ -579,11 +534,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
       .filter((o) => colours.length === 0 || (o.color && colours.includes(o.color)))
       .sort((a, b) => (b.layer ?? 0) - (a.layer ?? 0) || (a.slot ?? 0) - (b.slot ?? 0));
     if (boxes.length === 0) {
-      return ask(lang, {
-        en: "There's nothing within reach to play with. Press Reset cell to bring the boxes back.",
-        ms: "Tiada kotak dalam jangkauan. Tekan Reset cell untuk bawa balik kotak.",
-        zh: "够得着的地方没有箱子了。点“Reset cell”把箱子放回来。",
-      });
+      return ask("There's nothing within reach to play with. Press Reset cell to bring the boxes back.");
     }
     const steps: Step[] = [];
 
@@ -594,11 +545,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
       for (const height of [1.0, 1.3, 0.9, 1.5, 1.1]) steps.push({ op: "toss", height });
       steps.push({ op: "place", location: home.loc, slot: home.slot });
       return {
-        ...done(lang, {
-          en: "Juggling time: five tosses up to 1.5 m, caught every time, then back where it was. Playground only.",
-          ms: "Masa juggling: lima lambungan hingga 1.5 m, disambut setiap kali, kemudian diletak semula. Simulasi sahaja.",
-          zh: "杂耍时间：五次抛接，最高1.5米，每次都接住，然后放回原位。仅限仿真。",
-        }, steps, 800),
+        ...done("Juggling time: five tosses up to 1.5 m, caught every time, then back where it was. Playground only.", steps, 800),
         playground: true,
       };
     }
@@ -611,17 +558,13 @@ function planOne(instruction: string, scene: SceneDescription): Result {
       const { steps: moves } = schedule(sim, boxes.map((o) => ({ id: o.id, loc: base, slot: 0 })));
       const n = boxes.length;
       return {
-        ...done(lang, {
-          en: `Building a tower ${n} boxes high on ${pname(base, "en")}, above the normal 4-layer limit. Fragile goes on top. Playground only.`,
-          ms: `Membina menara ${n} kotak tinggi di ${pname(base, "ms")}, melebihi had biasa 4 tingkat. Simulasi sahaja.`,
-          zh: `在${pname(base, "zh")}上叠一座${n}层高的塔，超过平时4层的上限。易碎箱放最上面。仅限仿真。`,
-        }, moves, 500),
+        ...done(`Building a tower ${n} boxes high on ${pname(base)}, above the normal 4-layer limit. Fragile goes on top. Playground only.`, moves, 500),
         playground: true,
       };
     }
 
     // Throws and launches: one box by default, everything for "all" or "them".
-    const many = ALL.test(text) || /\b(them|semuanya)\b|它们|全部/i.test(text) || LAUNCH.test(text) && !SINGLE.test(text) && !/\bthis\b|这个|ini\b/i.test(text);
+    const many = ALL.test(text) || /\bthem\b/i.test(text) || LAUNCH.test(text) && !SINGLE.test(text) && !/\bthis\b/i.test(text);
     const count = text.match(COUNT);
     boxes = boxes.slice(0, count ? toNumber(count[1]) : many ? 6 : 1);
     const into = targets.find((t) => {
@@ -634,25 +577,21 @@ function planOne(instruction: string, scene: SceneDescription): Result {
       steps.push(into ? { op: "throw", style, location: into } : { op: "throw", style });
     }
     const n = boxes.length;
-    const what = n === 1 ? { en: "one box", ms: "sebuah kotak", zh: "一个箱子" } : { en: `${n} boxes`, ms: `${n} kotak`, zh: `${n}个箱子` };
-    const reply: Text =
+    const what = n === 1 ? "one box" : `${n} boxes`;
+    const reply =
       style === "launch"
-        ? { en: `Launching ${what.en} into the air, about 3 m up. Stand clear. Playground only.`, ms: `Melancarkan ${what.ms} ke udara, kira-kira 3 m. Simulasi sahaja.`, zh: `把${what.zh}抛向空中，约3米高。仅限仿真。` }
+        ? `Launching ${what} into the air, about 3 m up. Stand clear. Playground only.`
         : into
-          ? { en: `Going for the shot: ${what.en} lobbed into ${pname(into, "en")}. Playground only.`, ms: `Cuba menjaring: ${what.ms} dilambung ke ${pname(into, "ms")}. Simulasi sahaja.`, zh: `投篮：把${what.zh}抛进${pname(into, "zh")}。仅限仿真。` }
-          : { en: `Wind-up and pitch: ${what.en} thrown like a fastball, about 3.5 m. Playground only.`, ms: `Hayun dan baling: ${what.ms} dibaling macam besbol, kira-kira 3.5 m. Simulasi sahaja.`, zh: `蓄力投球：像棒球一样把${what.zh}扔出约3.5米。仅限仿真。` };
-    return { ...done(lang, reply, steps, 1000), playground: true };
+          ? `Going for the shot: ${what} lobbed into ${pname(into)}. Playground only.`
+          : `Wind-up and pitch: ${what} thrown like a fastball, about 3.5 m. Playground only.`;
+    return { ...done(reply, steps, 1000), playground: true };
   }
 
   // Machine tending
   const machine = scene.locations.find((l) => l.kind === "machine");
   if (TEND.test(text) || (machine && target === machine.id && kinds.some((k) => machine.accepts.includes(k)) && ALL.test(text))) {
     if (!machine) {
-      return ask(lang, {
-        en: "There's no machine in this cell to tend.",
-        ms: "Tiada mesin dalam sel ini untuk dikendalikan.",
-        zh: "这个工作单元里没有机床可以上下料。",
-      });
+      return ask("There's no machine in this cell to tend.");
     }
     // The raw parts wait on the first table that holds any the machine accepts, or failing a
     // table, wherever else they are.
@@ -661,11 +600,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
     const isRaw = (o: SceneObject, at: string) => o.state !== "finished" && o.at === at && machine.accepts.includes(o.kind);
     const table = [...tables, ...others].find((t) => objects.some((o) => isRaw(o, t.id))) ?? tables[0] ?? others[0];
     if (!table) {
-      return ask(lang, {
-        en: "There's no table of raw parts for the machine in this cell.",
-        ms: "Tiada meja bahan mentah untuk mesin dalam sel ini.",
-        zh: "这个工作单元里没有给机床供料的零件台。",
-      });
+      return ask("There's no table of raw parts for the machine in this cell.");
     }
     // From the top of a stack down, where they are stacked.
     const raw = objects.filter((o) => isRaw(o, table.id)).sort((x, y) => (y.layer ?? 0) - (x.layer ?? 0));
@@ -689,11 +624,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
       ? scene.locations.find((l) => l.id !== table.id && l.kind !== "machine" && l.kind !== "bin" && raw.every((o) => l.accepts.includes(o.kind)) && sim.freeSlot(l.id) !== null)
       : undefined;
     if (stacked && !outfeed) {
-      return ask(lang, {
-        en: `The raw parts on ${pname(table.id, "en")} are stacked, so finished ones can't go back there. Add a table or pallet for the finished parts first.`,
-        ms: `Komponen mentah di ${pname(table.id, "ms")} bertindih, jadi yang siap tidak boleh diletak semula di situ. Tambah meja atau palet untuk komponen siap dahulu.`,
-        zh: `${pname(table.id, "zh")}上的毛坯是叠放的，加工好的零件不能放回去。请先添加一个放成品的台子或托盘。`,
-      });
+      return ask(`The raw parts on ${pname(table.id)} are stacked, so finished ones can't go back there. Add a table or pallet for the finished parts first.`);
     }
     const batch: SceneObject[] = [];
     for (const b of raw.slice(0, n)) {
@@ -711,27 +642,15 @@ function planOne(instruction: string, scene: SceneDescription): Result {
       if (outfeed) sim.move(b.id, to, slot);
       batch.push(b);
     }
-    const back: Text = outfeed
-      ? { en: `put each finished part on ${pname(outfeed.id, "en")}`, ms: `letak setiap komponen siap di ${pname(outfeed.id, "ms")}`, zh: `再把加工好的零件放到${pname(outfeed.id, "zh")}` }
-      : { en: "put each finished part back in its nest", ms: "letak semula setiap komponen siap di tempatnya", zh: "再把加工好的零件放回原位" };
+    const back = outfeed ? `put each finished part on ${pname(outfeed.id)}` : "put each finished part back in its nest";
     const m = batch.length + (inMachine?.state === "raw" ? 1 : 0);
     const partKind = (batch[0] ?? inMachine)?.kind ?? "billet";
     if (m === 0) {
-      return ask(lang, {
-        en: `All the ${kindName(partKind, 2, "en")} are already machined. Reset the cell for a fresh batch.`,
-        ms: `Semua ${kindName(partKind, 2, "ms")} sudah diproses. Set semula sel untuk kelompok baharu.`,
-        zh: `所有${kindName(partKind, 2, "zh")}都已经加工好了。重置工作单元即可换一批新的。`,
-      });
+      return ask(`All the ${kindName(partKind, 2)} are already machined. Reset the cell for a fresh batch.`);
     }
-    const unit = partKind === "billet" ? "根" : "个";
-    const mname: Text = machine.id === "cnc" ? { en: "the CNC", ms: "CNC", zh: "机床" } : { en: pname(machine.id, "en"), ms: pname(machine.id, "ms"), zh: pname(machine.id, "zh") };
+    const mname = machine.id === "cnc" ? "the CNC" : pname(machine.id);
     return done(
-      lang,
-      {
-        en: `Tending ${mname.en}: I'll load ${m === 1 ? `a ${kindName(partKind, 1, "en")}` : `${m} ${kindName(partKind, m, "en")}`} one at a time, run a ${MACHINE_SECONDS.default}-second cycle with the hatch shut, and ${back.en}.`,
-        ms: `Mengendalikan ${mname.ms}: saya muatkan ${m} ${kindName(partKind, m, "ms")} satu demi satu, jalankan kitaran ${MACHINE_SECONDS.default} saat dengan penutup tertutup, dan ${back.ms}.`,
-        zh: `开始给${mname.zh}上下料：我会逐个装入${m}${unit}${kindName(partKind, m, "zh")}，关门加工${MACHINE_SECONDS.default}秒，${back.zh}。`,
-      },
+      `Tending ${mname}: I'll load ${m === 1 ? `a ${kindName(partKind, 1)}` : `${m} ${kindName(partKind, m)}`} one at a time, run a ${MACHINE_SECONDS.default}-second cycle with the hatch shut, and ${back}.`,
       steps,
       speed,
     );
@@ -744,11 +663,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
     const sortPallets = scene.locations.filter((l) => l.kind === "pallet");
     const sortBin = standard ? scene.locations.find((l) => l.id === "reject_bin") : scene.locations.find((l) => l.kind === "bin");
     if (!standard && (boxes.length === 0 || sortPallets.length === 0)) {
-      return ask(lang, {
-        en: "I need boxes and at least one pallet in the cell to sort by colour.",
-        ms: "Saya perlukan kotak dan sekurang-kurangnya satu palet dalam sel untuk mengasingkan ikut warna.",
-        zh: "按颜色分拣需要工作单元里有箱子和至少一个托盘。",
-      });
+      return ask("I need boxes and at least one pallet in the cell to sort by colour.");
     }
     // Another layout: one slot per colour, handed out pallet by pallet.
     const routes = new Map<Color, [string, number | undefined]>();
@@ -771,22 +686,12 @@ function planOne(instruction: string, scene: SceneDescription): Result {
     });
     const { steps, stuck } = schedule(sim, jobs);
     const damaged = boxes.filter((o) => o.condition === "damaged").length;
-    const binName: Text = sortBin ? { en: pname(sortBin.id, "en"), ms: pname(sortBin.id, "ms"), zh: pname(sortBin.id, "zh") } : { en: "", ms: "", zh: "" };
-    const plan = (l: Lang) =>
-      [...routes].map(([c, [loc]]) => (l === "en" ? `${COLOR_NAMES.en[c]} to ${pname(loc, "en")}` : l === "ms" ? `${COLOR_NAMES.ms[c]} ke ${pname(loc, "ms")}` : `${COLOR_NAMES.zh[c]}放${pname(loc, "zh")}`)).join(l === "zh" ? "，" : ", ");
+    const binName = sortBin ? pname(sortBin.id) : "";
+    const plan = [...routes].map(([c, [loc]]) => `${c} to ${pname(loc)}`).join(", ");
     return done(
-      lang,
       standard
-        ? {
-            en: `Sorting by colour: red and yellow to pallet A, blue and green to pallet B, one stack per colour${damaged ? ", and the damaged box into the reject bin" : ""}. The fragile box goes last so it stays on top.${stuck.length ? " A few boxes have nowhere to go." : ""}`,
-            ms: `Mengasingkan ikut warna: merah dan kuning ke palet A, biru dan hijau ke palet B, satu timbunan setiap warna${damaged ? ", dan kotak rosak ke tong reject" : ""}. Kotak mudah pecah diletak terakhir supaya kekal di atas.`,
-            zh: `按颜色分拣：红色和黄色放A号托盘，蓝色和绿色放B号托盘，每种颜色一摞${damaged ? "，损坏的箱子放进废料箱" : ""}。易碎箱最后放，保证在最上面。`,
-          }
-        : {
-            en: `Sorting by colour: ${plan("en")}, one stack per colour${damaged && sortBin ? `, and the damaged ${damaged === 1 ? "box" : "boxes"} into ${binName.en}` : ""}. The fragile box goes last so it stays on top.${stuck.length ? " A few boxes have nowhere to go." : ""}`,
-            ms: `Mengasingkan ikut warna: ${plan("ms")}, satu timbunan setiap warna${damaged && sortBin ? `, dan kotak rosak ke ${binName.ms}` : ""}. Kotak mudah pecah diletak terakhir supaya kekal di atas.`,
-            zh: `按颜色分拣：${plan("zh")}，每种颜色一摞${damaged && sortBin ? `，损坏的箱子放进${binName.zh}` : ""}。易碎箱最后放，保证在最上面。`,
-          },
+        ? `Sorting by colour: red and yellow to pallet A, blue and green to pallet B, one stack per colour${damaged ? ", and the damaged box into the reject bin" : ""}. The fragile box goes last so it stays on top.${stuck.length ? " A few boxes have nowhere to go." : ""}`
+        : `Sorting by colour: ${plan}, one stack per colour${damaged && sortBin ? `, and the damaged ${damaged === 1 ? "box" : "boxes"} into ${binName}` : ""}. The fragile box goes last so it stays on top.${stuck.length ? " A few boxes have nowhere to go." : ""}`,
       steps,
       speed,
     );
@@ -798,19 +703,10 @@ function planOne(instruction: string, scene: SceneDescription): Result {
     const damaged = objects.filter((o) => o.condition === "damaged" && o.at !== rejectBin.id);
     const { steps } = schedule(sim, damaged.map((o) => ({ id: o.id, loc: rejectBin.id })));
     if (damaged.length === 0) {
-      return ask(lang, {
-        en: "The camera hasn't flagged any damaged boxes outside the reject bin.",
-        ms: "Kamera tidak menandakan sebarang kotak rosak di luar tong reject.",
-        zh: "摄像头没有发现废料箱以外的损坏箱子。",
-      });
+      return ask("The camera hasn't flagged any damaged boxes outside the reject bin.");
     }
     return done(
-      lang,
-      {
-        en: `The camera flagged ${damaged.length === 1 ? "one damaged box" : `${damaged.length} damaged boxes`}. Moving ${damaged.length === 1 ? "it" : "them"} to the reject bin.`,
-        ms: `Kamera menandakan ${damaged.length} kotak rosak. Memindahkannya ke tong reject.`,
-        zh: `摄像头发现${damaged.length}个损坏的箱子，正在把它们放进废料箱。`,
-      },
+      `The camera flagged ${damaged.length === 1 ? "one damaged box" : `${damaged.length} damaged boxes`}. Moving ${damaged.length === 1 ? "it" : "them"} to the reject bin.`,
       steps,
       speed,
     );
@@ -829,7 +725,7 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   const stackHeight = heightMatch ? toNumber(heightMatch[1]) : STACK_WORD.test(text) ? 4 : 0;
 
   if (!dest || (colours.length === 0 && kinds.length === 0 && !wantsAll && !countMatch && !single && !FRAGILE.test(text))) {
-    return ask(lang, ASK_TEXT, speed);
+    return ask(ASK_TEXT, speed);
   }
 
   const destLoc = scene.locations.find((l) => l.id === dest);
@@ -839,20 +735,11 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   const misfit = wantedKinds.filter((k) => !accepts.includes(k));
   if (misfit.length && wantedKinds.length === misfit.length) {
     const standard = ["conveyor", "pallet_a", "pallet_b", "reject_bin", "parts_table", "cnc"].every((id) => scene.locations.some((l) => l.id === id));
-    const takes = accepts.map((k) => kindName(k, 2, lang)).join(lang === "zh" ? "、" : ", ");
+    const takes = accepts.map((k) => kindName(k, 2)).join(", ");
     return ask(
-      lang,
       standard
-        ? {
-            en: `${cap(kindName(misfit[0], 2, "en"))} don't go on ${pname(dest, "en")}. Boxes go on the conveyor, pallets or bin; billets go on the parts table, in the CNC or in the bin.`,
-            ms: `${cap(kindName(misfit[0], 2, "ms"))} tidak sesuai di ${pname(dest, "ms")}. Kotak di konveyor, palet atau tong; bilet di meja komponen, CNC atau tong.`,
-            zh: `${kindName(misfit[0], 2, "zh")}不能放到${pname(dest, "zh")}。箱子放传送带、托盘或废料箱；坯料放零件台、机床或废料箱。`,
-          }
-        : {
-            en: `${cap(kindName(misfit[0], 2, "en"))} don't go on ${pname(dest, "en")}.${takes ? ` It takes ${takes}.` : ""}`,
-            ms: `${cap(kindName(misfit[0], 2, "ms"))} tidak sesuai di ${pname(dest, "ms")}.${takes ? ` Ia menerima ${takes}.` : ""}`,
-            zh: `${kindName(misfit[0], 2, "zh")}不能放到${pname(dest, "zh")}。${takes ? `这里可以放${takes}。` : ""}`,
-          },
+        ? `${cap(kindName(misfit[0], 2))} don't go on ${pname(dest)}. Boxes go on the conveyor, pallets or bin; billets go on the parts table, in the CNC or in the bin.`
+        : `${cap(kindName(misfit[0], 2))} don't go on ${pname(dest)}.${takes ? ` It takes ${takes}.` : ""}`,
       speed,
     );
   }
@@ -873,12 +760,8 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   else if (single) picked = picked.slice(0, 1);
 
   if (picked.length === 0) {
-    if (heavy.length) return answer(lang, liftReply(scene, true));
-    return ask(lang, {
-      en: `I can't find anything like that which isn't already on ${pname(dest, "en")}.`,
-      ms: `Tiada benda seperti itu yang belum berada di ${pname(dest, "ms")}.`,
-      zh: `找不到还没在${pname(dest, "zh")}上的这类物品。`,
-    }, speed);
+    if (heavy.length) return answer(liftReply(scene, true));
+    return ask(`I can't find anything like that which isn't already on ${pname(dest)}.`, speed);
   }
 
   const { steps, stuck } = schedule(
@@ -887,51 +770,25 @@ function planOne(instruction: string, scene: SceneDescription): Result {
   );
   const n = picked.length - stuck.length;
   const kind = picked[0].kind;
-  const colourText = colours.map((c) => COLOR_NAMES[lang][c]).join(lang === "zh" ? "和" : lang === "ms" ? " dan " : " and ");
+  const colourText = colours.join(" and ");
   const where = pname(dest);
   const fragile = picked.some((o) => o.fragile);
-  const notes: Text = { en: "", ms: "", zh: "" };
-  if (fragile) {
-    notes.en += " I'll carry the fragile box slowly and keep it on top.";
-    notes.ms += " Kotak mudah pecah dibawa perlahan dan diletak paling atas.";
-    notes.zh += " 易碎箱会慢慢搬，并放在最上面。";
-  }
-  if (damaged.length) {
-    notes.en += ` I left out the damaged box; say "reject damaged boxes" to bin it.`;
-    notes.ms += ` Kotak rosak tidak dipindahkan; kata "buang kotak rosak" untuk ke tong.`;
-    notes.zh += " 损坏的箱子没有搬，说“把损坏的箱子扔掉”即可放进废料箱。";
-  }
+  let notes = "";
+  if (fragile) notes += " I'll carry the fragile box slowly and keep it on top.";
+  if (damaged.length) notes += ` I left out the damaged box; say "reject damaged boxes" to bin it.`;
   if (heavy.length) {
     const payload = kgText(scene.robot.payload_kg);
     const weight = kgText(Math.max(...heavy.map((o) => o.weight_kg)));
-    if (heavy.every((o) => o.kind === "crate")) {
-      notes.en += ` The ${weight} kg crate stays put: it's over my ${payload} kg payload.`;
-      notes.ms += ` Peti ${weight} kg tidak diangkat: melebihi muatan ${payload} kg.`;
-      notes.zh += ` ${weight}公斤的板条箱超过${payload}公斤负载，不搬。`;
-    } else {
-      notes.en += ` That weighs ${weight} kg, over my ${payload} kg payload, so it stays put.`;
-      notes.ms += ` Itu berat ${weight} kg, melebihi muatan ${payload} kg, jadi tidak diangkat.`;
-      notes.zh += ` 那个重${weight}公斤，超过我${payload}公斤的负载，不搬。`;
-    }
+    if (heavy.every((o) => o.kind === "crate")) notes += ` The ${weight} kg crate stays put: it's over my ${payload} kg payload.`;
+    else notes += ` That weighs ${weight} kg, over my ${payload} kg payload, so it stays put.`;
   }
   if (stuck.length) {
-    notes.en += ` ${cap(where)} runs out of room, so ${stuck.length} stay${stuck.length === 1 ? "s" : ""} where ${stuck.length === 1 ? "it is" : "they are"}.`;
-    notes.ms += ` ${cap(where)} penuh, jadi ${stuck.length} kekal di tempatnya.`;
-    notes.zh += ` ${where}放不下，有${stuck.length}个留在原处。`;
+    notes += ` ${cap(where)} runs out of room, so ${stuck.length} stay${stuck.length === 1 ? "s" : ""} where ${stuck.length === 1 ? "it is" : "they are"}.`;
   }
-  if (speed < 500) {
-    notes.en += " Speed reduced to 250 mm/s.";
-    notes.ms += " Kelajuan dikurangkan ke 250 mm/s.";
-    notes.zh += " 速度降到250 mm/s。";
-  }
+  if (speed < 500) notes += " Speed reduced to 250 mm/s.";
   const stackNote = stackHeight > 0;
   return done(
-    lang,
-    {
-      en: `Moving ${n} ${colourText ? colourText + " " : ""}${kindName(kind, n, "en")} to ${where}${stackNote ? `, stacked up to ${stackHeight} high` : ""}.${notes.en}`,
-      ms: `Baik. ${n} ${kindName(kind, n, "ms")}${colourText ? " " + colourText : ""} ke ${where}${stackNote ? `, disusun ${stackHeight} tingkat` : ""}.${notes.ms}`,
-      zh: `好的，把${n}个${colourText}${kindName(kind, n, "zh")}搬到${where}${stackNote ? `，最多叠${stackHeight}层` : ""}。${notes.zh}`,
-    },
+    `Moving ${n} ${colourText ? colourText + " " : ""}${kindName(kind, n)} to ${where}${stackNote ? `, stacked up to ${stackHeight} high` : ""}.${notes}`,
     steps,
     speed,
   );
@@ -943,7 +800,7 @@ function inOn(location: string, scene: SceneDescription): string {
 }
 
 /** Can the arm lift it? Names the crate and the stock weights only when the cell has them. */
-function liftReply(scene: SceneDescription, heavyAsked: boolean): Text {
+function liftReply(scene: SceneDescription, heavyAsked: boolean): string {
   const payload = kgText(scene.robot.payload_kg);
   const weightOf = (kind: ObjectKind) => scene.parts?.[kind]?.weight_kg ?? scene.objects.find((o) => o.kind === kind)?.weight_kg;
   const heaviest = scene.objects.filter((o) => o.weight_kg > scene.robot.payload_kg).sort((a, b) => b.weight_kg - a.weight_kg)[0];
@@ -951,37 +808,17 @@ function liftReply(scene: SceneDescription, heavyAsked: boolean): Text {
   if (heaviest?.kind === "crate" && crate !== undefined && box !== undefined && billet !== undefined) {
     const [c, b, t] = [kgText(crate), kgText(box), kgText(billet)];
     return heavyAsked
-      ? {
-          en: `No. The crate weighs ${c} kg and my payload is ${payload} kg, so it needs a forklift or two people. Boxes (${b} kg) and billets (${t} kg) are fine.`,
-          ms: `Tidak. Peti itu ${c} kg dan muatan saya ${payload} kg, jadi perlukan forklift atau dua orang. Kotak (${b} kg) dan bilet (${t} kg) tiada masalah.`,
-          zh: `不行。板条箱重${c}公斤，我的负载只有${payload}公斤，需要叉车或两个人。箱子（${b}公斤）和坯料（${t}公斤）没问题。`,
-        }
-      : {
-          en: `Yes. Boxes weigh ${b} kg and billets ${t} kg, well inside my ${payload} kg payload. Only the ${c} kg crate is too heavy.`,
-          ms: `Boleh. Kotak ${b} kg dan bilet ${t} kg, jauh dalam muatan ${payload} kg saya. Hanya peti ${c} kg terlalu berat.`,
-          zh: `可以。箱子${b}公斤、坯料${t}公斤，都在我${payload}公斤的负载以内。只有${c}公斤的板条箱太重。`,
-        };
+      ? `No. The crate weighs ${c} kg and my payload is ${payload} kg, so it needs a forklift or two people. Boxes (${b} kg) and billets (${t} kg) are fine.`
+      : `Yes. Boxes weigh ${b} kg and billets ${t} kg, well inside my ${payload} kg payload. Only the ${c} kg crate is too heavy.`;
   }
   if (heaviest) {
     const w = kgText(heaviest.weight_kg);
     return heavyAsked
-      ? {
-          en: `No. That weighs ${w} kg, over my ${payload} kg payload.`,
-          ms: `Tidak. Itu berat ${w} kg, melebihi muatan ${payload} kg saya.`,
-          zh: `不行。那个重${w}公斤，超过我${payload}公斤的负载。`,
-        }
-      : {
-          en: `Yes, for most things. Only the heaviest, at ${w} kg, is over my ${payload} kg payload.`,
-          ms: `Boleh untuk kebanyakan benda. Hanya yang paling berat, ${w} kg, melebihi muatan ${payload} kg saya.`,
-          zh: `大多数都可以。只有最重的${w}公斤，超过我${payload}公斤的负载。`,
-        };
+      ? `No. That weighs ${w} kg, over my ${payload} kg payload.`
+      : `Yes, for most things. Only the heaviest, at ${w} kg, is over my ${payload} kg payload.`;
   }
   const most = kgText(Math.max(0, ...scene.objects.map((o) => o.weight_kg)));
-  return {
-    en: `Yes. Nothing in the cell weighs more than ${most} kg, inside my ${payload} kg payload.`,
-    ms: `Boleh. Tiada apa dalam sel yang melebihi ${most} kg, dalam muatan ${payload} kg saya.`,
-    zh: `可以。工作单元里最重的只有${most}公斤，在我${payload}公斤的负载以内。`,
-  };
+  return `Yes. Nothing in the cell weighs more than ${most} kg, inside my ${payload} kg payload.`;
 }
 
 function cap(s: string): string {
@@ -990,107 +827,88 @@ function cap(s: string): string {
 
 // Manoeuvres: turning, nudging, joints, the gripper, waypoints and arcs ------------------
 
-const UNIT = "(mm|millimet\\w*|cm|centimet\\w*|metres?|meters?|m(?![a-z])|毫米|厘米|公分|米)";
+const UNIT = "(mm|millimet\\w*|cm|centimet\\w*|metres?|meters?|m(?![a-z]))";
 const DIST_G = new RegExp(`(-?\\d+(?:\\.\\d+)?)\\s*${UNIT}`, "gi");
 const HAS_DIST = new RegExp(`\\d\\s*${UNIT}`, "i");
-const ANGLE = /(-?\d+(?:\.\d+)?)\s*(?:°|º|˚|degrees?(?![a-z])|degs?(?![a-z])|darjah|度)/i;
-const ANGLE_WORD = /\b(ten|fifteen|twenty|thirty|forty[- ]five|sixty|ninety|(?:one |a )?hundred(?: and)? eighty|one eighty)\s*(?:degrees?|deg|darjah)(?![a-z])/i;
+const ANGLE = /(-?\d+(?:\.\d+)?)\s*(?:°|º|˚|degrees?(?![a-z])|degs?(?![a-z]))/i;
+const ANGLE_WORD = /\b(ten|fifteen|twenty|thirty|forty[- ]five|sixty|ninety|(?:one |a )?hundred(?: and)? eighty|one eighty)\s*(?:degrees?|deg)(?![a-z])/i;
 const ANGLE_TURN = /\b(quarter|half|full)[- ]turn\b/i;
 const WORD_ANGLES: Record<string, number> = { ten: 10, fifteen: 15, twenty: 20, thirty: 30, "forty five": 45, sixty: 60, ninety: 90 };
 const BARE = /(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])/;
-const CCW = /\b(anti-?\s?clockwise|counter-?\s?clockwise|ccw)\b|\b(lawan|berlawanan arah) jam\b|逆时针/i;
-const CW = /\bclockwise\b|\bcw\b|\b(mengikut arah|ikut) jam\b|顺时针/i;
+const CCW = /\b(anti-?\s?clockwise|counter-?\s?clockwise|ccw)\b/i;
+const CW = /\bclockwise\b|\bcw\b/i;
 
-const ROT_VERB = /\b(rotate|spin|twist|turn|swivel|putar|pusing)\b|旋转|转动|转|扭/i;
-const STRONG_ROT = /\b(rotate|spin|twist|putar|pusing)\b|旋转|转动|扭/i;
-const WEAK_OK = /\b(it|around|in place|on the spot|gripper|tool|wrist|hand)\b|原地|工具|夹爪/i;
-const SPIN_180 = /\bspin\b|\b(turn|flip)\b[^.]*\baround\b|掉头|转身|转个圈|转一圈/i;
-const TWIST = /\btwist\b|\btool'?s? (own )?axis\b|\b(its|own) axis\b|扭/i;
-const TILT_VERB = /\b(tilt|tip|lean|condongkan|condong|sengetkan|senget)\b|倾斜|倾/i;
-const FACE_VERB = /\b(face|facing|point|aim|hadap|menghadap|halakan|arahkan)\b|朝|面向|对准/i;
-const GRIPPER = /\b(gripper|grippers|fingers?|jaws?|pencengkam)\b|夹爪|夹具|手爪|吸盘/i;
-const GRIP_CLOSE = /\b(close|shut|tutup)\b[^.]*(?:\b(?:gripper|fingers?|jaws?|pencengkam)\b|夹爪)|\b(grip|clamp|clench|grab)\b|闭合|夹紧|夹住|合上/i;
-const GRIP_OPEN = /\b(open|buka)\b[^.]*(?:\b(?:gripper|fingers?|jaws?|pencengkam)\b|夹爪)|\b(release|let go|drop|lepaskan)\b|张开|松开|放开/i;
-const PICK_UP = /\b(pick|lift|take|grab|angkat|ambil)\b|拿起|捡起|抓起|提起|夹起/i;
-const HOLD = /\b(hold|pegang|kekalkan)\b|拿着|举着|握着|抓着/i;
-const MOVES = /\b(put|place|move|stack|carry|bring|send|pick|take|grab|letak|pindah\w*|susun|ambil|angkat)\b|放|搬|拿|捡|抓/i;
-const LAYER = /\b(layers?|lapisan)\b|层/i;
-const BIT = /\b(a bit|a little|slightly|a touch|a tad|sedikit|sikit)\b|一点|稍微|稍稍/i;
-const TOOL_AXIS = /\balong the (?:tool|gripper)\b|\bpush(?: it)? in\b|\bplunge\b|\bsepanjang (?:alat|tool)\b|沿(?:着)?(?:工具|夹爪)/i;
-const RETRACT = /\b(retract|withdraw|pull (?:it )?(?:out|back))\b|退出|缩回/i;
-const ARC_WORD = /\barc\b|\bbusur\b|\blengkok\b|圆弧/i;
-const ARC_POINT = new RegExp(`(-?\\d+(?:\\.\\d+)?)(?:\\s*[,，]\\s*|\\s+)(-?\\d+(?:\\.\\d+)?)(?:\\s*[,，]\\s*|\\s+)(-?\\d+(?:\\.\\d+)?)\\s*(mm|cm|m(?![a-z]))?`, "gi");
-const SAVE_WP = /\b(remember|save|store|mark|ingat|simpan)\b[^.]*\b(position|pose|spot|location|place|point|here|kedudukan|posisi|tempat|titik)\b|记住|记下|保存|存下/i;
-const THIS_POS = /\b(this|current|here|ini|sekarang|semasa)\b|这个|这里|当前|此处|现在/i;
-const WP_NAME = /\b(?:as|called|named|sebagai|bernama)\s+["“']?([a-z][a-z0-9_-]*)|(?:叫做?|为|作为|命名为|记为)\s*["“']?([a-z][a-z0-9_]*)/i;
-const GO_WORD = /\b(go|move|return|back|navigate|head|kembali|pergi)\b|回到|返回|去|移到|到/i;
-const ABSOLUTE = /\b(set|to|ke)\s*-?\d|\bset\b|转到|设为|设成|设置|调到/i;
+const ROT_VERB = /\b(rotate|spin|twist|turn|swivel)\b/i;
+const STRONG_ROT = /\b(rotate|spin|twist)\b/i;
+const WEAK_OK = /\b(it|around|in place|on the spot|gripper|tool|wrist|hand)\b/i;
+const SPIN_180 = /\bspin\b|\b(turn|flip)\b[^.]*\baround\b/i;
+const TWIST = /\btwist\b|\btool'?s? (own )?axis\b|\b(its|own) axis\b/i;
+const TILT_VERB = /\b(tilt|tip|lean)\b/i;
+const FACE_VERB = /\b(face|facing|point|aim)\b/i;
+const GRIPPER = /\b(gripper|grippers|fingers?|jaws?)\b/i;
+const GRIP_CLOSE = /\b(close|shut)\b[^.]*\b(?:gripper|fingers?|jaws?)\b|\b(grip|clamp|clench|grab)\b/i;
+const GRIP_OPEN = /\b(open)\b[^.]*\b(?:gripper|fingers?|jaws?)\b|\b(release|let go|drop)\b/i;
+const PICK_UP = /\b(pick|lift|take|grab)\b/i;
+const HOLD = /\bhold\b/i;
+const MOVES = /\b(put|place|move|stack|carry|bring|send|pick|take|grab)\b/i;
+const LAYER = /\blayers?\b/i;
+const BIT = /\b(a bit|a little|slightly|a touch|a tad)\b/i;
+const TOOL_AXIS = /\balong the (?:tool|gripper)\b|\bpush(?: it)? in\b|\bplunge\b/i;
+const RETRACT = /\b(retract|withdraw|pull (?:it )?(?:out|back))\b/i;
+const ARC_WORD = /\barc\b/i;
+const ARC_POINT = new RegExp(`(-?\\d+(?:\\.\\d+)?)(?:\\s*,\\s*|\\s+)(-?\\d+(?:\\.\\d+)?)(?:\\s*,\\s*|\\s+)(-?\\d+(?:\\.\\d+)?)\\s*(mm|cm|m(?![a-z]))?`, "gi");
+const SAVE_WP = /\b(remember|save|store|mark)\b[^.]*\b(position|pose|spot|location|place|point|here)\b/i;
+const THIS_POS = /\b(this|current|here)\b/i;
+const WP_NAME = /\b(?:as|called|named)\s+["“']?([a-z][a-z0-9_-]*)/i;
+const GO_WORD = /\b(go|move|return|back|navigate|head)\b/i;
+const ABSOLUTE = /\b(set|to)\s*-?\d|\bset\b/i;
 const JOINT_WORDS: [JointName, RegExp][] = [
-  ["wrist3", /\bwrist\s*(?:joint\s*)?(?:3|three)\b|\bpergelangan\s*(?:3|tiga)\b|(?:手)?腕\s*(?:3|三)/i],
-  ["wrist2", /\bwrist\s*(?:joint\s*)?(?:2|two)\b|\bpergelangan\s*(?:2|dua)\b|(?:手)?腕\s*(?:2|二)/i],
-  ["wrist1", /\bwrist\s*(?:joint\s*)?(?:1|one)\b|\bpergelangan\s*(?:1|satu)\b|(?:手)?腕\s*(?:1|一)/i],
-  ["base", /\b(base|tapak|pangkal)\b|底座|基座/i],
-  ["shoulder", /\b(shoulder|bahu)\b|肩/i],
-  ["elbow", /\b(elbow|siku)\b|肘/i],
+  ["wrist3", /\bwrist\s*(?:joint\s*)?(?:3|three)\b/i],
+  ["wrist2", /\bwrist\s*(?:joint\s*)?(?:2|two)\b/i],
+  ["wrist1", /\bwrist\s*(?:joint\s*)?(?:1|one)\b/i],
+  ["base", /\bbase\b/i],
+  ["shoulder", /\bshoulder\b/i],
+  ["elbow", /\belbow\b/i],
 ];
-const JOINT_NAME: Record<JointName, Text> = {
-  base: { en: "base", ms: "tapak", zh: "底座" },
-  shoulder: { en: "shoulder", ms: "bahu", zh: "肩部" },
-  elbow: { en: "elbow", ms: "siku", zh: "肘部" },
-  wrist1: { en: "wrist 1", ms: "pergelangan 1", zh: "腕1" },
-  wrist2: { en: "wrist 2", ms: "pergelangan 2", zh: "腕2" },
-  wrist3: { en: "wrist 3", ms: "pergelangan 3", zh: "腕3" },
+const JOINT_NAME: Record<JointName, string> = {
+  base: "base",
+  shoulder: "shoulder",
+  elbow: "elbow",
+  wrist1: "wrist 1",
+  wrist2: "wrist 2",
+  wrist3: "wrist 3",
 };
 
 // Words for the six ways the tool can point or move: up, down, left, right, front, back.
 const DIR_WORDS: [Facing, RegExp][] = [
-  ["up", /\b(up|upwards?|raise|naik|atas)\b|[向往朝]上|上升|抬高/gi],
-  ["down", /\b(down|downwards?|lower|turun|bawah)\b|[向往朝]下|下降/gi],
-  ["left", /\b(left|kiri)\b|左/gi],
-  ["right", /\b(right|kanan)\b|右/gi],
-  ["front", /\b(front|forwards?|ahead|depan|hadapan)\b|前/gi],
-  ["back", /\b(back|backwards?|rear|behind|belakang|undur)\b|后/gi],
+  ["up", /\b(up|upwards?|raise)\b/gi],
+  ["down", /\b(down|downwards?|lower)\b/gi],
+  ["left", /\bleft\b/gi],
+  ["right", /\bright\b/gi],
+  ["front", /\b(front|forwards?|ahead)\b/gi],
+  ["back", /\b(back|backwards?|rear|behind)\b/gi],
 ];
-const DIR: Record<Facing, Text> = {
-  up: { en: "up", ms: "atas", zh: "上" },
-  down: { en: "down", ms: "bawah", zh: "下" },
-  left: { en: "left", ms: "kiri", zh: "左" },
-  right: { en: "right", ms: "kanan", zh: "右" },
-  front: { en: "forward", ms: "depan", zh: "前" },
-  back: { en: "back", ms: "belakang", zh: "后" },
+const DIR: Record<Facing, string> = {
+  up: "up",
+  down: "down",
+  left: "left",
+  right: "right",
+  front: "forward",
+  back: "back",
 };
 const VEC: Record<Facing, [number, number]> = { right: [0, 1], left: [0, -1], up: [1, 1], down: [1, -1], front: [2, 1], back: [2, -1] };
 const AXIS_DIRS: [Facing, Facing][] = [["right", "left"], ["up", "down"], ["front", "back"]];
-const SENSE: Record<"ccw" | "cw", Text> = {
-  ccw: { en: "anticlockwise", ms: "melawan arah jam", zh: "逆时针" },
-  cw: { en: "clockwise", ms: "mengikut arah jam", zh: "顺时针" },
-};
 
-const TILT_ASK: Text = {
-  en: 'Which way and how far should I tilt it? For example: "tilt it forward 30°".',
-  ms: 'Ke arah mana dan berapa darjah saya perlu condongkan? Contoh: "condongkan ke depan 30 darjah".',
-  zh: "往哪个方向倾斜多少度？例如：“向前倾斜30度”。",
-};
-const PART_ASK: Text = {
-  en: 'Which part should I pick up? For example: "pick up the red box and hold it".',
-  ms: 'Bahagian mana yang perlu saya ambil? Contoh: "ambil kotak merah dan pegang".',
-  zh: "要拿起哪个零件？例如：“拿起红色箱子并夹着”。",
-};
-const ARC_ASK: Text = {
-  en: 'Give me a point to pass through and a point to end at, in mm. For example: "arc through 600,300,0 to 400,300,300".',
-  ms: 'Beri satu titik untuk dilalui dan satu titik akhir dalam mm. Contoh: "lengkok melalui 600,300,0 ke 400,300,300".',
-  zh: "请给出经过的点和终点，单位毫米。例如：“走圆弧，经过600,300,0到400,300,300”。",
-};
-const jointAsk = (joint: JointName): Text => ({
-  en: `How far should the ${JOINT_NAME[joint].en} turn? For example: "turn the ${JOINT_NAME[joint].en} 90 degrees".`,
-  ms: `Berapa darjah ${JOINT_NAME[joint].ms} perlu diputar?`,
-  zh: `${JOINT_NAME[joint].zh}要转多少度？`,
-});
+const TILT_ASK = 'Which way and how far should I tilt it? For example: "tilt it forward 30°".';
+const PART_ASK = 'Which part should I pick up? For example: "pick up the red box and hold it".';
+const ARC_ASK = 'Give me a point to pass through and a point to end at, in mm. For example: "arc through 600,300,0 to 400,300,300".';
+const jointAsk = (joint: JointName): string =>
+  `How far should the ${JOINT_NAME[joint]} turn? For example: "turn the ${JOINT_NAME[joint]} 90 degrees".`;
 
 /** What a manoeuvre does: its steps, a short phrase for the reply, and whether it leaves a part held. */
 interface Doing {
   steps: Step[];
-  say: Text;
+  say: string;
   holding?: boolean;
 }
 type Made = Doing | Result | null;
@@ -1099,7 +917,7 @@ const isDoing = (x: Made): x is Doing => x !== null && "say" in x;
 const fmt = (n: number): string => String(Math.round(n * 10) / 10);
 
 function toMm(n: number, unit: string): number {
-  return n * (/^(cm|centi|厘米|公分)/i.test(unit) ? 10 : /^(m|metres?|meters?|米)$/i.test(unit) ? 1000 : 1);
+  return n * (/^(cm|centi)/i.test(unit) ? 10 : /^(m|metres?|meters?)$/i.test(unit) ? 1000 : 1);
 }
 
 /** The angle in the text, in degrees. Loose reads a bare number too, when no length is given. */
@@ -1117,7 +935,7 @@ function angleOf(text: string, loose = false): number | null {
 
 /** Clockwise is negative, anticlockwise positive; a bare number keeps its own sign. */
 const signed = (text: string, angle: number): number => (CCW.test(text) ? Math.abs(angle) : CW.test(text) ? -Math.abs(angle) : angle);
-const sense = (by: number): Text => (by < 0 ? SENSE.cw : SENSE.ccw);
+const sense = (by: number): string => (by < 0 ? "clockwise" : "anticlockwise");
 
 /** Direction words in the text, in the order they come. */
 function dirsIn(text: string): { dir: Facing; at: number; end: number }[] {
@@ -1154,18 +972,15 @@ function relativeMm(text: string): [number, number, number] | null {
 }
 
 function finish(p: Parsed, doing: Doing): Result {
-  const slow: Text = { en: " Speed reduced to 250 mm/s.", ms: " Kelajuan dikurangkan ke 250 mm/s.", zh: " 速度降到250 mm/s。" };
-  const say = doing.say;
-  const sentence: Text = { en: `${cap(say.en)}.`, ms: `${cap(say.ms)}.`, zh: `${say.zh}。` };
-  const reply = sentence[p.lang] + (p.speed < 500 ? slow[p.lang] : "");
+  const reply = `${cap(doing.say)}.` + (p.speed < 500 ? " Speed reduced to 250 mm/s." : "");
   // A plan that ends holding a part leaves it in the gripper: no home then.
-  if (doing.holding) return { reply, language: p.lang, question: null, steps: doing.steps, max_speed_mm_s: p.speed };
-  return done(p.lang, { en: reply, ms: reply, zh: reply }, doing.steps, p.speed);
+  if (doing.holding) return { reply, question: null, steps: doing.steps, max_speed_mm_s: p.speed };
+  return done(reply, doing.steps, p.speed);
 }
 
 interface Part {
   ref: { object: string } | { select: Selector };
-  label: Text;
+  label: string;
 }
 
 /** The part a sentence names: by id when exactly one matches, otherwise by selector. */
@@ -1187,7 +1002,7 @@ function findPart(p: Parsed): Part | null {
   if (matches.length === 0) return null;
   const one = matches.length === 1;
   const shown: SceneObject = one ? matches[0] : { ...matches[0], fragile: false, condition: "ok" };
-  const label: Text = { en: `the ${describe(shown, "en")}`, ms: describe(shown, "ms"), zh: describe(shown, "zh") };
+  const label = `the ${describe(shown)}`;
   const select: Selector = { ...(kinds.length === 1 ? { kind: kinds[0] } : {}), ...(colours.length === 1 ? { color: colours[0] } : {}), ...(at ? { at } : {}) };
   return { ref: one ? { object: matches[0].id } : { select }, label };
 }
@@ -1197,11 +1012,11 @@ function saveOf(p: Parsed): Made {
   const { text } = p;
   if (!SAVE_WP.test(text) || !THIS_POS.test(text) || p.kinds.length || p.colours.length) return null;
   const m = text.match(WP_NAME);
-  const raw = (m?.[1] ?? m?.[2] ?? "here").toLowerCase().replace(/-/g, "_");
+  const raw = (m?.[1] ?? "here").toLowerCase().replace(/-/g, "_");
   const name = ID.test(raw) ? raw : "here";
   return {
     steps: [{ op: "save_waypoint", name }],
-    say: { en: `remembering this position as ${name}`, ms: `mengingat kedudukan ini sebagai ${name}`, zh: `把当前位置记为${name}` },
+    say: `remembering this position as ${name}`,
   };
 }
 
@@ -1209,7 +1024,7 @@ function saveOf(p: Parsed): Made {
 function goOf(p: Parsed): Made {
   const wp = (p.scene.waypoints ?? []).find((w) => new RegExp(`(?<![a-z0-9_])${esc(w)}(?![a-z0-9_])`, "i").test(p.text));
   if (!wp || !GO_WORD.test(p.text)) return null;
-  return { steps: [{ op: "move", to: wp }], say: { en: `going back to ${wp}`, ms: `kembali ke ${wp}`, zh: `回到${wp}` } };
+  return { steps: [{ op: "move", to: wp }], say: `going back to ${wp}` };
 }
 
 /** "Do an arc through 600,300,0 to 400,300,300": two points in mm. */
@@ -1219,15 +1034,11 @@ function arcOf(p: Parsed): Made {
     const k = m[4] ? toMm(1, m[4]) : 1;
     return [Number(m[1]) * k, Number(m[2]) * k, Number(m[3]) * k] as [number, number, number];
   });
-  if (points.length < 2) return ask(p.lang, ARC_ASK, p.speed);
+  if (points.length < 2) return ask(ARC_ASK, p.speed);
   const [via, to] = points;
   return {
     steps: [{ op: "arc", via_mm: via, to_mm: to }],
-    say: {
-      en: `moving in an arc through ${via.join(", ")} to ${to.join(", ")} (mm)`,
-      ms: `bergerak melengkok melalui ${via.join(", ")} ke ${to.join(", ")} (mm)`,
-      zh: `走圆弧，经过${via.join("、")}，到${to.join("、")}（毫米）`,
-    },
+    say: `moving in an arc through ${via.join(", ")} to ${to.join(", ")} (mm)`,
   };
 }
 
@@ -1240,15 +1051,10 @@ function holdOf(p: Parsed): Made {
   const turn: Doing | null = made;
   if (!turn && !HOLD.test(text)) return null;
   const part = findPart(p);
-  if (!part) return ask(p.lang, PART_ASK, p.speed);
-  const l = part.label;
+  if (!part) return ask(PART_ASK, p.speed);
   return {
     steps: [{ op: "pick", ...part.ref }, ...(turn?.steps ?? [])],
-    say: {
-      en: `picking up ${l.en}${turn ? `, ${turn.say.en}` : ""} and holding it there`,
-      ms: `mengambil ${l.ms}${turn ? `, ${turn.say.ms}` : ""} dan memegangnya`,
-      zh: `拿起${l.zh}${turn ? `，${turn.say.zh}` : ""}并一直夹着`,
-    },
+    say: `picking up ${part.label}${turn ? `, ${turn.say}` : ""} and holding it there`,
     holding: true,
   };
 }
@@ -1262,19 +1068,19 @@ function jointOf(p: Parsed): Made {
   const absolute = ABSOLUTE.test(rest);
   if (!ROT_VERB.test(rest) && !absolute) return null;
   const angle = angleOf(rest, true);
-  if (angle === null) return ask(p.lang, jointAsk(joint), p.speed);
+  if (angle === null) return ask(jointAsk(joint), p.speed);
   const j = JOINT_NAME[joint];
   if (absolute) {
     return {
       steps: [{ op: "joint", joint, to_deg: angle }],
-      say: { en: `setting the ${j.en} to ${fmt(angle)}°`, ms: `menetapkan ${j.ms} kepada ${fmt(angle)}°`, zh: `把${j.zh}设到${fmt(angle)}度` },
+      say: `setting the ${j} to ${fmt(angle)}°`,
     };
   }
   const by = signed(rest, angle);
   const [s, mag] = [sense(by), fmt(Math.abs(by))];
   return {
     steps: [{ op: "joint", joint, by_deg: by }],
-    say: { en: `turning the ${j.en} ${mag}° ${s.en}`, ms: `memutar ${j.ms} ${mag}° ${s.ms}`, zh: `把${j.zh}${s.zh}转${mag}度` },
+    say: `turning the ${j} ${mag}° ${s}`,
   };
 }
 
@@ -1289,7 +1095,7 @@ function turnPartOf(p: Parsed): Made {
   const step: Step = { op: "turn_part", ...part.ref, by_deg: by };
   return {
     steps: [step],
-    say: { en: `turning ${l.en} ${mag}° ${s.en} where it lies`, ms: `memutar ${l.ms} ${mag}° ${s.ms} di tempatnya`, zh: `把${l.zh}${s.zh}转${mag}度` },
+    say: `turning ${l} ${mag}° ${s} where it lies`,
   };
 }
 
@@ -1302,9 +1108,9 @@ function gripOf(p: Parsed): Made {
   const open = text.search(GRIP_OPEN);
   if (close < 0 && open < 0) return null;
   if (open < 0 || (close >= 0 && close < open)) {
-    return { steps: [{ op: "grip" }], say: { en: "closing the gripper", ms: "menutup pencengkam", zh: "闭合夹爪" }, holding: true };
+    return { steps: [{ op: "grip" }], say: "closing the gripper", holding: true };
   }
-  return { steps: [{ op: "release" }], say: { en: "opening the gripper", ms: "membuka pencengkam", zh: "张开夹爪" } };
+  return { steps: [{ op: "release" }], say: "opening the gripper" };
 }
 
 /** "Tilt it forward 30°": pitch for front and back, roll for left and right. */
@@ -1313,12 +1119,12 @@ function tiltOf(p: Parsed): Made {
   if (!TILT_VERB.test(text)) return null;
   const side = dirsIn(text).find((d) => d.dir !== "up" && d.dir !== "down")?.dir;
   const angle = angleOf(text);
-  if (!side || !angle) return ask(p.lang, TILT_ASK, p.speed);
+  if (!side || !angle) return ask(TILT_ASK, p.speed);
   const by = Math.abs(angle) * (side === "front" || side === "right" ? 1 : -1);
   const [d, mag] = [DIR[side], fmt(Math.abs(angle))];
   return {
     steps: [{ op: "rotate", about: side === "front" || side === "back" ? "pitch" : "roll", by_deg: by }],
-    say: { en: `tilting the tool ${mag}° ${d.en}`, ms: `mencondongkan alat ${mag}° ke ${d.ms}`, zh: `把工具向${d.zh}倾斜${mag}度` },
+    say: `tilting the tool ${mag}° ${d}`,
   };
 }
 
@@ -1327,8 +1133,7 @@ function faceOf(p: Parsed): Made {
   if (!FACE_VERB.test(p.text)) return null;
   const dir = dirsIn(p.text)[0]?.dir;
   if (!dir) return null;
-  const d = DIR[dir];
-  return { steps: [{ op: "move", face: dir }], say: { en: `turning the tool to face ${d.en}`, ms: `menghadapkan alat ke ${d.ms}`, zh: `让工具朝${d.zh}` } };
+  return { steps: [{ op: "move", face: dir }], say: `turning the tool to face ${DIR[dir]}` };
 }
 
 /** "Rotate it 90 degrees", "spin it around", "twist the tool 30°": a turn where the tool stands. */
@@ -1346,12 +1151,12 @@ function spinOf(p: Parsed): Made {
   if (TWIST.test(text)) {
     return {
       steps: [{ op: "rotate", about: "tool", by_deg: by }],
-      say: { en: `twisting the tool ${mag}° ${s.en} about its own axis`, ms: `memulas alat ${mag}° ${s.ms} pada paksinya`, zh: `让工具绕自身轴${s.zh}扭转${mag}度` },
+      say: `twisting the tool ${mag}° ${s} about its own axis`,
     };
   }
   return {
     steps: [{ op: "rotate", by_deg: by }],
-    say: { en: `turning the tool ${mag}° ${s.en} where it stands`, ms: `memutar alat ${mag}° ${s.ms} di tempat`, zh: `让工具原地${s.zh}转${mag}度` },
+    say: `turning the tool ${mag}° ${s} where it stands`,
   };
 }
 
@@ -1365,7 +1170,7 @@ function nudgeOf(p: Parsed): Made {
     const mm = toMm(Number(first[1]), first[2]) * (RETRACT.test(text) ? -1 : 1);
     return {
       steps: [{ op: "move", by_mm: [0, 0, mm], frame: "tool" }],
-      say: { en: `moving ${fmt(mm)} mm along the tool`, ms: `bergerak ${fmt(mm)} mm sepanjang alat`, zh: `沿工具方向移动${fmt(mm)}毫米` },
+      say: `moving ${fmt(mm)} mm along the tool`,
     };
   }
   const v = relativeMm(text);
@@ -1373,11 +1178,7 @@ function nudgeOf(p: Parsed): Made {
   const bits = AXIS_DIRS.flatMap(([pos, neg], i) => (v[i] === 0 ? [] : [{ d: DIR[v[i] > 0 ? pos : neg], mm: fmt(Math.abs(v[i])) }]));
   return {
     steps: [{ op: "move", by_mm: v }],
-    say: {
-      en: `moving ${bits.map((b) => `${b.mm} mm ${b.d.en}`).join(" and ")}`,
-      ms: `bergerak ${bits.map((b) => `${b.mm} mm ke ${b.d.ms}`).join(" dan ")}`,
-      zh: bits.map((b) => `向${b.d.zh}移动${b.mm}毫米`).join("，"),
-    },
+    say: `moving ${bits.map((b) => `${b.mm} mm ${b.d}`).join(" and ")}`,
   };
 }
 
@@ -1402,7 +1203,6 @@ function manoeuvreIntent(p: Parsed): Result | null {
 /** What planOffline has read from the sentence by the time it tries the program and edit intents. */
 interface Parsed {
   text: string;
-  lang: Lang;
   speed: number;
   scene: SceneDescription;
   colours: Color[];
@@ -1412,49 +1212,33 @@ interface Parsed {
   hits: Hit[];
 }
 
-const names = (scene: SceneDescription, id: string): Text => ({
-  en: placeName(id, "en", scene),
-  ms: placeName(id, "ms", scene),
-  zh: placeName(id, "zh", scene),
-});
-
 /** "palletize the conveyor onto pallet A 3 times": the rest of the sentence is planned, then looped. */
 function repeatIntent(p: Parsed): Result | null {
-  const m = p.text.match(TIMES_EN) ?? p.text.match(TIMES_ZH);
+  const m = p.text.match(TIMES);
   if (!m) return null;
-  const times = Math.min(500, Math.max(1, toNumber(m[1] ?? m[2])));
+  const times = Math.min(500, Math.max(1, toNumber(m[1])));
   const rest = p.text.replace(m[0], " ").replace(REPEAT_WORD, " ").replace(/\s+/g, " ").trim();
-  if (!rest) return ask(p.lang, ASK_TEXT, p.speed);
+  if (!rest) return ask(ASK_TEXT, p.speed);
   const inner = planOffline(rest, p.scene);
   if (inner.steps.length === 0 || inner.cell_edits?.length || inner.steps.some((s) => s.op === "repeat")) return inner;
 
   // A pick by id would find its part already moved on the second pass; only selectors and state-free steps loop.
   if (inner.steps.some((s) => s.op === "pick" && s.object !== undefined)) {
-    const note: Text = {
-      en: " The parts can only be moved once, so I'll do a single pass.",
-      ms: " Bahagian hanya boleh dipindahkan sekali, jadi saya buat satu pusingan sahaja.",
-      zh: " 这些零件只能搬一次，所以只做一遍。",
-    };
-    return { ...inner, reply: inner.reply + note[inner.language] };
+    return { ...inner, reply: inner.reply + " The parts can only be moved once, so I'll do a single pass." };
   }
   const body = inner.steps.at(-1)?.op === "home" ? inner.steps.slice(0, -1) : inner.steps;
-  const lead: Text = { en: `Repeating ${times} times: `, ms: `Mengulang ${times} kali: `, zh: `重复${times}次：` };
-  return { ...inner, reply: lead[inner.language] + inner.reply, steps: [{ op: "repeat", times, body }, { op: "home" }] };
+  return { ...inner, reply: `Repeating ${times} times: ` + inner.reply, steps: [{ op: "repeat", times, body }, { op: "home" }] };
 }
 
 /** Production: take parts from the source, bin the damaged, split the rest by colour, swap what fills up. */
 function productionIntent(p: Parsed): Result | null {
-  const { text, lang, scene } = p;
+  const { text, scene } = p;
   if (!PRODUCTION.test(text) && !CONTINUOUS.test(text)) return null;
   const pallets = scene.locations.filter((l) => l.kind === "pallet");
   const bin = scene.locations.find((l) => l.kind === "bin");
   const feed = scene.locations.find((l) => l.source) ?? scene.locations.find((l) => l.kind === "conveyor");
   if (!feed || pallets.length === 0) {
-    return ask(lang, {
-      en: "Production needs a station that parts arrive on and at least one pallet to fill, and this cell lacks one.",
-      ms: "Pengeluaran memerlukan stesen tempat bahagian tiba dan sekurang-kurangnya satu palet, tetapi sel ini tiada.",
-      zh: "生产需要一个来料工位和至少一个托盘，这个工作单元里没有。",
-    }, p.speed);
+    return ask("Production needs a station that parts arrive on and at least one pallet to fill, and this cell lacks one.", p.speed);
   }
   const [first, second] = pallets;
   const heldIf = (select: Selector, location: string): Step => ({ op: "if", condition: { type: "held", select }, then: [{ op: "place", location }] });
@@ -1469,15 +1253,10 @@ function productionIntent(p: Parsed): Result | null {
     for (const color of ["blue", "green"] as Color[]) body.push(heldIf({ color }, second.id));
   } else body.push(heldIf({}, first.id));
 
-  const [f, a, b] = [names(scene, feed.id), names(scene, first.id), names(scene, (second ?? first).id)];
-  const d = bin ? names(scene, bin.id) : f;
+  const [f, a, b] = [placeName(feed.id, scene), placeName(first.id, scene), placeName((second ?? first).id, scene)];
+  const d = bin ? placeName(bin.id, scene) : f;
   return done(
-    lang,
-    {
-      en: `Running production: I'll take each part from ${f.en}${bin ? `, put damaged ones in ${d.en}` : ""}${second ? `, send red and yellow to ${a.en} and blue and green to ${b.en}` : `, and put the rest on ${a.en}`}. A full ${bin ? "pallet or bin" : "pallet"} is swapped for an empty one. Say "stop" to end it.`,
-      ms: `Menjalankan pengeluaran: saya ambil setiap bahagian dari ${f.ms}${bin ? `, letak yang rosak dalam ${d.ms}` : ""}${second ? `, hantar merah dan kuning ke ${a.ms} serta biru dan hijau ke ${b.ms}` : `, dan letak selebihnya di ${a.ms}`}. ${bin ? "Palet atau tong" : "Palet"} yang penuh ditukar dengan yang kosong. Kata "stop" untuk menamatkannya.`,
-      zh: `开始运行生产：我会从${f.zh}取料${bin ? `，损坏的放进${d.zh}` : ""}${second ? `，红色和黄色放${a.zh}，蓝色和绿色放${b.zh}` : `，其余放${a.zh}`}。${bin ? "托盘或料箱" : "托盘"}满了就换一个空的。说“stop”即可结束。`,
-    },
+    `Running production: I'll take each part from ${f}${bin ? `, put damaged ones in ${d}` : ""}${second ? `, send red and yellow to ${a} and blue and green to ${b}` : `, and put the rest on ${a}`}. A full ${bin ? "pallet or bin" : "pallet"} is swapped for an empty one. Say "stop" to end it.`,
     [{ op: "repeat", forever: true, body }],
     800,
   );
@@ -1485,7 +1264,7 @@ function productionIntent(p: Parsed): Result | null {
 
 /** "Palletize the conveyor onto pallet A, 2 layers, interlocked". */
 function palletizeIntent(p: Parsed): Result | null {
-  const { text, lang, scene, colours, kinds, source, targets } = p;
+  const { text, scene, colours, kinds, source, targets } = p;
   if (!PALLETIZE.test(text) && !(STACK_WORD.test(text) && ALL.test(text) && source && colours.length === 0)) return null;
   const kindOf = (id: string) => scene.locations.find((l) => l.id === id)?.kind;
   let from = source ?? (targets.length > 1 ? targets[0] : undefined);
@@ -1498,11 +1277,7 @@ function palletizeIntent(p: Parsed): Result | null {
   from = from ?? scene.locations.find((l) => l.kind === "conveyor" && l.id !== to)?.id;
   to = to ?? scene.locations.find((l) => l.kind === "pallet" && l.id !== from)?.id;
   if (!from || !to || from === to) {
-    return ask(lang, {
-      en: "Palletizing needs a station to take parts from and a pallet to stack them on.",
-      ms: "Menyusun atas palet memerlukan stesen sumber dan palet untuk disusun.",
-      zh: "码垛需要一个取料工位和一个用来码放的托盘。",
-    }, p.speed);
+    return ask("Palletizing needs a station to take parts from and a pallet to stack them on.", p.speed);
   }
   const select: Selector = {};
   if (colours.length === 1) select.color = colours[0];
@@ -1518,21 +1293,16 @@ function palletizeIntent(p: Parsed): Result | null {
     ...(layers ? { layers } : {}),
     ...(interlock ? { interlock: true } : {}),
   };
-  const [f, t] = [names(scene, from), names(scene, to)];
+  const [f, t] = [placeName(from, scene), placeName(to, scene)];
   return done(
-    lang,
-    {
-      en: `Palletizing from ${f.en} onto ${t.en}${layers ? `, ${layers} ${layers === 1 ? "layer" : "layers"} high` : ""}${interlock ? ", turning every other layer so they interlock" : ""}.`,
-      ms: `Menyusun dari ${f.ms} ke atas ${t.ms}${layers ? `, ${layers} lapisan` : ""}${interlock ? ", setiap lapisan selang-seli diputar supaya saling mengunci" : ""}.`,
-      zh: `把${f.zh}的零件码垛到${t.zh}上${layers ? `，共${layers}层` : ""}${interlock ? "，隔层转90度交错码放" : ""}。`,
-    },
+    `Palletizing from ${f} onto ${t}${layers ? `, ${layers} ${layers === 1 ? "layer" : "layers"} high` : ""}${interlock ? ", turning every other layer so they interlock" : ""}.`,
     [step],
     p.speed,
   );
 }
 
 /** "Turn on the lamp", "wait for door open": only for signals the cell has. */
-function signalStep(text: string, scene: SceneDescription): { step: Step; reply: Text } | null {
+function signalStep(text: string, scene: SceneDescription): { step: Step; reply: string } | null {
   const signals = scene.signals ?? [];
   const find = (dir: "in" | "out") => signals.filter((s) => s.dir === dir && phrase(s.name).test(text)).sort((a, b) => b.name.length - a.name.length)[0];
   const label = (name: string) => name.replace(/_/g, " ");
@@ -1541,7 +1311,7 @@ function signalStep(text: string, scene: SceneDescription): { step: Step; reply:
     if (s) {
       return {
         step: { op: "wait_input", signal: s.name, value: true, timeout_s: 30 },
-        reply: { en: `Waiting up to 30 s for ${label(s.name)}.`, ms: `Menunggu ${label(s.name)} sehingga 30 s.`, zh: `等待${label(s.name)}，最多30秒。` },
+        reply: `Waiting up to 30 s for ${label(s.name)}.`,
       };
     }
   }
@@ -1551,9 +1321,7 @@ function signalStep(text: string, scene: SceneDescription): { step: Step; reply:
     if (s) {
       return {
         step: { op: "set_output", signal: s.name, value: !off },
-        reply: off
-          ? { en: `Turning ${label(s.name)} off.`, ms: `Mematikan ${label(s.name)}.`, zh: `关闭${label(s.name)}。` }
-          : { en: `Turning ${label(s.name)} on.`, ms: `Menghidupkan ${label(s.name)}.`, zh: `打开${label(s.name)}。` },
+        reply: `Turning ${label(s.name)} ${off ? "off" : "on"}.`,
       };
     }
   }
@@ -1566,7 +1334,7 @@ function signalIntent(p: Parsed): Result | null {
   const first = signalStep(then ? p.text.slice(0, then.index) : p.text, p.scene);
   if (!first) return null;
   const steps: Step[] = [first.step];
-  let reply = first.reply[p.lang];
+  let reply = first.reply;
   let edits: CellEdit[] | undefined;
   const tail = then ? p.text.slice(then.index + then[0].length).trim() : "";
   if (tail) {
@@ -1576,57 +1344,33 @@ function signalIntent(p: Parsed): Result | null {
     const more = rest.reply || rest.question;
     if (more) reply += ` ${more}`;
   }
-  return { ...done(p.lang, { en: reply, ms: reply, zh: reply }, steps, p.speed), ...(edits ? { cell_edits: edits } : {}) };
+  return { ...done(reply, steps, p.speed), ...(edits ? { cell_edits: edits } : {}) };
 }
-
-const SHAPE_NAMES: Record<TraceShape, Text> = {
-  rectangle: { en: "rectangle", ms: "segi empat", zh: "矩形" },
-  circle: { en: "circle", ms: "bulatan", zh: "圆形" },
-  line: { en: "line", ms: "garisan", zh: "直线" },
-  zigzag: { en: "zigzag", ms: "zigzag", zh: "之字形" },
-};
 
 /** "Glue a rectangle on the parts table": a path just above the station's surface. */
 function traceIntent(p: Parsed): Result | null {
-  const { text, lang, scene } = p;
+  const { text, scene } = p;
   if (!TRACE.test(text)) return null;
   const station = p.targets.at(-1) ?? p.source;
   if (!station) {
-    return ask(lang, {
-      en: "Which station should I trace the path on?",
-      ms: "Di stesen mana saya patut jejak laluan itu?",
-      zh: "要在哪个工位上走这条轨迹？",
-    }, p.speed);
+    return ask("Which station should I trace the path on?", p.speed);
   }
   const shape = TRACE_SHAPE_WORDS.find(([, re]) => re.test(text))?.[0] ?? "rectangle";
   const signal = scene.signals?.find((s) => s.dir === "out" && /glue|dispense|tool/i.test(s.name))?.name;
-  const [s, n] = [SHAPE_NAMES[shape], names(scene, station)];
   const step: Step = { op: "trace", station, shape, height_mm: 5, speed_mm_s: 100, ...(signal ? { signal } : {}) };
   return done(
-    lang,
-    {
-      en: `Tracing a ${s.en} on ${n.en}, 5 mm above the surface at 100 mm/s${signal ? `, with ${signal.replace(/_/g, " ")} on` : ""}.`,
-      ms: `Menjejak ${s.ms} di ${n.ms}, 5 mm di atas permukaan pada 100 mm/s${signal ? `, dengan ${signal.replace(/_/g, " ")} dihidupkan` : ""}.`,
-      zh: `在${n.zh}上走${s.zh}轨迹，离表面5毫米，速度100 mm/s${signal ? `，同时打开${signal.replace(/_/g, " ")}` : ""}。`,
-    },
+    `Tracing a ${shape} on ${placeName(station, scene)}, 5 mm above the surface at 100 mm/s${signal ? `, with ${signal.replace(/_/g, " ")} on` : ""}.`,
     [step],
     p.speed,
   );
 }
 
-const STATION_LABELS: Record<StationKind, Text> = {
-  conveyor: { en: "conveyor", ms: "konveyor", zh: "传送带" },
-  pallet: { en: "pallet", ms: "palet", zh: "托盘" },
-  bin: { en: "bin", ms: "tong", zh: "料箱" },
-  table: { en: "table", ms: "meja", zh: "台子" },
-  machine: { en: "machine", ms: "mesin", zh: "机床" },
-};
-
-const SIDES: Record<string, Text> = {
-  front: { en: "front", ms: "depan", zh: "前" },
-  back: { en: "back", ms: "belakang", zh: "后" },
-  left: { en: "left", ms: "kiri", zh: "左" },
-  right: { en: "right", ms: "kanan", zh: "右" },
+const STATION_LABELS: Record<StationKind, string> = {
+  conveyor: "conveyor",
+  pallet: "pallet",
+  bin: "bin",
+  table: "table",
+  machine: "machine",
 };
 
 /** The sides named in the text, front and back first: "back-right". */
@@ -1634,13 +1378,10 @@ function directions(text: string): string[] {
   const found = new Set<string>();
   for (const m of text.matchAll(DIRECTION)) {
     const w = m[0].toLowerCase();
-    found.add(/^(front|forward|depan|前)$/.test(w) ? "front" : /^(back|rear|behind|belakang|后)$/.test(w) ? "back" : /^(left|kiri|左)$/.test(w) ? "left" : "right");
+    found.add(/^(front|forward)$/.test(w) ? "front" : /^(back|rear|behind)$/.test(w) ? "back" : w === "left" ? "left" : "right");
   }
   return ["front", "back", "left", "right"].filter((d) => found.has(d));
 }
-
-const sideText = (dirs: string[], lang: Lang): string =>
-  lang === "en" ? dirs.join("-") : dirs.map((d) => SIDES[d][lang]).join(lang === "ms" ? " " : "");
 
 /** "in front", "at the back", "on the left", "at the back-right". */
 const whereText = (dirs: string[]): string =>
@@ -1665,10 +1406,10 @@ const STATION_OF_WORD = (word: string): StationKind =>
  * Every station a sentence asks to have built, with what each starts with: "a table with 4 billets,
  * two pallets on the left and a bin" is a table, its billets, two pallets and a bin.
  */
-function stationsToBuild(text: string, taken: Set<string>, scene: SceneDescription): { edits: CellEdit[]; said: Text[] } {
+function stationsToBuild(text: string, taken: Set<string>, scene: SceneDescription): { edits: CellEdit[]; said: string[] } {
   const found = [...text.matchAll(NEW_STATION)].filter((m) => !/\b(to|on|onto|in|into|from|at)\s+$/i.test(text.slice(0, m.index)));
   const edits: CellEdit[] = [];
-  const said: Text[] = [];
+  const said: string[] = [];
   found.forEach((m, i) => {
     const kind = STATION_OF_WORD(m[3]);
     const many = m[2] ? Math.min(6, Math.max(1, toNumber(m[2]))) : 1;
@@ -1686,24 +1427,17 @@ function stationsToBuild(text: string, taken: Set<string>, scene: SceneDescripti
       if (part) edits.push({ edit: "add_objects", kind: part, at: id, count, ...(colour ? { color: colour } : {}) });
     }
     const label = STATION_LABELS[kind];
-    const n = many > 1 ? `${many} ` : "";
-    said.push({
-      en: `${many > 1 ? n : "a "}${label.en}${many > 1 ? "s" : ""}${part ? ` with ${countText(count, part, "en", colour)}` : ""}${dirs.length ? ` ${whereText(dirs)}` : ""}`,
-      ms: `${n}${label.ms}${part ? ` dengan ${countText(count, part, "ms", colour)}` : ""}${dirs.length ? ` di ${sideText(dirs, "ms")}` : ""}`,
-      zh: `${dirs.length ? `${sideText(dirs, "zh")}边` : ""}${many > 1 ? `${many}个` : "一个"}${label.zh}${part ? `（${countText(count, part, "zh", colour)}）` : ""}`,
-    });
+    said.push(
+      `${many > 1 ? `${many} ` : "a "}${label}${many > 1 ? "s" : ""}${part ? ` with ${countText(count, part, colour)}` : ""}${dirs.length ? ` ${whereText(dirs)}` : ""}`,
+    );
   });
   return { edits, said };
 }
 
-const listed = (items: Text[], lang: Lang): string =>
-  lang === "zh"
-    ? items.map((t) => t.zh).join("、")
-    : items.length < 2
-      ? items.map((t) => t[lang]).join("")
-      : `${items.slice(0, -1).map((t) => t[lang]).join(", ")} ${lang === "ms" ? "dan" : "and"} ${items.at(-1)![lang]}`;
+const listed = (items: string[]): string =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 
-const MAKE_WORD = /\b(add|define|create|make|new|tambah|cipta)\b|添加|新增|定义/i;
+const MAKE_WORD = /\b(add|define|create|make|new)\b/i;
 const DIMENSIONS = /(\d+(?:\.\d+)?)\s*(?:x|×|\*|by)\s*(\d+(?:\.\d+)?)\s*(?:x|×|\*|by)\s*(\d+(?:\.\d+)?)\s*(mm|cm|m)?\b/i;
 const WEIGHT = /(\d+(?:\.\d+)?)\s*(kg|kilos?|g|grams?)\b/i;
 const POINT = /(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*(mm|cm|m)\b/i;
@@ -1712,7 +1446,7 @@ const RENAME = /\b(?:rename|call|name)\s+(?:the|this|my)?\s*cell\s+(?:to\s+|as\s
 /** The name after "called": its words up to where the sentence moves on, as an id. */
 function givenName(text: string): string | undefined {
   const named = text.match(NAMED);
-  const words = (named?.[1] ?? named?.[2] ?? "").split(/\s+/);
+  const words = (named?.[1] ?? "").split(/\s+/);
   const stop = words.findIndex((w) => /^(that|which|with|means?|is|are|on|pin|for|and|\d.*)$/i.test(w));
   const name = (stop < 0 ? words : words.slice(0, stop)).join("_").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
   return name && ID.test(name) ? name : undefined;
@@ -1724,13 +1458,13 @@ function givenName(text: string): string | undefined {
  * read as a step that waits on it.
  */
 function defineIntent(p: Parsed): Result | null {
-  const { text, lang, scene, colours } = p;
-  const edit = (e: CellEdit, reply: Text): Result => ({ ...answer(lang, reply), cell_edits: [e] });
+  const { text, scene, colours } = p;
+  const edit = (e: CellEdit, reply: string): Result => ({ ...answer(reply), cell_edits: [e] });
 
   const rename = text.match(RENAME);
   if (rename) {
     const name = rename[1].trim().slice(0, 80);
-    return edit({ edit: "rename", name }, { en: `Naming the cell "${name}".`, ms: `Menamakan sel "${name}".`, zh: `把工作单元命名为“${name}”。` });
+    return edit({ edit: "rename", name }, `Naming the cell "${name}".`);
   }
   if (!MAKE_WORD.test(text)) return null;
   const name = givenName(text);
@@ -1738,29 +1472,25 @@ function defineIntent(p: Parsed): Result | null {
   // "Add a part called bracket, 80 x 40 x 120 mm, 0.5 kg"
   const size = text.match(DIMENSIONS);
   const weight = text.match(WEIGHT);
-  if (size && weight && /\b(part|component|workpiece|item|product|komponen)\b|零件|工件/i.test(text)) {
-    if (!name) return ask(lang, { en: 'What is the part called? For example: "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg".', ms: "Apakah nama komponen itu?", zh: "这个零件叫什么？" });
+  if (size && weight && /\b(part|component|workpiece|item|product)\b/i.test(text)) {
+    if (!name) return ask('What is the part called? For example: "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg".');
     const unit = (size[4] ?? "mm").toLowerCase();
     const k = unit === "m" ? 1000 : unit === "cm" ? 10 : 1;
     const size_mm = [Number(size[1]) * k, Number(size[2]) * k, Number(size[3]) * k] as [number, number, number];
     const weight_kg = /^g/i.test(weight[2]) ? Number(weight[1]) / 1000 : Number(weight[1]);
-    const shape = /\b(cylind\w*|round|rod|bar|tube|silinder|bulat)\b|圆/i.test(text) ? ("cylinder" as const) : undefined;
+    const shape = /\b(cylind\w*|round|rod|bar|tube)\b/i.test(text) ? ("cylinder" as const) : undefined;
     return edit(
       { edit: "define_part", kind: name, size_mm, weight_kg, ...(shape ? { shape } : {}), ...(colours[0] ? { color: colours[0] } : {}) },
-      {
-        en: `Defining the part ${name}: ${size_mm.join(" × ")} mm (width, height, depth), ${weight_kg} kg.`,
-        ms: `Mentakrifkan komponen ${name}: ${size_mm.join(" × ")} mm, ${weight_kg} kg.`,
-        zh: `定义零件${name}：${size_mm.join(" × ")}毫米，${weight_kg}公斤。`,
-      },
+      `Defining the part ${name}: ${size_mm.join(" × ")} mm (width, height, depth), ${weight_kg} kg.`,
     );
   }
 
   // "Add an input called part_damaged on pin 3 that means damaged", "add an output called lamp"
-  const signal = text.match(/\b(inputs?|outputs?|sensors?|signals?|isyarat)\b|输入|输出|信号/i);
+  const signal = text.match(/\b(inputs?|outputs?|sensors?|signals?)\b/i);
   if (signal && name) {
-    const dir = /output|输出/i.test(text) ? ("out" as const) : ("in" as const);
+    const dir = /output/i.test(text) ? ("out" as const) : ("in" as const);
     const pin = text.match(/\b(?:pin|input|output|di|do)\s*#?(\d)\b/i);
-    const meaning = text.match(/\b(?:means?|when|for|bermaksud)\b(.*)$/i)?.[1] ?? "";
+    const meaning = text.match(/\b(?:means?|when|for)\b(.*)$/i)?.[1] ?? "";
     const kind = kindsIn(meaning, scene)[0];
     const colour = COLORS.find(([, re]) => re.test(meaning))?.[0];
     const means: Selector = {
@@ -1772,27 +1502,19 @@ function defineIntent(p: Parsed): Result | null {
     const has = dir === "in" && Object.keys(means).length > 0;
     return edit(
       { edit: "add_signal", name, dir, ...(pin ? { pin: Number(pin[1]) } : {}), ...(has ? { means } : {}) },
-      {
-        en: `Adding the ${dir === "in" ? "input" : "output"} ${name}${pin ? ` on pin ${pin[1]}` : ""}${has ? ", which tells the program what kind of part is at the pick position" : ""}.`,
-        ms: `Menambah ${dir === "in" ? "input" : "output"} ${name}${pin ? ` pada pin ${pin[1]}` : ""}.`,
-        zh: `添加${dir === "in" ? "输入" : "输出"}信号${name}${pin ? `，引脚${pin[1]}` : ""}。`,
-      },
+      `Adding the ${dir === "in" ? "input" : "output"} ${name}${pin ? ` on pin ${pin[1]}` : ""}${has ? ", which tells the program what kind of part is at the pick position" : ""}.`,
     );
   }
 
   // "Add a waypoint called safe at 400, 300, 200 mm" (right, up, in front of the base)
   const point = text.match(POINT);
-  if (point && name && /\b(waypoint|point|position|pose|titik)\b|点|位置/i.test(text)) {
+  if (point && name && /\b(waypoint|point|position|pose)\b/i.test(text)) {
     const unit = point[4].toLowerCase();
     const k = unit === "m" ? 1000 : unit === "cm" ? 10 : 1;
     const xyz_mm = [Number(point[1]) * k, Number(point[2]) * k, Number(point[3]) * k] as [number, number, number];
     return edit(
       { edit: "add_waypoint", name, xyz_mm },
-      {
-        en: `Setting the waypoint ${name} at ${xyz_mm.join(", ")} mm (right, up and in front of the base).`,
-        ms: `Menetapkan titik ${name} pada ${xyz_mm.join(", ")} mm.`,
-        zh: `把路径点${name}设在${xyz_mm.join("、")}毫米。`,
-      },
+      `Setting the waypoint ${name} at ${xyz_mm.join(", ")} mm (right, up and in front of the base).`,
     );
   }
   return null;
@@ -1800,8 +1522,8 @@ function defineIntent(p: Parsed): Result | null {
 
 /** Changes to the cell itself: stations, arm, gripper, parts, a fresh cell. Steps stay empty. */
 function editIntent(p: Parsed): Result | null {
-  const { text, lang, scene, colours, source, targets, hits } = p;
-  const edit = (e: CellEdit, reply: Text): Result => ({ ...answer(lang, reply), cell_edits: [e] });
+  const { text, scene, colours, source, targets, hits } = p;
+  const edit = (e: CellEdit, reply: string): Result => ({ ...answer(reply), cell_edits: [e] });
 
   // Station names and object words are told apart on the text with the station names blanked out.
   let plain = text;
@@ -1818,28 +1540,18 @@ function editIntent(p: Parsed): Result | null {
     const built = stationsToBuild(text, new Set(), { ...scene, locations: [], objects: [] });
     if (built.edits.length) {
       return {
-        ...answer(lang, {
-          en: `Starting a new cell${arm ? ` with a ${arm}` : ""}: ${listed(built.said, "en")}.`,
-          ms: `Memulakan sel baharu${arm ? ` dengan ${arm}` : ""}: ${listed(built.said, "ms")}.`,
-          zh: `新建工作单元${arm ? `，使用${arm}` : ""}：${listed(built.said, "zh")}。`,
-        }),
+        ...answer(`Starting a new cell${arm ? ` with a ${arm}` : ""}: ${listed(built.said)}.`),
         cell_edits: [start, ...built.edits],
       };
     }
-    return edit(start, {
-      en: `Starting a blank cell${arm ? ` with a ${arm}` : ""}.`,
-      ms: `Memulakan sel kosong${arm ? ` dengan ${arm}` : ""}.`,
-      zh: `新建一个空白工作单元${arm ? `，使用${arm}` : ""}。`,
-    });
+    return edit(start, `Starting a blank cell${arm ? ` with a ${arm}` : ""}.`);
   }
   if (arm && USE_ARM.test(text)) {
-    return edit({ edit: "set_arm", arm }, { en: `Switching the arm to a ${arm}.`, ms: `Menukar lengan kepada ${arm}.`, zh: `把机械臂换成${arm}。` });
+    return edit({ edit: "set_arm", arm }, `Switching the arm to a ${arm}.`);
   }
   if (USE_ARM.test(text) && (VACUUM.test(text) || FINGERS.test(text))) {
     const gripper = VACUUM.test(text) ? "vacuum" : "fingers";
-    return edit({ edit: "set_gripper", gripper }, gripper === "vacuum"
-      ? { en: "Fitting the vacuum gripper.", ms: "Memasang gripper vakum.", zh: "换上真空吸盘。" }
-      : { en: "Fitting the two-finger gripper.", ms: "Memasang gripper dua jari.", zh: "换上两指夹爪。" });
+    return edit({ edit: "set_gripper", gripper }, gripper === "vacuum" ? "Fitting the vacuum gripper." : "Fitting the two-finger gripper.");
   }
 
   if (ADD_WORD.test(text)) {
@@ -1847,7 +1559,7 @@ function editIntent(p: Parsed): Result | null {
     const built = stationsToBuild(text, new Set(scene.locations.map((l) => l.id)), scene);
     if (built.edits.length >= 2) {
       return {
-        ...answer(lang, { en: `Adding ${listed(built.said, "en")}.`, ms: `Menambah ${listed(built.said, "ms")}.`, zh: `添加${listed(built.said, "zh")}。` }),
+        ...answer(`Adding ${listed(built.said)}.`),
         cell_edits: built.edits,
       };
     }
@@ -1857,7 +1569,7 @@ function editIntent(p: Parsed): Result | null {
       const count = Math.min(200, Math.max(1, amount ? toNumber(amount[1]) : 1));
       const kind = objectKinds[0];
       const color = colours[0];
-      const where = names(scene, at);
+      const where = placeName(at, scene);
       return edit(
         {
           edit: "add_objects", kind, at, count,
@@ -1865,11 +1577,7 @@ function editIntent(p: Parsed): Result | null {
           ...(FRAGILE.test(plain) ? { fragile: true } : {}),
           ...(DAMAGED.test(plain) ? { damaged: true } : {}),
         },
-        {
-          en: `Adding ${countText(count, kind, "en", color)} to ${where.en}.`,
-          ms: `Menambah ${countText(count, kind, "ms", color)} ke ${where.ms}.`,
-          zh: `在${where.zh}上添加${countText(count, kind, "zh", color)}。`,
-        },
+        `Adding ${countText(count, kind, color)} to ${where}.`,
       );
     }
     // The new station is the first station word after "add", before any name or place it is next to.
@@ -1879,51 +1587,37 @@ function editIntent(p: Parsed): Result | null {
     const found = STATION_WORDS.map(([kind, re]) => ({ kind, at: after.search(re) })).filter((f) => f.at >= 0).sort((a, b) => a.at - b.at)[0];
     if (found && objectKinds.length === 0) {
       const dirs = directions(named ? plain.replace(named[0], " ") : plain);
-      const id = newStationId(found.kind, named?.[1] ?? named?.[2], new Set(scene.locations.map((l) => l.id)));
+      const id = newStationId(found.kind, named?.[1], new Set(scene.locations.map((l) => l.id)));
       const label = STATION_LABELS[found.kind];
       return edit(
         { edit: "add_station", id, kind: found.kind, ...(dirs.length ? { where: dirs.join("-") } : {}) },
-        {
-          en: `Adding a ${label.en} called ${id}${dirs.length ? `, ${whereText(dirs)}` : ""}.`,
-          ms: `Menambah ${label.ms} ${id}${dirs.length ? ` di sebelah ${sideText(dirs, "ms")}` : ""}.`,
-          zh: `添加一个${label.zh}“${id}”${dirs.length ? `，放在${sideText(dirs, "zh")}边` : ""}。`,
-        },
+        `Adding a ${label} called ${id}${dirs.length ? `, ${whereText(dirs)}` : ""}.`,
       );
     }
   }
 
   const subject = targets[0] ?? source;
   if (REMOVE_WORD.test(text) && !objectWords && subject) {
-    const n = names(scene, subject);
-    return edit({ edit: "remove_station", id: subject }, { en: `Removing ${n.en} from the cell.`, ms: `Membuang ${n.ms} dari sel.`, zh: `把${n.zh}从工作单元里删除。` });
+    return edit({ edit: "remove_station", id: subject }, `Removing ${placeName(subject, scene)} from the cell.`);
   }
   if (MOVE_WORD.test(text) && !objectWords && subject) {
     const dirs = directions(plain);
     const distance = text.match(DISTANCE);
     if (dirs.length === 0) return null;
-    const n = names(scene, subject);
+    const n = placeName(subject, scene);
     if (distance) {
-      const mm = Number(distance[1]) * (/^(cm|centimet|厘米|公分)/i.test(distance[2]) ? 10 : 1);
+      const mm = Number(distance[1]) * (/^(cm|centimet)/i.test(distance[2]) ? 10 : 1);
       const dx = (dirs.includes("right") ? 1 : 0) - (dirs.includes("left") ? 1 : 0);
       const dz = (dirs.includes("front") ? 1 : 0) - (dirs.includes("back") ? 1 : 0);
       return edit(
         { edit: "move_station", id: subject, ...(dx ? { dx_mm: dx * mm } : {}), ...(dz ? { dz_mm: dz * mm } : {}) },
-        {
-          en: `Moving ${n.en} ${mm} mm ${sideText(dirs, "en")}.`,
-          ms: `Mengalih ${n.ms} ${mm} mm ke ${sideText(dirs, "ms")}.`,
-          zh: `把${n.zh}向${sideText(dirs, "zh")}移动${mm}毫米。`,
-        },
+        `Moving ${n} ${mm} mm ${dirs.join("-")}.`,
       );
     }
     return edit(
       { edit: "move_station", id: subject, where: dirs.join("-") },
-      {
-        en: `Moving ${n.en} to the ${sideText(dirs, "en")}.`,
-        ms: `Mengalih ${n.ms} ke sebelah ${sideText(dirs, "ms")}.`,
-        zh: `把${n.zh}移到${sideText(dirs, "zh")}边。`,
-      },
+      `Moving ${n} to the ${dirs.join("-")}.`,
     );
   }
   return null;
 }
-
