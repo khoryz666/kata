@@ -4,45 +4,60 @@ import { CellState, loadCell, type CellDefinition } from "./cell.ts";
 import { applyCellEdits } from "./celledit.ts";
 import { isDemo } from "./demo.ts";
 import { buildProgram, describeIssue, type Program } from "./motion.ts";
-import { planOffline } from "./offline-planner.ts";
+export type PlannerMode = "ai" | "unavailable";
 
-export type PlannerMode = "ai" | "offline";
+/** Anything else that can answer a request with a raw plan: the evaluation harness, recorded test plans. */
+export type Planner = (request: PlanRequest) => unknown;
 
 export async function plannerMode(): Promise<PlannerMode> {
   try {
     const res = await fetch("/api/plan", { method: "GET" });
-    if (!res.ok) return "offline";
+    if (!res.ok) return "unavailable";
     const body = (await res.json()) as { ai?: boolean; anon?: boolean };
     // Visitors without an account get the AI planner only where the server can limit them.
-    if (isDemo && !body.anon) return "offline";
-    return body.ai ? "ai" : "offline";
+    if (isDemo && !body.anon) return "unavailable";
+    return body.ai ? "ai" : "unavailable";
   } catch {
-    return "offline";
+    return "unavailable";
   }
 }
 
-/** `onBusy` is called when the server turned the request away for rate limiting, before the offline planner takes over. */
-export async function plan(request: PlanRequest, mode: PlannerMode, onBusy?: () => void): Promise<Plan> {
-  if (mode === "ai") {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25_000);
-    try {
-      const token = (await db.auth.getSession()).data.session?.access_token;
-      const res = await fetch("/api/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify(request),
-        signal: controller.signal,
-      });
-      if (res.ok) return validatePlan(await res.json(), request.scene, "ai");
-      if (res.status === 429) onBusy?.();
-    } catch {
-      // fall through to the offline planner
-    } finally {
-      clearTimeout(timer);
+const SORRY = {
+  unavailable: "The AI planner isn't available here, so I can't plan that. Nothing was changed.",
+  busy: "The AI planner is busy right now. Nothing was planned; try again in a minute.",
+  failed: "The AI planner didn't answer, so nothing was planned. Try again.",
+};
+
+/** No plan: the planner couldn't be asked. The reply says why; nothing moves and nothing changes. */
+function noPlan(why: keyof typeof SORRY, request: PlanRequest): Plan {
+  return validatePlan({ reply: SORRY[why], question: null, steps: [] }, request.scene, "local");
+}
+
+/** `onBusy` is called when the server turned the request away for rate limiting. */
+export async function plan(request: PlanRequest, mode: PlannerMode | Planner, onBusy?: () => void): Promise<Plan> {
+  if (typeof mode === "function") return validatePlan(await mode(request), request.scene, "local");
+  if (mode !== "ai") return noPlan("unavailable", request);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25_000);
+  try {
+    const token = (await db.auth.getSession()).data.session?.access_token;
+    const res = await fetch("/api/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(request),
+      signal: controller.signal,
+    });
+    if (res.ok) return validatePlan(await res.json(), request.scene, "ai");
+    if (res.status === 429) {
+      onBusy?.();
+      return noPlan("busy", request);
     }
+    return noPlan("failed", request);
+  } catch {
+    return noPlan("failed", request);
+  } finally {
+    clearTimeout(timer);
   }
-  return validatePlan(planOffline(request.instruction, request.scene), request.scene, "offline");
 }
 
 /** A plan, the cell it applies to (after any edits it made), and its simulation. */
@@ -72,7 +87,7 @@ const RETRIES = 2;
  */
 export async function planChecked(
   request: PlanRequest,
-  mode: PlannerMode,
+  mode: PlannerMode | Planner,
   at: { cell: CellDefinition; state: CellState; edits: boolean },
   onBusy?: () => void,
 ): Promise<Checked> {
