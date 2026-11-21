@@ -212,6 +212,44 @@ export function axesFromQuat([x, y, z, w]: Quat): [V3, V3, V3] {
   ];
 }
 
+/** a then b: the rotation b applied in a's frame (a · b). */
+export function quatMul([ax, ay, az, aw]: Quat, [bx, by, bz, bw]: Quat): Quat {
+  return [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz];
+}
+
+export const quatInv = ([x, y, z, w]: Quat): Quat => [-x, -y, -z, w];
+
+/** v turned by q. */
+export function quatApply(q: Quat, v: V3): V3 {
+  const [x, y, z] = axesFromQuat(q);
+  return [x[0] * v[0] + y[0] * v[1] + z[0] * v[2], x[1] * v[0] + y[1] * v[1] + z[1] * v[2], x[2] * v[0] + y[2] * v[1] + z[2] * v[2]];
+}
+
+export const quatFromYawAngle = (yaw: number): Quat => [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)];
+
+/**
+ * The resting orientation nearest q: whichever of the part's own axes is nearest vertical is
+ * made exactly vertical, and the part keeps its heading. Upright (its own y up) comes back as a
+ * plain yaw; any other way up as a turn, a quaternion that includes the heading.
+ */
+export function snapRest(q: Quat): { yaw: number; turn?: Quat } {
+  const ax = axesFromQuat(q);
+  const i = [0, 1, 2].reduce((b, k) => (Math.abs(ax[k][1]) > Math.abs(ax[b][1]) ? k : b), 0);
+  const s = Math.sign(ax[i][1]) || 1;
+  // The other axis that lies flattest keeps its heading, levelled.
+  const others = [0, 1, 2].filter((k) => k !== i);
+  const j = others.reduce((b, k) => (Math.abs(ax[k][1]) < Math.abs(ax[b][1]) ? k : b));
+  const k = 3 - i - j;
+  const level = unit3([ax[j][0], 0, ax[j][2]]);
+  const out: V3[] = [];
+  out[i] = [0, s, 0];
+  out[j] = level;
+  // Right-handed: x × y = z, y × z = x, z × x = y.
+  out[k] = (j - i + 3) % 3 === 1 ? cross3(out[i], out[j]) : cross3(out[j], out[i]);
+  if (i === 1 && s > 0) return { yaw: Math.atan2(out[2][0], out[2][2]) };
+  return { yaw: 0, turn: quatFromAxes(out[0], out[1], out[2]) };
+}
+
 export function slerp(a: Quat, b: Quat, t: number): Quat {
   let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
   const c = d < 0 ? (b.map((v) => -v) as Quat) : b;
@@ -637,7 +675,10 @@ function solveAny(p: Pose, near?: Joints, anyElbow = false): Joints | null {
     }
     q = q.map(wrap) as Joints;
     if (!anyElbow && (q[2] <= 0 || Math.abs(q[2]) > ELBOW_LIMIT)) continue;
-    const d = q.reduce((sum, v, i) => sum + wrap(v - ref[i]) ** 2, 0);
+    // The way a person would set the arm: shoulder lifted (upper arm above the shoulder, not
+    // folded down past the pedestal), unless only the arm's own configuration is wanted.
+    const awkward = !anyElbow && (q[1] > 0 || q[1] < -Math.PI) ? 100 : 0;
+    const d = awkward + q.reduce((sum, v, i) => sum + wrap(v - ref[i]) ** 2, 0);
     if (d < bestD) {
       best = q;
       bestD = d;
