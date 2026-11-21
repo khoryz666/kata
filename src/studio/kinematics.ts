@@ -612,11 +612,30 @@ function solveDown(p: Pose): Joints | null {
   return null;
 }
 
-/** Joint-space interpolation that takes the short way round on each axis. */
-export function lerpJoints(a: Joints, b: Joints, t: number): Joints {
-  return a.map((v, i) => v + wrap(b[i] - v) * t) as Joints;
+/**
+ * The same arm configuration as q written as the angles nearest ref: each joint the short way
+ * round from where it is, unless that would take it past its limit (±2π), when it goes the
+ * other way. Null if neither way stays within the limits. A controller's movej goes to the
+ * exact joint values it is given, so every joint target is written this way: the arm then
+ * turns exactly as the Studio checked, never the long way round.
+ */
+export function nearestTurn(q: Joints, ref: Joints): Joints | null {
+  const out = q.map((v, i) => {
+    if (Math.abs(v - ref[i]) <= Math.PI) return v;
+    let x = ref[i] + wrap(v - ref[i]);
+    if (x > LIMIT) x -= 2 * Math.PI;
+    else if (x < -LIMIT) x += 2 * Math.PI;
+    return x;
+  }) as Joints;
+  return out.some((v) => Math.abs(v) > LIMIT + 1e-9) ? null : out;
 }
 
+/** Joint-space interpolation, as the controller's movej makes it: straight from one set of angles to the other. */
+export function lerpJoints(a: Joints, b: Joints, t: number): Joints {
+  return a.map((v, i) => v + (b[i] - v) * t) as Joints;
+}
+
+/** How far the slowest joint turns between two sets of angles, rad. */
 export function jointDistance(a: Joints, b: Joints): number {
-  return Math.max(...a.map((v, i) => Math.abs(wrap(b[i] - v))));
+  return Math.max(...a.map((v, i) => Math.abs(b[i] - v)));
 }
