@@ -50,6 +50,8 @@ export function simulateThrow(opts: {
   id: string;
   from: Vec3;
   yaw: number;
+  /** Its whole orientation, when it isn't simply turned about the vertical. */
+  q?: Quat;
   velocity: Vec3;
   spin: Vec3;
 }): Frame[] | null {
@@ -83,11 +85,14 @@ export function simulateThrow(opts: {
       if (other.location === "floor" && other.pose) {
         const [, , , qx, qy, qz, qw] = other.pose;
         desc.setRotation({ x: qx, y: qy, z: qz, w: qw });
+      } else if (other.turn) {
+        const [qx, qy, qz, qw] = other.turn;
+        desc.setRotation({ x: qx, y: qy, z: qz, w: qw });
       }
       world.createCollider(desc);
     }
 
-    const [qx, qy, qz, qw] = quatFromYaw(opts.yaw);
+    const [qx, qy, qz, qw] = opts.q ?? quatFromYaw(opts.yaw);
     const body = world.createRigidBody(
       R.RigidBodyDesc.dynamic()
         .setTranslation(...opts.from)
