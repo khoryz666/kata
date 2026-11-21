@@ -1,5 +1,5 @@
 import { BOX, CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
-import { HOME_JOINTS, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, lerpJoints, lerpPose, quatFromAxes, solveIK, type Joints } from "./kinematics.ts";
+import { HOME_JOINTS, arcPoint, arcThrough, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, lerpJoints, lerpPose, quatFromAxes, solveIK, type Joints } from "./kinematics.ts";
 import type { Program, Segment } from "./motion.ts";
 import { SETTLE, wrenchAt, type Wrench } from "./forces.ts";
 import { progress } from "./profile.ts";
@@ -43,7 +43,7 @@ export class Player {
       this.jointsBefore.push(joints);
       t += seg.duration;
       if (seg.kind === "movej") joints = seg.to;
-      if (seg.kind === "movel" || seg.kind === "touchdown") joints = solveIK(seg.to, joints) ?? joints;
+      if (seg.kind === "movel" || seg.kind === "touchdown" || seg.kind === "movec") joints = solveIK(seg.to, joints) ?? joints;
     }
     this.duration = t;
   }
@@ -101,7 +101,8 @@ export class Player {
       joints = this.jointsAt(seg, i, p);
 
       if (seg.kind === "grip") {
-        const closed = dOf(seg.object);
+        // Closing on nothing closes all the way.
+        const closed = seg.object ? dOf(seg.object) : 0;
         gripper = OPEN + (closed - OPEN) * ease(p);
         held = seg.object;
       } else if (seg.kind === "release") {
@@ -214,6 +215,13 @@ export class Player {
       const move = { duration: seg.duration - SETTLE, ramp: seg.ramp };
       const e = progress(move, Math.min(p * seg.duration, move.duration));
       return solveIK(lerpPose(seg.from, seg.to, e), before) ?? before;
+    }
+    if (seg.kind === "movec") {
+      const arc = arcThrough([seg.from.x, seg.from.y, seg.from.z], seg.via, [seg.to.x, seg.to.y, seg.to.z]);
+      const e = shaped(seg, p);
+      if (!arc) return before;
+      const [x, y, z] = arcPoint(arc, e);
+      return solveIK({ ...lerpPose(seg.from, seg.to, e), x, y, z }, before) ?? before;
     }
     if (seg.kind === "movel") {
       return solveIK(lerpPose(seg.from, seg.to, shaped(seg, p)), before) ?? before;
