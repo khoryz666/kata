@@ -84,7 +84,7 @@ export async function planChecked(
     const problems = [
       ...checked.refused,
       ...(checked.plan.refused ?? []).map((r) => `Refused: ${r}`),
-      ...(checked.program?.issues ?? []).map((i) => `${describeIssue(i, "en")} (${i.detail}; step ${i.step + 1} is ${brief(checked.plan.steps[i.step])})`),
+      ...(checked.program?.issues ?? []).map((i) => `${describeIssue(i)} (${i.detail}; step ${i.step + 1} is ${brief(checked.plan.steps[i.step])})`),
     ];
     if (!problems.length || raw.source !== "ai" || raw.playground || retries >= RETRIES) return { ...checked, retries };
     issues = problems.slice(0, 8);
