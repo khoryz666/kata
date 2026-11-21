@@ -1,0 +1,36 @@
+{
+  "instruction": "Stack the red boxes on pallet A, three high.",
+  "max_speed_mm_s": 500,
+  "steps": [
+    {
+      "op": "pick",
+      "object": "box_r1"
+    },
+    {
+      "op": "place",
+      "location": "pallet_a",
+      "slot": 0
+    },
+    {
+      "op": "pick",
+      "object": "box_r2"
+    },
+    {
+      "op": "place",
+      "location": "pallet_a",
+      "slot": 0
+    },
+    {
+      "op": "pick",
+      "object": "box_r3"
+    },
+    {
+      "op": "place",
+      "location": "pallet_a",
+      "slot": 0
+    },
+    {
+      "op": "home"
+    }
+  ]
+}
