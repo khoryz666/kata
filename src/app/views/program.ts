@@ -98,7 +98,7 @@ export async function programView(root: HTMLElement): Promise<void> {
       },
       h("label", { class: "visually-hidden", for: "instruction" }, "Instruction"),
       Object.assign(input, { id: "instruction" }),
-      h("div", { class: "ask-form__row" }, h("span", { class: "muted" }, mode === "ai" ? "AI planner · EN · BM · 中文" : "Offline planner (AI unavailable)"), planBtn),
+      h("div", { class: "ask-form__row" }, h("span", { class: "muted" }, mode === "ai" ? "AI planner" : "AI planner unavailable: nothing can be planned right now"), planBtn),
     ),
     result,
     h("h2", { class: "side-title" }, "Recent programs"),
@@ -269,7 +269,7 @@ export async function programView(root: HTMLElement): Promise<void> {
       // The simulator's findings go back to the planner before anything is shown; cells are edited on their own page.
       const checked = await planChecked(
         { instruction, scene: start.describe(), ...(current ? { program: current.plan.steps } : {}) },
-        mode ?? "offline",
+        mode ?? "unavailable",
         { cell: cellDef(), state: start, edits: false },
       );
       const { plan, program } = checked;
