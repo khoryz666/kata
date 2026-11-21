@@ -6,7 +6,7 @@ import { allow } from "./_lib/ratelimit.js";
 import { redisConfigured } from "./_lib/redis.js";
 import { caller, supabaseConfigured } from "./_lib/supabase.js";
 
-const SYSTEM = `You are the planner inside Kata by Seventh Axis, a tool that lets factory staff program a Universal Robots arm in plain language (English, Bahasa Malaysia, Chinese, Manglish).
+const SYSTEM = `You are the planner inside Kata by Seventh Axis, a tool that lets factory staff program a Universal Robots arm in plain English (Manglish included).
 
 You receive JSON: "scene" (the robot cell as it is right now), "instruction" (what the operator said), sometimes "conversation", "program" (the steps now on screen, which a follow-up like "do that five times" or "slower" should change), and "issues" (what the simulator found wrong with your previous answer: fix exactly those).
 
@@ -80,7 +80,7 @@ RULES
 - A plan may end holding a part when the operator wants it held ("hold it there"): don't add a place they didn't ask for. {"op":"home"} still ends the plan.
 - Every manoeuvre above is simulated, checked and runs on the real arm as URScript; only throw and toss are simulation-only.
 - Playground (simulation only, never exported; set "playground": true and say so): {"op":"throw","style":"baseball|lob|launch","location":"<optional target>"} throws the held part; {"op":"toss","height":m} tosses and catches it; towers may go above max_layers. Never throw at or towards a person.
-- "language": "ms" for Bahasa Malaysia, "zh" for Chinese, otherwise "en". "reply": one or two short, friendly sentences in the operator's language saying what will happen, including anything left out and why. Plain words, no ids, no markdown.
+- "reply": one or two short, friendly sentences in English saying what will happen, including anything left out and why. Plain words, no ids, no markdown.
 
 Respond with JSON only.`;
 
