@@ -1363,6 +1363,13 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     loop = { periodic: true, passes: loop?.passes ?? 0, routed: true };
   };
 
+  /** What "over" a station is measured from: its surface, or the top of its walls for a bin or a machine. */
+  const floorOf = (id: string): number => {
+    const st = currentCell().stations.find((x) => x.id === id);
+    const loc = LOCATION_BY_ID.get(id)!;
+    return st && (st.kind === "bin" || st.kind === "machine") ? Math.max(loc.surface, stationWallTop(st)) : loc.surface;
+  };
+
   /** Where a move goes: over a station, to a remembered or named position, to a point, or this far from where it is. */
   const moveStep = (s: Extract<Step, { op: "move" }>) => {
     if (s.by_mm) {
@@ -1383,7 +1390,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       const slot = s.slot ?? 0;
       const [x, z] = loc.slots > 1 && s.slot === undefined ? centreOf(loc.slotXZ) : loc.slotXZ[slot];
       const tops = state.obstacles(holding ? [holding] : []).filter((o) => !o.beside && x > o.min[0] && x < o.max[0] && z > o.min[2] && z < o.max[2]).map((o) => o.max[1]);
-      target = orientAs(x, Math.max(loc.surface, ...tops) + heldH() + (s.above_mm ?? 100) / 1000, z, s, null);
+      target = orientAs(x, Math.max(floorOf(loc.id), ...tops) + heldH() + (s.above_mm ?? 100) / 1000, z, s, null);
     } else if (saved) target = asksTurn(s) ? orientAs(saved.x, saved.y, saved.z, s, null) : saved;
     else {
       const at = s.to ? waypoints.get(s.to) : s.xyz_mm ? (s.xyz_mm.map((v) => v / 1000) as [number, number, number]) : undefined;
@@ -1414,7 +1421,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       // 100 mm over whatever stands at the station's middle, as a move there goes.
       const [x, z] = centreOf(loc.slotXZ);
       const tops = state.obstacles(holding ? [holding] : []).filter((o) => !o.beside && x > o.min[0] && x < o.max[0] && z > o.min[2] && z < o.max[2]).map((o) => o.max[1]);
-      return [x, Math.max(loc.surface, ...tops) + heldH() + 0.1, z];
+      return [x, Math.max(floorOf(loc.id), ...tops) + heldH() + 0.1, z];
     }
     return (waypoints.get(id) as V3 | undefined) ?? null;
   };
