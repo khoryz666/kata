@@ -20,6 +20,7 @@ export function conditionText(c: Condition): string {
     : c.type === "full" ? `${label(c.station)} is full`
     : c.type === "empty" ? `${label(c.station)} is empty`
     : c.type === "counter" ? `${c.name} ${c.cmp ?? ">="} ${c.value ?? 1}`
+    : c.type === "contact" ? "it touched something"
     : `holding ${selectorText(c.select)}`;
   return c.not ? `not (${text})` : text;
 }
@@ -50,8 +51,9 @@ export function stepText(s: Step): [string, string] {
         s.yaw_deg !== undefined && `turned ${s.yaw_deg}°`,
         s.speed_mm_s !== undefined && `${s.speed_mm_s} mm/s`,
         s.blend_mm !== undefined && `blend ${s.blend_mm} mm`,
+        s.until_contact_n !== undefined && `until ${s.until_contact_n} N of contact`,
       ].filter(Boolean);
-      return ["MOVE", [where, ...extras].join(" · ")];
+      return [s.until_contact_n !== undefined ? "MOVE TO TOUCH" : "MOVE", [where, ...extras].join(" · ")];
     }
     case "set_speed": return ["SPEED", `${s.mm_s} mm/s`];
     case "set_output": return ["OUTPUT", `${s.signal} ${s.value ? "on" : "off"}`];
@@ -62,7 +64,12 @@ export function stepText(s: Step): [string, string] {
     case "repeat": return ["REPEAT", s.times ? `${s.times} times` : s.until ? `until ${conditionText(s.until)}` : "for ever"];
     case "if": return ["IF", conditionText(s.condition)];
     case "palletize": return ["PALLETIZE", `${label(s.from)} → ${label(s.to)}${s.layers ? ` · ${s.layers} layers` : ""}${s.interlock ? " · interlocked" : ""}${s.count ? ` · ${s.count} parts` : ""}`];
-    case "trace": return ["TRACE", `${s.shape} on ${label(s.station)}${s.signal ? ` · ${s.signal} on` : ""}`];
+    case "trace": return ["TRACE", [`${s.shape} on ${label(s.station)}`, s.signal && `${s.signal} on`, s.tilt_deg && `tilted ${s.tilt_deg}°`, s.press_n && `pressed ${s.press_n} N`].filter(Boolean).join(" · ")];
+    case "push": return ["PUSH", `${s.object ?? selectorText(s.select)} · ${s.to_slot !== undefined ? `to slot ${s.to_slot + 1}` : `${s.by_mm!.map((v) => `${v}`).join(", ")} mm`}${s.force_n ? ` · up to ${s.force_n} N` : ""}`];
+    case "insert": return ["INSERT", `${label(s.location)}${s.slot !== undefined ? ` · slot ${s.slot + 1}` : ""} · ${s.depth_mm} mm at ${s.force_n} N${s.spiral_mm ? ` · search ${s.spiral_mm} mm` : ""}`];
+    case "screw": return [s.direction === "in" ? "SCREW IN" : "UNSCREW", `${s.direction === "in" ? label(s.location!) : s.object ?? selectorText(s.select)} · ${s.turns} turns · ${s.torque_nm} N·m`];
+    case "hand_over": return ["HAND OVER", `${s.to ?? (s.xyz_mm ? `${s.xyz_mm.join(", ")} mm` : "in front")} · let go at a ${s.pull_n} N pull`];
+    case "freedrive": return ["FREEDRIVE", `guide the arm by hand · ${s.seconds} s`];
     case "swap": return ["SWAP", `${label(s.station)}${s.signal ? ` · wait for ${s.signal}` : ""}`];
     case "rotate": {
       if (s.by_deg === undefined) return ["ROTATE", `to heading ${s.to_deg}°`];
@@ -164,6 +171,9 @@ export function programNotes(plan: Plan, program: Program): string[] {
   if (program.notes.includes("rerouted")) out.push(UI.rerouted);
   if (program.notes.includes("blend_dropped")) out.push(UI.blendDropped);
   if (program.notes.includes("ends_holding")) out.push(UI.endsHolding);
+  if (program.notes.includes("contact_check")) out.push(UI.contactCheck);
+  if (program.notes.includes("force_capped")) out.push(UI.forceCapped);
+  if (program.notes.includes("freedrive_end")) out.push(UI.freedriveEnd);
   if (program.loop) {
     const key = program.loop.routed ? "loopRouted" : program.loop.periodic ? "loopExact" : program.notes.includes("route_unmapped") ? "loopNeedsInputs" : "loopPasses";
     out.push(UI[key].replace("{n}", String(program.loop.passes)));
