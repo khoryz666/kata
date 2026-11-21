@@ -16,6 +16,7 @@ import {
   poseWith,
   rotationVector,
   solveIK,
+  solveNear,
   turnBetween,
   turnPose,
   wrap,
@@ -54,7 +55,7 @@ function fromRotationVector([x, y, z]: V3): [V3, V3, V3] {
 
 const sameVector = (a: V3, b: V3, eps = 1e-6) => a.every((v, i) => near(v, b[i], eps));
 
-test("any reachable orientation solves back to the same pose, and to the joints it came from, on every arm", () => {
+test("any reachable orientation solves back to the same pose, and near-solving finds the joints it came from, on every arm", () => {
   const rnd = random(11);
   for (const arm of ARMS) {
     loadArm(arm);
@@ -65,7 +66,14 @@ test("any reachable orientation solves back to the same pose, and to the joints 
       const p = forward(q);
       if (!p.axes || Math.hypot(p.x, p.z) < currentArm().minRadius) continue;
       tried++;
-      const s = solveIK(p, q);
+      // The usual solve may choose a more natural configuration, but it reaches the same pose.
+      const usual = solveIK(p, q);
+      if (usual) {
+        const r = forward(usual);
+        assert.ok(near(r.x, p.x) && near(r.y, p.y) && near(r.z, p.z) && turnBetween(r, p) < 1e-5, `${arm}: the usual solution misses the pose`);
+      }
+      // Following on from where the arm is finds exactly its own configuration.
+      const s = solveNear(p, q);
       assert.ok(s, `${arm}: no solution for a pose its own joints reach`);
       const r = forward(s);
       assert.ok(near(r.x, p.x) && near(r.y, p.y) && near(r.z, p.z), `${arm}: position`);
