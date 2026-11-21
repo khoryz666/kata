@@ -58,3 +58,17 @@ test("nothing is thrown at a person, even in the playground (O13)", () => {
   // Throwing for fun, at nobody, is still the playground.
   assert.ok(plan("Throw a box like a baseball.").steps.some((s) => s.op === "throw"));
 });
+
+test("a move over a bin or a machine stays above its walls (H: w2-1-0)", async () => {
+  const { buildProgram } = await import("../src/studio/motion.ts");
+  const { stationWallTop } = await import("../src/studio/cell.ts");
+  loadCell(DEFAULT_CELL);
+  for (const to of ["reject_bin", "cnc"]) {
+    const start = CellState.initial();
+    const p = buildProgram(validatePlan({ reply: "", question: null, max_speed_mm_s: 500, steps: [{ op: "move", to }] }, start.describe(), "ai"), start);
+    assert.deepEqual(p.issues, [], `${to}: ${JSON.stringify(p.issues)}`);
+    const wall = stationWallTop(DEFAULT_CELL.stations.find((s) => s.id === to)!);
+    const lowest = Math.min(...p.segments.filter((s) => s.kind === "movel").map((s) => (s.kind === "movel" ? s.to.y : Infinity)));
+    assert.ok(lowest > wall, `${to}: went down to ${lowest.toFixed(3)} m, walls at ${wall.toFixed(3)} m`);
+  }
+});
