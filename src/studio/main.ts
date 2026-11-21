@@ -650,7 +650,7 @@ function playPass(pass: Plan): void {
     if (!live) return;
     state = program.final;
     live.tally.add(program);
-    live.at = endOf(program) ?? live.at;
+    live.at = endOf(program, live.at?.joints) ?? live.at;
     updateKpis();
     // The export is the whole checked program; one pass watched is enough to approve it.
     if (first && current) els.approve.disabled = Boolean(current.plan.playground || current.program.issues.length);
