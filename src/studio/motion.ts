@@ -1,7 +1,7 @@
 import { partOnly, type Condition, type Lang, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
 import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, isGrabbable, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
-import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, currentArm, forward, heldCentreY, jointDistance, lerpJoints, orientedOverlaps, solveIK, type Joints, type Pose } from "./kinematics.ts";
-import { gripperBoxes } from "./gripper.ts";
+import { ARM, HOME, HOME_JOINTS, REACH, armBoxes, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, jointDistance, lerpJoints, lerpPose, obbOverlaps, orientedOverlaps, solveIK, turnBetween, type Joints, type Obb, type Pose } from "./kinematics.ts";
+import { gripperBoxes, gripperObbs } from "./gripper.ts";
 import { APPROACH_SPEED, FRAGILE_SPEED, JOINT_ACCEL, JOINT_SPEED, JOINT_SPEED_SLOW, LIN_ACCEL, TOUCH_SPEED, trapezoid } from "./profile.ts";
 import { quatFromYaw, simulateThrow, type Frame } from "./physics.ts";
 
@@ -18,6 +18,8 @@ const BELT_SPEED = 0.45;
 const CLEARANCE = 0.08;
 const LINK_WORDS = { upperarm: "upper arm", forearm: "forearm", wrist1: "wrist", wrist2: "wrist", wrist3: "wrist" } as const;
 const EPS = 0.004;
+/** Most a joint may turn between two samples of a straight move with the tool turned, rad. */
+const MAX_JOINT_STEP = 0.5;
 const G = 9.81;
 
 // The arm's built-in force/torque sensor (arms.ts). Picks are weighed and places touch
@@ -288,25 +290,40 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   const touches = (tip: Pose, q: Joints, obstacles: Aabb[]): boolean => {
     // The fingertip, the gripper itself (closed on what it holds, otherwise open), and the held part at its real turn.
     const opening = holding ? kindOf(held()!.kind).d : currentArm().gripper.open;
-    const shapes: Aabb[] = [pointBox(tip), ...gripperBoxes(currentArm(), tip, opening)];
-    if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind, tip.yaw));
     const what = (o: Aabb) => o.name ?? "the cell";
-    for (let i = 0; i < shapes.length; i++) {
-      const o = obstacles.find((b) => overlaps(shapes[i], b));
-      if (!o) continue;
-      touching = `${holding && i === shapes.length - 1 ? holding : "the gripper"} and ${what(o)}`;
-      return true;
+    const upper = () => armBoxes(q).find((l) => l.link === "upperarm")!;
+    let selfHit: () => boolean;
+    if (!tip.axes) {
+      // Pointing down: boxes around the turned parts, which err a little on the safe side.
+      const shapes: Aabb[] = [pointBox(tip), ...gripperBoxes(currentArm(), tip, opening)];
+      if (holding) shapes.push(aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind, tip.yaw));
+      for (let i = 0; i < shapes.length; i++) {
+        const o = obstacles.find((b) => overlaps(shapes[i], b));
+        if (!o) continue;
+        touching = `${holding && i === shapes.length - 1 ? holding : "the gripper"} and ${what(o)}`;
+        return true;
+      }
+      selfHit = () => shapes.slice(1).some((s) => orientedOverlaps(upper(), s.min, s.max, EPS));
+    } else {
+      // Turned any other way: the gripper and the part as boxes turned with the tool.
+      const shapes: Obb[] = [{ c: [tip.x, tip.y, tip.z], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], half: [0, 0, 0] }, ...gripperObbs(currentArm(), tip, opening)];
+      if (holding) shapes.push(heldObb(tip, held()!.kind));
+      for (let i = 0; i < shapes.length; i++) {
+        const o = obstacles.find((b) => orientedOverlaps(shapes[i], b.min, b.max, EPS));
+        if (!o) continue;
+        touching = `${holding && i === shapes.length - 1 ? holding : "the gripper"} and ${what(o)}`;
+        return true;
+      }
+      selfHit = () => shapes.slice(1).some((s) => obbOverlaps(upper(), s, EPS));
     }
     // The links themselves: upper arm, forearm and wrists.
-    const links = armBoxes(q);
-    for (const l of links) {
+    for (const l of armBoxes(q)) {
       const o = obstacles.find((b) => orientedOverlaps(l, b.min, b.max, EPS));
       if (!o) continue;
       touching = `the ${LINK_WORDS[l.link]} and ${what(o)}`;
       return true;
     }
-    const upper = links.find((l) => l.link === "upperarm")!;
-    if (!shapes.slice(1).some((s) => orientedOverlaps(upper, s.min, s.max, EPS))) return false;
+    if (!selfHit()) return false;
     touching = `${holding ? holding : "the gripper"} and the arm's own upper arm`;
     return true;
   };
@@ -328,18 +345,21 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     if (leg.linear) {
       const { to } = leg;
       const dist = Math.hypot(to.x - from.pose.x, to.y - from.pose.y, to.z - from.pose.z);
-      const samples = Math.max(2, Math.ceil(dist / 0.02));
+      // Every 2 cm along the line, and every 3 degrees the tool turns.
+      const samples = Math.max(2, Math.ceil(dist / 0.02), Math.ceil(turnBetween(from.pose, to) / 0.05));
+      let last = from.joints;
       for (let i = 1; i <= samples; i++) {
-        const t = i / samples;
-        const p = { x: lerp(from.pose.x, to.x, t), y: lerp(from.pose.y, to.y, t), z: lerp(from.pose.z, to.z, t), yaw: to.yaw };
-        const q = solveIK(p);
-        if (!q) return { reachable: false, hits, joints: from.joints, travel: dist, points };
+        const p = lerpPose(from.pose, to, i / samples);
+        const q = solveIK(p, last);
+        // A turned tool that needs the joints to jump is passing through a singularity, where a real movel stops.
+        if (!q || (p.axes && jointDistance(last, q) > MAX_JOINT_STEP)) return { reachable: false, hits, joints: from.joints, travel: dist, points };
         hits ||= touches(p, q, obstacles);
         if (i % 3 === 0 || i === samples) points.push([p.x, p.y, p.z]);
+        last = q;
       }
-      return { reachable: true, hits, joints: solveIK(to)!, travel: dist, points };
+      return { reachable: true, hits, joints: last, travel: dist, points };
     }
-    const target = solveIK(leg.to);
+    const target = solveIK(leg.to, from.joints);
     if (!target) return { reachable: false, hits, joints: from.joints, travel: 0, points };
     const dq = jointDistance(from.joints, target);
     const samples = Math.max(4, Math.ceil(dq / 0.05));
@@ -355,7 +375,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   /** Makes one leg, recording what it does and anything it hits. False if it can't be reached. */
   const go = (leg: Leg, contact?: { object: string; limit: number }): boolean => {
     const { to } = leg;
-    if (leg.linear && Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z) < 1e-4 && Math.abs(to.yaw - pose.yaw) < 1e-4) return true;
+    if (leg.linear && Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z) < 1e-4 && turnBetween(pose, to) < 1e-4) return true;
     const c = check({ pose, joints }, leg);
     if (!c.reachable) {
       fail("reach", "out of reach");
@@ -725,7 +745,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   const loopUntilRepeat = (body: Step[], until?: Pin & { value: boolean }, most = MAX_LOOPS) => {
     // What the body's decisions can depend on: the cell, the gripper, where the arm is, and (if it reads them) its counters.
     const counted = JSON.stringify(body).includes('"type":"counter"');
-    const mark = () => `${state.signature(counted)}#${holding ? 1 : 0}#${[pose.x, pose.y, pose.z, pose.yaw].map((v) => v.toFixed(3)).join(",")}`;
+    const mark = () => `${state.signature(counted)}#${holding ? 1 : 0}#${[pose.x, pose.y, pose.z, pose.yaw, ...(pose.axes ? [...pose.axes.a, ...pose.axes.f] : [])].map((v) => v.toFixed(3)).join(",")}`;
     const seen = new Map<string, number>();
     const limit = options.passes ?? most;
     let passes = 0;
@@ -1334,12 +1354,21 @@ const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
 /** Whether a straight move stays in reach, sampled as moveL samples it. */
 function lineInReach(from: Pose, to: Pose): boolean {
-  const samples = Math.max(2, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) / 0.02));
+  const samples = Math.max(2, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) / 0.02), Math.ceil(turnBetween(from, to) / 0.05));
+  let last: Joints | undefined;
   for (let i = 1; i <= samples; i++) {
-    const t = i / samples;
-    if (!solveIK({ x: lerp(from.x, to.x, t), y: lerp(from.y, to.y, t), z: lerp(from.z, to.z, t), yaw: to.yaw })) return false;
+    const q = solveIK(lerpPose(from, to, i / samples), last);
+    if (!q) return false;
+    last = q;
   }
   return true;
+}
+
+/** A held part as a box turned with the tool: its depth across the fingers, its height along the approach. */
+function heldObb(tip: Pose, kind: ObjectKind): Obb {
+  const k = KINDS[kind] ?? BOX;
+  const { a, f } = axesOf(tip);
+  return { c: heldCentre(tip, k.h), axes: [cross3(f, a), [-a[0], -a[1], -a[2]], f], half: [k.w / 2, k.h / 2, k.d / 2] };
 }
 
 function pointBox(p: Pose): Aabb {
