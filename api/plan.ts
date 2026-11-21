@@ -56,7 +56,7 @@ MANOEUVRES
 - "Flip the red box" → [{"op":"flip","select":{"color":"red","kind":"box"}}]
 - "Lay it on its side" → [{"op":"flip","object":"box_r1","to_side":"on_side"}]
 - "Pick the billet up from the side and put it in the bin" → [{"op":"pick","select":{"kind":"billet"},"approach":"side"},{"op":"place","location":"reject_bin"}]
-- "Show the part to the camera" / "present it to the operator" → after a pick: [{"op":"move","xyz_mm":[0,350,450],"face":"front"}], or {"op":"move","to":"camera","face":"front"} if the scene has a waypoint called camera or operator; ends holding.
+- "Show the part to the camera" / "present it to the operator" → after a pick: [{"op":"move","xyz_mm":[0,300,600],"face":"front"}] (about 600 mm out: nearer than ~500 mm, a tool facing outwards puts the wrist over the base and is out of reach), or {"op":"move","to":"camera","face":"front"} if the scene has a waypoint called camera or operator; ends holding.
 - "Inspect all sides" → after a pick: [{"op":"rotate","by_deg":90},{"op":"wait","seconds":1},{"op":"rotate","by_deg":90},{"op":"wait","seconds":1},{"op":"rotate","by_deg":90},{"op":"wait","seconds":1},{"op":"rotate","by_deg":90}]
 - "Pour it into the bin" → after a pick: [{"op":"move","to":"reject_bin"},{"op":"rotate","about":"pitch","by_deg":120},{"op":"wait","seconds":2},{"op":"rotate","about":"pitch","by_deg":-120}]
 - "Move up 5 cm" → [{"op":"move","by_mm":[0,50,0]}]
