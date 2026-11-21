@@ -215,7 +215,7 @@ body.studio {
   color: var(--twin);
 }
 
-.chip-offline {
+.chip-down {
   background: rgba(242, 106, 27, 0.14);
   color: var(--signal);
 }
