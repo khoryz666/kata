@@ -270,6 +270,19 @@ function orientAs(x: number, y: number, z: number, o: Orientation, from: Pose | 
   return poseWith(x, y, z, a, f);
 }
 
+/**
+ * A routing chain written with else ("if damaged, the bin; else if red, pallet A; else pallet B")
+ * as the flat run of cases it means, first match first, the last as "everything else".
+ */
+function routesOf(s: Step): Step[] {
+  if (s.op !== "if" || s.condition.type !== "held" || !s.else?.length || s.then.length !== 1 || s.then[0].op !== "place") return [s];
+  const { else: rest, ...first } = s;
+  if (rest.length !== 1) return [s];
+  const next = rest[0];
+  const tail: Step[] = next.op === "place" ? [{ op: "if", condition: { type: "held", select: {} }, then: [next] }] : routesOf(next);
+  return tail.length === 1 && tail[0] === next ? [s] : [first, ...tail];
+}
+
 export function matches(o: ObjectState, sel: Selector): boolean {
   return (
     (!sel.kind || o.kind === sel.kind) &&
@@ -1196,7 +1209,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     const counters: Extract<Step, { op: "counter" }>[] = [];
     const routes: Route[] = [];
     let source: string | undefined;
-    for (const s of body) {
+    for (const s of body.flatMap(routesOf)) {
       const only = s.op === "if" && !s.else?.length && s.then.length === 1 ? s.then[0] : null;
       if (s.op === "counter") counters.push(s);
       else if (s.op === "if" && s.condition.type === "full" && !s.condition.not && only?.op === "swap" && only.station === s.condition.station && !source) guards.push(only);
@@ -1209,11 +1222,15 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
         else {
           const same = (a: Selector) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(part).sort());
           const signal = [...signals.values()].find((g) => g.dir === "in" && g.means && same(g.means));
-          if (!signal) {
+          // "In good condition" is "not damaged": the damaged input, read off.
+          const good = part.condition === "ok" && Object.keys(part).length === 1;
+          const damaged = good ? [...signals.values()].find((g) => g.dir === "in" && g.means && JSON.stringify(g.means) === '{"condition":"damaged"}') : undefined;
+          if (!signal && !damaged) {
             notes.add("route_unmapped");
             return null;
           }
-          routes.push({ station: only.location, test: { pin: signal.pin, name: signal.name, value: !s.condition.not } });
+          if (signal) routes.push({ station: only.location, test: { pin: signal.pin, name: signal.name, value: !s.condition.not } });
+          else routes.push({ station: only.location, test: { pin: damaged!.pin, name: damaged!.name, value: Boolean(s.condition.not) } });
         }
       } else return null;
     }
