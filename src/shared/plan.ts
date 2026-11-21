@@ -26,6 +26,8 @@ export interface SceneObject {
   state?: "raw" | "finished";
   /** Objects lying on the floor after a throw: can the arm still reach it? */
   within_reach?: boolean;
+  /** Not upright where it is: flipped over, or lying on one of its sides. */
+  lying?: "upside down" | "on its side";
 }
 
 export interface SceneLocation {
@@ -110,6 +112,15 @@ export type Facing = "down" | "up" | "front" | "back" | "left" | "right";
 export const FACINGS: Facing[] = ["down", "up", "front", "back", "left", "right"];
 export type Side = "front" | "back" | "left" | "right";
 export const SIDES: Side[] = ["front", "back", "left", "right"];
+/**
+ * Which way the gripper comes at a part: from above (the usual), from the side nearest the robot,
+ * or from one side of the cell (front: coming from the front, moving towards the back).
+ */
+export type Approach = "top" | "side" | "front" | "back" | "left" | "right";
+export const APPROACHES: Approach[] = ["top", "side", "front", "back", "left", "right"];
+/** Which way up flip leaves a part. */
+export type FlipTo = "upside_down" | "on_side" | "upright";
+export const FLIP_TO: FlipTo[] = ["upside_down", "on_side", "upright"];
 export type JointName = "base" | "shoulder" | "elbow" | "wrist1" | "wrist2" | "wrist3";
 export const JOINT_NAMES: JointName[] = ["base", "shoulder", "elbow", "wrist1", "wrist2", "wrist3"];
 
@@ -128,7 +139,7 @@ export const TRACE_SHAPES: TraceShape[] = ["line", "rectangle", "circle", "zigza
 export type Step =
   | { op: "home" }
   /** One object by id, or the one a selector finds when the step runs. */
-  | { op: "pick"; object?: string; select?: Selector }
+  | { op: "pick"; object?: string; select?: Selector; approach?: Approach }
   /** yaw_deg turns the part about the vertical before it is set down. */
   | { op: "place"; location: string; slot?: number; yaw_deg?: number }
   | { op: "wait"; seconds: number }
@@ -150,6 +161,8 @@ export type Step =
   | { op: "release" }
   /** Turns a part where it lies: picks it, turns it and sets it back down in the same spot. */
   | { op: "turn_part"; object?: string; select?: Selector; by_deg: number }
+  /** Turns a part over where it lies (by setting it down on a side and taking it again): upside down, onto its side, or back upright. */
+  | { op: "flip"; object?: string; select?: Selector; to?: FlipTo }
   /** Remembers where the tool is now, orientation and all, as a waypoint for later moves. */
   | { op: "save_waypoint"; name: string }
   /** A circular move through one point to another (station, waypoint or point in mm), keeping the tool's orientation. */
@@ -249,7 +262,7 @@ export const ID = /^[a-z][a-z0-9_]{0,31}$/;
 const OPS = [
   "home", "pick", "place", "wait", "machine", "move", "set_speed", "set_output", "pulse_output", "wait_input", "message",
   "counter", "repeat", "if", "palletize", "trace", "swap", "throw", "toss",
-  "rotate", "joint", "grip", "release", "turn_part", "save_waypoint", "arc",
+  "rotate", "joint", "grip", "release", "turn_part", "save_waypoint", "arc", "flip",
 ] as const;
 
 const SELECTOR_SCHEMA = {
@@ -289,7 +302,8 @@ function stepSchema(depth: number): Record<string, unknown> {
     type: "object",
     properties: {
       op: { type: "string", enum: depth > 1 ? OPS : OPS.filter((o) => o !== "repeat" && o !== "if") },
-      object: { type: "string", description: "Object id, for pick and turn_part." },
+      object: { type: "string", description: "Object id, for pick, turn_part and flip." },
+      approach: { type: "string", enum: APPROACHES, description: "For pick: top (default), side (from the side nearest the robot), or front/back/left/right." },
       select: SELECTOR_SCHEMA,
       location: { type: "string", description: "Station id, for place and throw." },
       slot: { type: "integer", minimum: 0, description: "Slot index for place or move. Objects placed in the same slot stack." },
@@ -304,6 +318,7 @@ function stepSchema(depth: number): Record<string, unknown> {
       by_deg: { type: "number", description: "For rotate, joint and turn_part: how far to turn. Positive is anticlockwise seen from above, pitch tips towards the front, roll towards the right." },
       to_deg: { type: "number", description: "For rotate about the vertical: the heading to end at. For joint: the angle to end at." },
       joint: { type: "string", enum: JOINT_NAMES, description: "For joint." },
+      to_side: { type: "string", enum: FLIP_TO, description: "For flip: upside_down (default), on_side, or upright." },
       joints_deg: { type: "array", items: { type: "number" }, description: "For joint: all six angles, base to wrist 3." },
       via: { type: "string", description: "For arc: a station or waypoint to pass through." },
       via_mm: { type: "array", items: { type: "number" }, description: "For arc: a point [x, y, z] in mm to pass through." },
@@ -418,6 +433,9 @@ interface Known {
 /** The largest corner a move may round off into the next one, mm. */
 export const MAX_BLEND_MM = 100;
 
+const approachOf = (step: Raw): { approach?: Approach } =>
+  APPROACHES.includes(step.approach as Approach) && step.approach !== "top" ? { approach: step.approach as Approach } : {};
+
 function cleanOrientation(step: Raw): Orientation {
   const out: Orientation = {};
   if (FACINGS.includes(step.face as Facing)) out.face = step.face as Facing;
@@ -489,10 +507,10 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
       const select = cleanSelector(step.select);
       if (holding === true) refuse("pick: the gripper is already holding something");
       else if (typeof step.object === "string" && known.objects.has(step.object)) {
-        steps.push({ op: "pick", object: step.object });
+        steps.push({ op: "pick", object: step.object, ...approachOf(step) });
         holding = true;
       } else if (select && (!select.at || known.locations.has(select.at))) {
-        steps.push({ op: "pick", select });
+        steps.push({ op: "pick", select, ...approachOf(step) });
         holding = true;
       } else refuse(`pick: nothing called ${String(step.object ?? "that")} in the cell`);
     } else if (op === "place") {
@@ -592,6 +610,15 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
       else if (typeof step.object === "string" && known.objects.has(step.object)) steps.push({ op: "turn_part", object: step.object, by_deg: turn });
       else if (select && (!select.at || known.locations.has(select.at))) steps.push({ op: "turn_part", select, by_deg: turn });
       else refuse(`turn_part: nothing called ${String(step.object ?? "that")} in the cell`);
+    } else if (op === "flip") {
+      const select = cleanSelector(step.select);
+      const raw = step.to_side ?? step.to;
+      const to = FLIP_TO.includes(raw as FlipTo) ? (raw as FlipTo) : "upside_down";
+      const where = to === "upside_down" ? {} : { to };
+      if (holding === true) refuse("flip: put down what the gripper holds first");
+      else if (typeof step.object === "string" && known.objects.has(step.object)) steps.push({ op: "flip", object: step.object, ...where });
+      else if (select && (!select.at || known.locations.has(select.at))) steps.push({ op: "flip", select, ...where });
+      else refuse(`flip: nothing called ${String(step.object ?? "that")} in the cell`);
     } else if (op === "save_waypoint") {
       if (typeof step.name === "string" && ID.test(step.name)) {
         steps.push({ op: "save_waypoint", name: step.name });
