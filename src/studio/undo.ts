@@ -40,6 +40,6 @@ export function planUndo(before: CellState, now: CellState): Plan {
     question: n > 0 ? null : none,
     steps: n > 0 ? [...steps, { op: "home" }] : [],
     max_speed_mm_s: 500,
-    source: "offline",
+    source: "local",
   };
 }
