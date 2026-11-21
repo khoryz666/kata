@@ -899,6 +899,14 @@ const DIR: Record<Facing, string> = {
 const VEC: Record<Facing, [number, number]> = { right: [0, 1], left: [0, -1], up: [1, 1], down: [1, -1], front: [2, 1], back: [2, -1] };
 const AXIS_DIRS: [Facing, Facing][] = [["right", "left"], ["up", "down"], ["front", "back"]];
 
+// Flipping a part over where it lies, and picking it from the side
+const FLIP_UPRIGHT = /\bupright\b|\bright side up\b|\bstand\b[^.]*\bup\b/i;
+const FLIP_SIDE = /\bon\s+(?:its|their|a)\s+side\b|\bsideways\b/i;
+const FLIP_OVER = /\bflip(?:ped|ping)?\b|\bupside[- ]?down\b|\bturn\b[^.]*\bover\b/i;
+const APPROACH = /\bfrom\s+(?:the\s+)?(side|front|back|rear|left|right)(?:\s+side)?(?![a-z])/i;
+
+const FLIP_ASK = 'Which part should I flip? For example: "flip the red box".';
+
 const TILT_ASK = 'Which way and how far should I tilt it? For example: "tilt it forward 30°".';
 const PART_ASK = 'Which part should I pick up? For example: "pick up the red box and hold it".';
 const ARC_ASK = 'Give me a point to pass through and a point to end at, in mm. For example: "arc through 600,300,0 to 400,300,300".';
@@ -1099,6 +1107,42 @@ function turnPartOf(p: Parsed): Made {
   };
 }
 
+/** "Flip the red box", "lay it on its side", "stand the box up": a named part is turned over where it lies. */
+function flipOf(p: Parsed): Made {
+  const { text } = p;
+  if (PICK_UP.test(text)) return null;
+  const to = FLIP_UPRIGHT.test(text) ? "upright" : FLIP_SIDE.test(text) ? "on_side" : FLIP_OVER.test(text) ? "upside_down" : null;
+  if (!to) return null;
+  const part = findPart(p);
+  if (!part) return /\baround\b/i.test(text) ? null : ask(FLIP_ASK, p.speed);
+  const l = part.label;
+  const say = to === "upright" ? `standing ${l} back upright where it lies` : to === "on_side" ? `laying ${l} on its side where it lies` : `turning ${l} upside down where it lies`;
+  const step: Step = { op: "flip", ...part.ref, ...(to === "upside_down" ? {} : { to }) };
+  return { steps: [step], say };
+}
+
+/** "Pick up the billet from the side", "grab the red box from the front and put it in the bin": a level approach. */
+function approachOf(p: Parsed): Made {
+  const { text } = p;
+  const m = text.match(APPROACH);
+  if (!m || !PICK_UP.test(text)) return null;
+  const word = m[1].toLowerCase();
+  const approach = word === "rear" ? "back" : (word as "side" | "front" | "back" | "left" | "right");
+  // A station named is where the part goes, so it must not narrow the search for the part.
+  const part = findPart({ ...p, targets: [] });
+  if (!part) return ask(PART_ASK, p.speed);
+  const pick: Step = { op: "pick", ...part.ref, approach };
+  const how = approach === "side" ? "from the side" : `from the ${approach}`;
+  const dest = p.targets.at(-1);
+  if (dest) {
+    return {
+      steps: [pick, { op: "place", location: dest }],
+      say: `picking up ${part.label} ${how} and putting it ${inOn(dest, p.scene)} ${placeName(dest, p.scene)}`,
+    };
+  }
+  return { steps: [pick], say: `picking up ${part.label} ${how} and holding it there`, holding: true };
+}
+
 /** "Close the gripper", "grab it", "let go": the gripper alone, unless a part is named. */
 function gripOf(p: Parsed): Made {
   const { text } = p;
@@ -1189,6 +1233,11 @@ function nudgeOf(p: Parsed): Made {
 function manoeuvreIntent(p: Parsed): Result | null {
   const { text } = p;
   if (PALLETIZE.test(text) || INTERLOCK.test(text) || LAYER.test(text)) return null;
+  // Flipping and side picks name their own part (and a station to put it on): they come before the guards below.
+  for (const make of [flipOf, approachOf]) {
+    const made = make(p);
+    if (made) return isDoing(made) ? finish(p, made) : made;
+  }
   if ((TURN_ON.test(text) || TURN_OFF.test(text)) && angleOf(text) === null && !GRIPPER.test(text)) return null;
   if (MOVES.test(text) && p.targets.length > 0) return null;
   for (const make of [saveOf, goOf, arcOf, holdOf, jointOf, turnPartOf, gripOf, tiltOf, faceOf, spinOf, nudgeOf]) {
