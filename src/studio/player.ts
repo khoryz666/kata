@@ -42,8 +42,8 @@ export class Player {
       this.starts.push(t);
       this.jointsBefore.push(joints);
       t += seg.duration;
-      if (seg.kind === "movej") joints = seg.to;
-      if (seg.kind === "movel" || seg.kind === "touchdown" || seg.kind === "movec") joints = solveIK(seg.to, joints) ?? joints;
+      if (seg.kind === "movej" || seg.kind === "regrip") joints = seg.to;
+      if (seg.kind === "movel" || seg.kind === "touchdown" || seg.kind === "movec" || seg.kind === "push") joints = solveIK(seg.to, joints) ?? joints;
     }
     this.duration = t;
   }
@@ -93,6 +93,9 @@ export class Player {
     let airborne: { id: string; pos: [number, number, number]; yaw: number; pitch: number; q?: Quat } | null = null;
     // Boxes riding the belt during a feed: id -> current x.
     const riding = new Map<string, number>();
+    // A part being pushed along, and where it is now; a part held still while the gripper takes a new grip.
+    let pushed: { id: string; at: [number, number, number] } | null = null;
+    let still: Joints | null = null;
 
     for (let i = 0; i < this.program.segments.length; i++) {
       const seg = this.program.segments[i];
@@ -113,6 +116,33 @@ export class Player {
         gripper = closed + (OPEN - closed) * ease(p);
         if (p > 0.5) {
           state.move(seg.object, seg.location, seg.slot, seg.layer, seg.yaw ?? 0, seg.turn);
+          held = null;
+        }
+      } else if (seg.kind === "push") {
+        // The gripper closes the gap, then carries the part ahead of it.
+        const e = progress(seg, p * seg.duration);
+        const len = Math.hypot(seg.to.x - seg.from.x, seg.to.z - seg.from.z);
+        const moved = Math.max(0, e * len - seg.gap);
+        if (p >= 1) {
+          const o = state.get(seg.object);
+          if (o) state.move(seg.object, seg.location, seg.slot, 0, o.yaw ?? 0, o.turn);
+          pushed = null;
+        } else if (len > 0) {
+          const [x, y, z] = state.centre(seg.object);
+          pushed = { id: seg.object, at: [x + ((seg.to.x - seg.from.x) / len) * moved, y, z + ((seg.to.z - seg.from.z) / len) * moved] };
+        }
+      } else if (seg.kind === "regrip") {
+        // Open, turn back, close: the part stays put where the last turn left it.
+        const closed = dOf(seg.object);
+        const open = Math.min(1, p * 4, (1 - p) * 4);
+        gripper = closed + (OPEN - closed) * ease(open);
+        still = p < 1 ? seg.from : null;
+      } else if (seg.kind === "handover") {
+        const closed = dOf(seg.object);
+        const t = Math.max(0, (p - 0.6) / 0.4);
+        gripper = closed + (OPEN - closed) * ease(Math.min(1, t * 2));
+        if (p > 0.8) {
+          state.objects.delete(seg.object);
           held = null;
         }
       } else if (seg.kind === "supply") {
@@ -182,6 +212,7 @@ export class Player {
     this.scene.syncObjects(state);
     this.scene.showTrace(bead.length > 1 ? bead : null);
     this.signal = signal;
+    if (pushed) this.scene.placeObject(pushed.id, pushed.at, state.get(pushed.id)?.yaw ?? 0);
     for (const [id, x] of riding) {
       const [, y, z] = state.centre(id);
       this.scene.placeObject(id, [x, y, z]);
@@ -189,8 +220,9 @@ export class Player {
     if (airborne) {
       if (airborne.q) this.scene.placeObjectQ(airborne.id, airborne.pos, airborne.q);
       else this.scene.placeObject(airborne.id, airborne.pos, airborne.yaw, airborne.pitch);
-    } else if (held) {
-      const tip = forward(joints);
+    } else if (held && state.get(held)) {
+      // Held still during a new grip: where the last turn left it, not where the opening gripper is.
+      const tip = forward(still ?? joints);
       const h = (KINDS[state.get(held)!.kind] ?? BOX).h;
       if (hold) {
         const t = toolQuat(tip);
@@ -230,8 +262,13 @@ export class Player {
       const [x, y, z] = arcPoint(arc, e);
       return solveIK({ ...lerpPose(seg.from, seg.to, e), x, y, z }, before) ?? before;
     }
-    if (seg.kind === "movel") {
+    if (seg.kind === "movel" || seg.kind === "push") {
       return solveIK(lerpPose(seg.from, seg.to, shaped(seg, p)), before) ?? before;
+    }
+    if (seg.kind === "regrip") {
+      // Turning back while the gripper is open, between letting go and gripping again.
+      const turn = Math.min(1, Math.max(0, (p - 0.25) / 0.5));
+      return lerpJoints(seg.from, seg.to, ease(turn));
     }
     return before;
   }
