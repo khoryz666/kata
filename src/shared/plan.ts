@@ -2,7 +2,6 @@
 // The planner decides *what* happens, in what order and under which conditions;
 // the Studio owns all geometry and checks every motion in simulation.
 
-export type Lang = "en" | "ms" | "zh";
 export type Color = "red" | "blue" | "yellow" | "green";
 /** "box", "crate" and "billet" are built in; a cell can define more (cell.ts `parts`). */
 export type ObjectKind = string;
@@ -218,7 +217,6 @@ export const EDIT_KINDS = [
 
 export interface Plan {
   reply: string;
-  language: Lang;
   question: string | null;
   steps: Step[];
   max_speed_mm_s: number;
@@ -387,8 +385,7 @@ const EDIT_SCHEMA = {
 export const PLAN_JSON_SCHEMA = {
   type: "object",
   properties: {
-    reply: { type: "string", description: "One or two short sentences to the operator, in their language." },
-    language: { type: "string", enum: ["en", "ms", "zh"] },
+    reply: { type: "string", description: "One or two short sentences to the operator." },
     question: {
       type: ["string", "null"],
       description: "A clarifying question when the instruction is ambiguous, unsafe or impossible; otherwise null.",
@@ -398,7 +395,7 @@ export const PLAN_JSON_SCHEMA = {
     max_speed_mm_s: { type: "integer", minimum: SPEED_LIMITS.min, maximum: SPEED_LIMITS.max },
     playground: { type: "boolean", description: "True for simulation-only stunts (throw, toss, towers above max_layers)." },
   },
-  required: ["reply", "language", "question", "steps", "max_speed_mm_s"],
+  required: ["reply", "question", "steps", "max_speed_mm_s"],
 } as const;
 
 // Validation ----------------------------------------------------------------
@@ -794,7 +791,6 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
     else if (e.edit === "add_waypoint") known.waypoints.add(e.name);
   }
 
-  const language: Lang = input.language === "ms" || input.language === "zh" ? input.language : "en";
   const speed = num(input.max_speed_mm_s);
   // A plan may end holding a part ("pick it up and hold it there"): home then carries it.
   const steps = cleanSteps(input.steps, known, false, 1).steps;
@@ -802,7 +798,6 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
 
   return {
     reply: typeof input.reply === "string" ? input.reply.trim().slice(0, 600) : "",
-    language,
     question: typeof input.question === "string" && input.question.trim() ? input.question.trim().slice(0, 400) : null,
     steps,
     max_speed_mm_s: Number.isFinite(speed)
