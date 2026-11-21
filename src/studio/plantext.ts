@@ -31,7 +31,7 @@ export function stepText(s: Step): [string, string] {
     case "home": return ["HOME", "home position"];
     case "wait": return ["WAIT", `${s.seconds} s`];
     case "machine": return ["CYCLE", `${s.station ? label(s.station) : "CNC"} · ${s.seconds} s, hatch shut`];
-    case "pick": return ["PICK", s.object ?? `next ${selectorText(s.select)}`];
+    case "pick": return ["PICK", `${s.object ?? `next ${selectorText(s.select)}`}${s.approach ? ` · from the ${s.approach === "side" ? "robot's side" : s.approach}` : ""}`];
     case "place": return ["PLACE", `${label(s.location)}${s.slot !== undefined ? ` · slot ${s.slot + 1}` : ""}${s.yaw_deg ? ` · turned ${s.yaw_deg}°` : ""}`];
     case "throw": return ["THROW", s.location ? `${s.style} into ${label(s.location)}` : `${s.style} throw · simulation only`];
     case "toss": return ["TOSS", `${s.height.toFixed(1)} m up and catch`];
@@ -84,6 +84,7 @@ export function stepText(s: Step): [string, string] {
     case "release": return ["RELEASE", "open the gripper"];
     case "turn_part": return ["TURN", `${s.object ?? selectorText(s.select)} · ${s.by_deg}°`];
     case "save_waypoint": return ["REMEMBER", s.name];
+    case "flip": return ["FLIP", `${s.object ?? selectorText(s.select)} · ${(s.to ?? "upside_down").replace("_", " ")}`];
     case "arc": {
       const at = (id?: string, mm?: number[]) => (id ? label(id) : `${mm?.join(", ")} mm`);
       return ["ARC", `through ${at(s.via, s.via_mm)} to ${at(s.to, s.to_mm)}`];
