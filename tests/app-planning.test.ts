@@ -34,7 +34,7 @@ test("the plan list shows what is inside a loop, and the notes say how it is exp
   assert.deepEqual(rows.filter((r) => r.numbered).map((r) => r.op), ["REPEAT", "HOME"]);
   assert.ok(rows.some((r) => r.depth === 1 && r.op === "PICK"));
   assert.ok(rows.some((r) => r.depth === 2 && r.op === "PLACE" && r.detail === "reject bin"));
-  assert.ok(programNotes(plan, program, "en").some((n) => /real loop/.test(n)));
+  assert.ok(programNotes(plan, program).some((n) => /real loop/.test(n)));
   loadCell(DEFAULT_CELL);
 });
 
