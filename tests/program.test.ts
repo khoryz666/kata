@@ -229,9 +229,9 @@ test("steps that can't be kept are listed with the reason", () => {
 });
 
 test("a loop that routes parts by what they are exports as a loop that reads inputs and counts", async () => {
-  const { planOffline } = await import("../src/studio/offline-planner.ts");
+  const { recorded } = await import("./plans.ts");
   const start = CellState.initial();
-  const plan = validatePlan(planOffline("Run production", start.describe()), start.describe(), "offline");
+  const plan = validatePlan(recorded("Run production", start.describe()), start.describe(), "local");
   const t0 = Date.now();
   const program = buildProgram(plan, start);
   assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
