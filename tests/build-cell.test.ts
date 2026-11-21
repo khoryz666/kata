@@ -4,9 +4,9 @@ import { validatePlan } from "../src/shared/plan.ts";
 import { CellState, DEFAULT_CELL, loadCell, type CellDefinition } from "../src/studio/cell.ts";
 import { applyCellEdits } from "../src/studio/celledit.ts";
 import { buildProgram, describeIssue, type Program } from "../src/studio/motion.ts";
-import { planOffline } from "../src/studio/offline-planner.ts";
+import { recorded } from "./plans.ts";
 
-// A conversation with the Studio, offline: each request plans against the cell as the last one
+// A conversation with the Studio, from recorded plans: each request plans against the cell as the last one
 // left it, changes the cell if it asks to, and is simulated.
 interface Turn {
   applied: string[];
@@ -24,7 +24,7 @@ function talk(requests: string[], from: CellDefinition = DEFAULT_CELL): { turns:
   try {
     for (const text of requests) {
       const scene = state.describe();
-      const plan = validatePlan(planOffline(text, scene), scene, "offline");
+      const plan = validatePlan(recorded(text, scene), scene, "local");
       let applied: string[] = [];
       let refused: string[] = [];
       if (plan.cell_edits?.length) {
