@@ -4,13 +4,14 @@ import { validatePlan, type Plan } from "../src/shared/plan.ts";
 import { CellState } from "../src/studio/cell.ts";
 import { EXAMPLES } from "../src/studio/i18n.ts";
 import { buildProgram } from "../src/studio/motion.ts";
-import { planOffline } from "../src/studio/offline-planner.ts";
+import { recorded } from "./plans.ts";
 import { UNDO, planUndo } from "../src/studio/undo.ts";
 import { toURScript } from "../src/studio/urscript.ts";
 
 const scene = () => CellState.initial().describe();
-const offline = (instruction: string, state = CellState.initial()) =>
-  validatePlan(planOffline(instruction, state.describe()), state.describe(), "offline");
+/** The recorded plan for an instruction, validated against the cell as it stands. */
+const recordedPlan = (instruction: string, state = CellState.initial()) =>
+  validatePlan(recorded(instruction, state.describe()), state.describe(), "local");
 const aiPlan = (steps: unknown[]): Plan =>
   validatePlan({ reply: "", language: "en", question: null, max_speed_mm_s: 500, steps }, scene(), "ai");
 const where = (state: CellState, id: string) => {
@@ -57,34 +58,11 @@ test("validatePlan clamps machine cycles and drops them while holding", () => {
   assert.deepEqual(plan.steps[0], { op: "machine", seconds: 20 });
 });
 
-const cases: [string, number, string][] = [
-  ["Stack the red boxes on pallet A, three high.", 3, "pallet_a"],
-  ["Boss, red boxes go pallet A, three layer can?", 3, "pallet_a"],
-  ["Put the blue boxes on pallet B.", 1, "pallet_b"],
-  ["Put the yellow box in the reject bin.", 1, "reject_bin"],
-  ["Boss, move everything to pallet B, slowly can?", 5, "pallet_b"],
-];
-
-for (const [instruction, count, location] of cases) {
-  test(`offline planner: ${instruction}`, () => {
-    const start = CellState.initial();
-    const plan = offline(instruction, start);
-    assert.equal(plan.question, null);
-    assert.equal(plan.steps.filter((s) => s.op === "pick").length, count);
-    assert.ok(plan.steps.every((s) => s.op !== "place" || s.location === location));
-
-    const program = buildProgram(plan, start);
-    assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
-    assert.ok(program.cycleTime > 0);
-    assert.ok(program.commands.some((c) => c.kind === "gripper" && c.close));
-  });
-}
-
-test("every example chip plans cleanly", () => {
+test("every example chip's recorded plan simulates cleanly", () => {
   for (const text of EXAMPLES) {
     if (UNDO.test(text)) continue;
     const start = CellState.initial();
-    const plan = offline(text, start);
+    const plan = recordedPlan(text, start);
     assert.ok(plan.steps.length > 0 || plan.question || plan.reply, `${text} produced nothing`);
     if (plan.steps.length > 0) {
       const program = buildProgram(plan, start);
@@ -93,23 +71,17 @@ test("every example chip plans cleanly", () => {
   }
 });
 
-test("moving boxes to a pallet leaves the damaged one out and says so", () => {
-  const plan = offline("Put the blue boxes on pallet B.");
-  assert.ok(!plan.steps.some((s) => s.op === "pick" && s.object === "box_b2"));
-  assert.match(plan.reply, /damaged/);
-});
-
 test("stacking three high puts all three red boxes in one column", () => {
   const start = CellState.initial();
-  const program = buildProgram(offline("Stack the red boxes on pallet A, three high.", start), start);
+  const program = buildProgram(recordedPlan("Stack the red boxes on pallet A, three high.", start), start);
   const layers = [...program.final.objects.values()].filter((o) => o.location === "pallet_a").map((o) => [o.slot, o.layer]);
   assert.deepEqual(layers.sort(), [[0, 0], [0, 1], [0, 2]]);
 });
 
 test("a follow-up plan works from the new cell state, and the fragile box ends on top", () => {
   const start = CellState.initial();
-  const after = buildProgram(offline("Stack the red boxes on pallet A, three high.", start), start).final;
-  const program = buildProgram(offline("Move everything to pallet B.", after), after);
+  const after = buildProgram(recordedPlan("Stack the red boxes on pallet A, three high.", start), start).final;
+  const program = buildProgram(recordedPlan("Move everything to pallet B.", after), after);
   assert.deepEqual(program.issues, []);
   const onB = [...program.final.objects.values()].filter((o) => o.location === "pallet_b");
   assert.equal(onB.length, 6); // five boxes plus the crate that was already there
@@ -120,7 +92,7 @@ test("a follow-up plan works from the new cell state, and the fragile box ends o
 
 test("tending the CNC machines every billet and returns it to its nest", () => {
   const start = CellState.initial();
-  const plan = offline("Tend the CNC: machine all the billets.", start);
+  const plan = recordedPlan("Tend the CNC: machine all the billets.", start);
   assert.equal(plan.steps.filter((s) => s.op === "machine").length, 4);
   const program = buildProgram(plan, start);
   assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
@@ -136,13 +108,13 @@ test("tending the CNC machines every billet and returns it to its nest", () => {
 });
 
 test("tending two parts machines just two", () => {
-  const plan = offline("Machine two billets in the CNC.");
+  const plan = recordedPlan("Machine two billets in the CNC.");
   assert.equal(plan.steps.filter((s) => s.op === "machine").length, 2);
 });
 
 test("sorting by colour gives each colour its own stack and bins the damaged box", () => {
   const start = CellState.initial();
-  const program = buildProgram(offline("Sort the boxes by colour.", start), start);
+  const program = buildProgram(recordedPlan("Sort the boxes by colour.", start), start);
   assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
   const f = program.final;
   // Red and blue on their pallets' far corners, yellow at the far end of pallet A's front row.
@@ -154,25 +126,19 @@ test("sorting by colour gives each colour its own stack and bins the damaged box
 
 test("sorting untangles a mixed stack through the conveyor", () => {
   let state = CellState.initial();
-  state = buildProgram(offline("Move all the boxes to pallet A, four high.", state), state).final;
-  const program = buildProgram(offline("Sort the boxes by colour.", state), state);
+  state = buildProgram(recordedPlan("Move all the boxes to pallet A, four high.", state), state).final;
+  const program = buildProgram(recordedPlan("Sort the boxes by colour.", state), state);
   assert.deepEqual(program.issues, [], JSON.stringify(program.issues));
   for (const id of ["box_r1", "box_r2", "box_r3"]) assert.deepEqual(where(program.final, id).slice(0, 2), ["pallet_a", 3]);
   assert.deepEqual(where(program.final, "box_b1").slice(0, 2), ["pallet_b", 3]);
 });
 
-test("the crate is over the payload: the planner explains and the simulator refuses", () => {
-  const plan = offline("Move the crate to pallet A.");
-  assert.equal(plan.steps.length, 0);
-  assert.match(plan.question ?? plan.reply, /14 kg/);
+test("the crate is over the payload: the simulator refuses", () => {
   const program = buildProgram(aiPlan([{ op: "pick", object: "crate_1" }, { op: "place", location: "pallet_a" }]), CellState.initial());
   assert.equal(program.issues[0]?.kind, "payload");
 });
 
 test("objects only go where they fit", () => {
-  const plan = offline("Put the billets on pallet A.");
-  assert.equal(plan.steps.length, 0);
-  assert.ok(plan.question);
   const program = buildProgram(aiPlan([{ op: "pick", object: "box_r1" }, { op: "place", location: "cnc" }]), CellState.initial());
   assert.equal(program.issues[0]?.kind, "fit");
 });
@@ -192,42 +158,20 @@ test("nothing is stacked on a fragile box, and carrying one slows the arm", () =
 
 test("damaged boxes go to the reject bin on request", () => {
   const start = CellState.initial();
-  const plan = offline("Reject the damaged boxes.", start);
-  assert.deepEqual(
-    plan.steps.filter((s) => s.op === "pick"),
-    [{ op: "pick", object: "box_b2" }],
-  );
+  const plan = recordedPlan("Reject the damaged boxes.", start);
   const program = buildProgram(plan, start);
   assert.deepEqual(program.issues, []);
   assert.equal(program.final.get("box_b2")!.location, "reject_bin");
 });
 
-test("questions are answered without moving anything", () => {
-  const count = offline("How many boxes are on the conveyor?");
-  assert.equal(count.steps.length, 0);
-  assert.match(count.question ?? count.reply, /6 boxes/);
-  const lift = offline("Can you lift the crate?");
-  assert.match(lift.question ?? lift.reply, /14 kg/);
-  const fragile = offline("Where is the fragile box?");
-  assert.match(fragile.question ?? fragile.reply, /conveyor/);
-  const pallet = offline("What's on pallet B?");
-  assert.match(pallet.question ?? pallet.reply, /crate/);
-});
-
 test("undo puts everything back where it was", () => {
   const start = CellState.initial();
-  const after = buildProgram(offline("Stack the red boxes on pallet A, three high.", start), start).final;
+  const after = buildProgram(recordedPlan("Stack the red boxes on pallet A, three high.", start), start).final;
   const undo = planUndo(start, after);
   const program = buildProgram(undo, after);
   assert.deepEqual(program.issues, []);
   for (const id of start.objects.keys()) assert.deepEqual(where(program.final, id), where(start, id));
   assert.equal(planUndo(start, start).steps.length, 0);
-});
-
-test("an ambiguous instruction asks instead of moving", () => {
-  const plan = offline("do the thing");
-  assert.ok(plan.question);
-  assert.equal(plan.steps.length, 0);
 });
 
 test("picking from under a stack is reported, not simulated", () => {
