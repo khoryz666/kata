@@ -4,7 +4,7 @@ import "../styles/site.css";
 import "../styles/studio.css";
 import { orbDots } from "../shared/orb.ts";
 import { initConsent } from "../site/consent.ts";
-import type { Lang, Plan } from "../shared/plan.ts";
+import type { Plan } from "../shared/plan.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition } from "./cell.ts";
 import { isDemo } from "./demo.ts";
 import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
@@ -17,7 +17,7 @@ import { Player } from "./player.ts";
 import { BELT_SPEED, Tally, endlessLoop, feedSources } from "./production.ts";
 import { CellScene } from "./scene.ts";
 import { listen, speechSupported } from "./speech.ts";
-import { UNDO, planUndo, undoLang } from "./undo.ts";
+import { UNDO, planUndo } from "./undo.ts";
 import { toURScript } from "./urscript.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -66,7 +66,6 @@ let state = CellState.initial();
 scene.syncObjects(state);
 scene.setRobot(HOME_JOINTS, 0.24);
 
-let lang: Lang = "en";
 let mode: PlannerMode = "offline";
 let busy = false;
 let player: Player | null = null;
@@ -144,19 +143,14 @@ function scrollLog(): void {
 // The open cell ("demo" is cell 1, "bench" the UR3e bench): the greeting, reset text and examples follow it.
 let cellKey = "demo";
 const onBench = () => cellKey === "bench";
-const greeting = () => UI[lang][onBench() ? "benchGreeting" : "greeting"];
+const greeting = () => UI[onBench() ? "benchGreeting" : "greeting"];
 
-// Language
-function setLang(next: Lang): void {
-  lang = next;
-  document.documentElement.lang = next === "ms" ? "ms" : next === "zh" ? "zh" : "en";
-  document.querySelectorAll<HTMLButtonElement>(".lang button").forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.lang === next));
-  });
-  els.input.placeholder = UI[next].placeholder;
+// The prompt, the demo banner and the examples for the open cell.
+function renderChrome(): void {
+  els.input.placeholder = UI.placeholder;
   if (isDemo) renderDemoBanner();
   els.examples.replaceChildren(
-    ...(onBench() ? BENCH_EXAMPLES : EXAMPLES)[next].map((text) => {
+    ...(onBench() ? BENCH_EXAMPLES : EXAMPLES).map((text) => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = text;
@@ -167,16 +161,12 @@ function setLang(next: Lang): void {
   );
 }
 
-document.querySelectorAll<HTMLButtonElement>(".lang button").forEach((b) => {
-  b.addEventListener("click", () => setLang(b.dataset.lang as Lang));
-});
-
-// Public demo: a slim banner pointing to sign-in, in the visitor's language.
+// Public demo: a slim banner pointing to sign-in.
 function renderDemoBanner(): void {
   const banner = $("demo-banner");
   banner.hidden = false;
-  banner.querySelector(".demo-banner__text")!.textContent = UI[lang].demoBanner;
-  banner.querySelector("a")!.textContent = UI[lang].demoSignIn;
+  banner.querySelector(".demo-banner__text")!.textContent = UI.demoBanner;
+  banner.querySelector("a")!.textContent = UI.demoSignIn;
 }
 
 // Planning and simulation
@@ -198,41 +188,38 @@ async function send(instruction: string): Promise<void> {
   if (live) {
     if (STOP.test(instruction)) {
       stopRequested = true;
-      addBot(UI[lang].stopping);
-    } else addBot(UI[lang].busy);
+      addBot(UI.stopping);
+    } else addBot(UI.busy);
     return done();
   }
 
   const start = state.clone();
   let result: Checked;
   if (UNDO.test(instruction)) {
-    const l = undoLang(instruction, lang);
     if (lastCell) {
       // The last thing done was a change to the cell itself: put the cell back.
       const back = lastCell;
       lastCell = null;
       useCell(back.def, back.state, back.key);
-      if (l !== lang) setLang(l);
-      addBot(UI[lang].cellUndone);
+      addBot(UI.cellUndone);
       return done();
     }
-    const undo = lastBefore ? planUndo(lastBefore, start, l) : planUndo(start, start, l);
+    const undo = lastBefore ? planUndo(lastBefore, start) : planUndo(start, start);
     result = { plan: undo, program: undo.steps.length ? buildProgram(undo, start) : null, cell, start, applied: [], refused: [], retries: 0 };
   } else {
-    const thinking = addBot(UI[lang].thinking, { thinking: true });
+    const thinking = addBot(UI.thinking, { thinking: true });
     result = await planChecked(
       { instruction, scene: start.describe(), history: history.slice(-6), ...(current ? { program: current.plan.steps } : {}) },
       mode,
       { cell, state: start, edits: true },
       () => {
-        if (isDemo) addBot(UI[lang].demoBusy);
+        if (isDemo) addBot(UI.demoBusy);
       },
     );
     thinking.remove();
   }
   const { plan: p, program } = result;
   history.push({ role: "user", text: instruction });
-  if (p.language !== lang) setLang(p.language);
   const tag = p.source === "offline" ? "offline planner" : undefined;
 
   // The plan changed the cell itself: show the new cell before anything moves in it.
@@ -246,9 +233,9 @@ async function send(instruction: string): Promise<void> {
   const reply = nothing ? "" : [p.reply, p.question].filter((t) => t && t.trim()).join(" ");
   if (reply) addBot(reply, { tag });
   history.push({ role: "assistant", text: reply });
-  if (result.applied.length) addBot(`${UI[lang].cellUpdated} ${result.applied.join(". ")}.`);
+  if (result.applied.length) addBot(`${UI.cellUpdated} ${result.applied.join(". ")}.`);
   const refused = [...result.refused, ...(p.refused ?? [])];
-  if (refused.length) addBot(`${UI[lang].notDone} ${refused.join(". ")}.`, { warn: true });
+  if (refused.length) addBot(`${UI.notDone} ${refused.join(". ")}.`, { warn: true });
   if (!program) return done();
 
   const script = toURScript(program, { instruction, generatedAt: new Date() });
@@ -256,13 +243,13 @@ async function send(instruction: string): Promise<void> {
   renderProgram();
 
   if (program.issues.length > 0) {
-    addBot(`${UI[lang].blocked} ${program.issues.map((i) => describeIssue(i, lang)).join(" ")}`, { warn: true });
+    addBot(`${UI.blocked} ${program.issues.map((i) => describeIssue(i)).join(" ")}`, { warn: true });
     player = null;
     scene.showPath(null);
     setPlayable(false);
     return done();
   }
-  for (const note of programNotes(p, program, lang)) addBot(note);
+  for (const note of programNotes(p, program)) addBot(note);
 
   const loop = endlessLoop(p);
   if (loop) {
@@ -296,14 +283,14 @@ function startPlayer(): void {
     // Playground stunts stay in simulation: they never become a program for a real arm.
     els.approve.disabled = Boolean(current?.plan.playground);
     els.approveHint.hidden = true;
-    addBot(current?.plan.playground ? UI[lang].playground : UI[lang].ready);
+    addBot(current?.plan.playground ? UI.playground : UI.ready);
   };
   scene.startFollow();
   scene.showPath(program.path);
   setPlayable(true);
   els.approve.disabled = true;
   // Approval waits for the whole run; say so instead of leaving a greyed-out button.
-  els.approveHint.textContent = UI[lang].watchToApprove;
+  els.approveHint.textContent = UI.watchToApprove;
   els.approveHint.hidden = Boolean(current.plan.playground);
   player.play();
 }
@@ -327,7 +314,7 @@ function renderProgram(): void {
 
   els.script.textContent = script;
   els.json.textContent = JSON.stringify(
-    { reply: p.reply, language: p.language, ...(p.cell_edits ? { cell_edits: p.cell_edits } : {}), steps: p.steps, max_speed_mm_s: p.max_speed_mm_s, planner: p.source },
+    { reply: p.reply, ...(p.cell_edits ? { cell_edits: p.cell_edits } : {}), steps: p.steps, max_speed_mm_s: p.max_speed_mm_s, planner: p.source },
     null,
     2,
   );
@@ -446,7 +433,7 @@ els.approve.addEventListener("click", () => {
   a.click();
   URL.revokeObjectURL(a.href);
   showTab("script");
-  addBot(UI[lang].exported);
+  addBot(UI.exported);
 });
 
 els.reset.addEventListener("click", () => {
@@ -467,7 +454,7 @@ els.reset.addEventListener("click", () => {
   for (const el of Object.values(els.stats)) setStat(el, "–");
   history.length = 0;
   scene.showTrace(null);
-  addBot(UI[lang][onBench() ? "benchReset" : cellKey === "custom" ? "customReset" : "reset"]);
+  addBot(UI[onBench() ? "benchReset" : cellKey === "custom" ? "customReset" : "reset"]);
 });
 
 // Cell and arm: the UR10e palletising cell, the UR3e bench, or a cell built or changed by
@@ -517,7 +504,7 @@ function useCell(def: CellDefinition, contents: CellState, key: string): void {
   current = null;
   els.program.hidden = true;
   setPlayable(false);
-  setLang(lang);
+  renderChrome();
   document.querySelector("#arm-chip")!.textContent = `Digital twin · ${def.arm ?? "UR10e"}`;
   const url = new URL(location.href);
   if (key === "demo") url.searchParams.delete("cell");
@@ -602,10 +589,10 @@ if (speechSupported()) {
       return;
     }
     els.mic.classList.add("listening");
-    els.input.placeholder = UI[lang].listening;
+    els.input.placeholder = UI.listening;
     let heard = "";
     stopListening = listen(
-      SPEECH_LANG[lang],
+      SPEECH_LANG,
       (text) => {
         heard = text;
         els.input.value = text;
@@ -614,8 +601,8 @@ if (speechSupported()) {
       (error) => {
         stopListening = null;
         els.mic.classList.remove("listening");
-        els.input.placeholder = UI[lang].placeholder;
-        if (error && error !== "aborted" && error !== "no-speech") addBot(UI[lang].micError, { warn: true });
+        els.input.placeholder = UI.placeholder;
+        if (error && error !== "aborted" && error !== "no-speech") addBot(UI.micError, { warn: true });
         else if (heard) send(heard);
       },
     );
@@ -637,11 +624,11 @@ function playPass(pass: Plan): void {
   const begin = state.clone();
   const program = buildProgram(pass, begin, { passes: 1, from: live.at });
   if (program.issues.length > 0) {
-    addBot(`${UI[lang].blocked} ${program.issues.map((i) => describeIssue(i, lang)).join(" ")}`, { warn: true });
+    addBot(`${UI.blocked} ${program.issues.map((i) => describeIssue(i)).join(" ")}`, { warn: true });
     return finishLive();
   }
   for (const seg of program.segments) {
-    if (seg.kind === "swap") addBot(UI[lang].swap.replace("{pallet}", LOCATION_BY_ID.get(seg.station)?.label ?? seg.station));
+    if (seg.kind === "swap") addBot(UI.swap.replace("{pallet}", LOCATION_BY_ID.get(seg.station)?.label ?? seg.station));
   }
   const first = !live.at;
   player = new Player(scene, program, begin, live.at?.joints);
@@ -666,7 +653,7 @@ function finishLive(): void {
   const run = live;
   live = null;
   if (!run) return;
-  const text = UI[lang].productionStop
+  const text = UI.productionStop
     .replace("{done}", String(run.tally.placed))
     .replace("{rejected}", String(run.tally.rejected))
     .replace("{pallets}", String(run.tally.swaps))
@@ -675,7 +662,7 @@ function finishLive(): void {
   history.push({ role: "assistant", text });
   // Back to home from wherever the last pass ended.
   const begin = state.clone();
-  const home = buildProgram({ reply: "", language: lang, question: null, steps: [{ op: "home" }], max_speed_mm_s: 500, source: "offline" }, begin, { from: run.at });
+  const home = buildProgram({ reply: "", question: null, steps: [{ op: "home" }], max_speed_mm_s: 500, source: "offline" }, begin, { from: run.at });
   player = new Player(scene, home, begin, run.at?.joints);
   player.onEnd = () => scene.stopFollow();
   scene.showPath(home.path);
@@ -773,7 +760,7 @@ if (viewport) {
 initConsent();
 // Real rigid-body physics for throws; plans fall back to ideal arcs until it has loaded.
 void initPhysics();
-setLang("en");
+renderChrome();
 addBot(greeting());
 setPlayable(false);
 
