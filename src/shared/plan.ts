@@ -1,4 +1,4 @@
-// The contract between the Studio, the planner API and the offline planner.
+// The contract between the Studio and the planner API.
 // The planner decides *what* happens, in what order and under which conditions;
 // the Studio owns all geometry and checks every motion in simulation.
 
@@ -58,6 +58,8 @@ export interface SceneDescription {
   /** Named positions the arm can be sent to. */
   waypoints?: string[];
   counters?: Record<string, number>;
+  /** How people are kept safe from the arm: only a collaborative cell has people beside it while it runs. */
+  safeguarding?: "fenced" | "scanner" | "collaborative";
 }
 
 // Program language ----------------------------------------------------------
@@ -83,7 +85,8 @@ export const CMPS: Cmp[] = ["<", "<=", "==", "!=", ">=", ">"];
  * the simulator and decided there.
  */
 export interface Condition {
-  type: "input" | "count" | "full" | "empty" | "counter" | "held";
+  /** contact: whether the last move made until contact touched something (read on the controller). */
+  type: "input" | "count" | "full" | "empty" | "counter" | "held" | "contact";
   /** input: the signal, and the value that makes the condition true (default true). */
   signal?: string;
   is?: boolean;
@@ -98,7 +101,8 @@ export interface Condition {
   not?: boolean;
 }
 
-export type TraceShape = "line" | "rectangle" | "circle" | "zigzag";
+/** path: through the points given; spiral: outwards from the middle. */
+export type TraceShape = "line" | "rectangle" | "circle" | "zigzag" | "spiral" | "path";
 
 /**
  * What a rotate turns about, through the fingertip: the vertical (the tool's heading), the
@@ -134,7 +138,10 @@ export interface Orientation {
   /** Then turned about the tool's own axis (about the vertical when it points down). */
   yaw_deg?: number;
 }
-export const TRACE_SHAPES: TraceShape[] = ["line", "rectangle", "circle", "zigzag"];
+export const TRACE_SHAPES: TraceShape[] = ["line", "rectangle", "circle", "zigzag", "spiral", "path"];
+/** Contact forces and torques a plan may ask for; the arm's own sensor range caps them lower. */
+export const FORCE_N = { min: 2, max: 150 } as const;
+export const TORQUE_NM = { min: 0.2, max: 20 } as const;
 
 export type Step =
   | { op: "home" }
@@ -151,7 +158,8 @@ export type Step =
    * frame, or along the tool's own axes). speed_mm_s for this move only; blend_mm rounds the corner
    * into the next move instead of stopping there.
    */
-  | ({ op: "move"; to?: string; slot?: number; xyz_mm?: [number, number, number]; by_mm?: [number, number, number]; frame?: "base" | "tool"; above_mm?: number; linear?: boolean; speed_mm_s?: number; blend_mm?: number } & Orientation)
+  /** until_contact_n: a straight crawl that stops at the first contact over this force. */
+  | ({ op: "move"; to?: string; slot?: number; xyz_mm?: [number, number, number]; by_mm?: [number, number, number]; frame?: "base" | "tool"; above_mm?: number; linear?: boolean; speed_mm_s?: number; blend_mm?: number; until_contact_n?: number } & Orientation)
   /** Turns the tool (and anything in it) where it stands: by an angle, or to a heading (vertical only). */
   | { op: "rotate"; about?: TurnAxis; by_deg?: number; to_deg?: number }
   /** Turns one joint by an angle or to an angle, or all six to these angles (degrees). */
@@ -178,7 +186,24 @@ export type Step =
   /** Moves matching parts from one station to another, filling it layer by layer; interlock turns every other layer a quarter turn. */
   | { op: "palletize"; from: string; to: string; select?: Selector; count?: number; layers?: number; interlock?: boolean }
   /** Follows a path just above a station's surface (glue, sealant, inspection), optionally with an output on. */
-  | { op: "trace"; station: string; shape: TraceShape; size_mm?: [number, number]; height_mm?: number; speed_mm_s?: number; signal?: string; passes?: number }
+  /**
+   * points_mm: for a path, [x, z] from the station's middle. turns: for a spiral. tilt_deg: the tool
+   * leans back from the way it is going. press_n: pressed onto the surface with this force, following it.
+   */
+  | { op: "trace"; station: string; shape: TraceShape; size_mm?: [number, number]; height_mm?: number; speed_mm_s?: number; signal?: string; passes?: number; points_mm?: [number, number][]; turns?: number; tilt_deg?: number; press_n?: number }
+  /** Slide a part along its station to another slot (or by [right, front] mm, to the slot there), the closed gripper pushing it. */
+  | { op: "push"; object?: string; select?: Selector; to_slot?: number; by_mm?: [number, number]; force_n?: number }
+  /** Press the held part into a fixture at a station: the last depth_mm under force control, searching in a spiral if it sticks. */
+  | { op: "insert"; location: string; slot?: number; depth_mm: number; force_n: number; spiral_mm: number }
+  /**
+   * in: screw the held part down onto a station spot. out: unscrew a part from where it is and hold it.
+   * Wrist 3 turns under a torque limit, letting go and taking a new grip when it runs out of turn.
+   */
+  | { op: "screw"; direction: "in" | "out"; location?: string; slot?: number; object?: string; select?: Selector; turns: number; torque_nm: number; pitch_mm: number }
+  /** Hold the part out to a person (at a waypoint or point, or in front), and let go when they pull it. Collaborative cells only. */
+  | { op: "hand_over"; to?: string; xyz_mm?: [number, number, number]; pull_n: number; timeout_s: number }
+  /** The operator guides the arm by hand for this long. Always the last step: the arm stays where it is left. Collaborative cells only. */
+  | { op: "freedrive"; seconds: number }
   /** A full pallet is exchanged for an empty one, or a tray reloaded: waits for the signal, or for the operator. */
   | { op: "swap"; station: string; signal?: string }
   // Playground only: simulated, never exported to a real arm.
@@ -264,6 +289,7 @@ const OPS = [
   "home", "pick", "place", "wait", "machine", "move", "set_speed", "set_output", "pulse_output", "wait_input", "message",
   "counter", "repeat", "if", "palletize", "trace", "swap", "throw", "toss",
   "rotate", "joint", "grip", "release", "turn_part", "save_waypoint", "arc", "flip",
+  "push", "insert", "screw", "hand_over", "freedrive",
 ] as const;
 
 const SELECTOR_SCHEMA = {
@@ -283,7 +309,7 @@ const SELECTOR_SCHEMA = {
 const CONDITION_SCHEMA = {
   type: "object",
   properties: {
-    type: { type: "string", enum: ["input", "count", "full", "empty", "counter", "held"] },
+    type: { type: "string", enum: ["input", "count", "full", "empty", "counter", "held", "contact"] },
     signal: { type: "string", description: "For input." },
     is: { type: "boolean", description: "For input: the value that makes it true." },
     select: SELECTOR_SCHEMA,
@@ -306,7 +332,7 @@ function stepSchema(depth: number): Record<string, unknown> {
       object: { type: "string", description: "Object id, for pick, turn_part and flip." },
       approach: { type: "string", enum: APPROACHES, description: "For pick: top (default), side (from the side nearest the robot), or front/back/left/right." },
       select: SELECTOR_SCHEMA,
-      location: { type: "string", description: "Station id, for place and throw." },
+      location: { type: "string", description: "Station id, for place, insert, screw in and throw." },
       slot: { type: "integer", minimum: 0, description: "Slot index for place or move. Objects placed in the same slot stack." },
       yaw_deg: { type: "number", description: "For place: turn the part about the vertical. For move: turn the tool about its own axis." },
       by_mm: { type: "array", items: { type: "number" }, description: "For move: [right, up, front] mm from where the tool is (or along the tool's x, y and approach with frame tool)." },
@@ -324,7 +350,7 @@ function stepSchema(depth: number): Record<string, unknown> {
       via: { type: "string", description: "For arc: a station or waypoint to pass through." },
       via_mm: { type: "array", items: { type: "number" }, description: "For arc: a point [x, y, z] in mm to pass through." },
       to_mm: { type: "array", items: { type: "number" }, description: "For arc: the point [x, y, z] in mm to end at." },
-      seconds: { type: "number", description: "For wait, machine and pulse_output." },
+      seconds: { type: "number", description: "For wait, machine, pulse_output and freedrive." },
       station: { type: "string", description: "Station id, for machine, trace and swap." },
       to: { type: "string", description: "For move and arc: a station id or waypoint name. For palletize: the destination station." },
       from: { type: "string", description: "For palletize: the source station." },
@@ -334,7 +360,7 @@ function stepSchema(depth: number): Record<string, unknown> {
       mm_s: { type: "number", description: "For set_speed." },
       signal: { type: "string", description: "Signal name, for set_output, pulse_output, wait_input, trace and swap." },
       value: { type: "boolean", description: "For set_output and wait_input." },
-      timeout_s: { type: "number", description: "For wait_input." },
+      timeout_s: { type: "number", description: "For wait_input and hand_over." },
       text: { type: "string", description: "For message." },
       popup: { type: "boolean", description: "For message: show it on the pendant and wait for the operator." },
       name: { type: "string", description: "Counter name, or the waypoint name for save_waypoint." },
@@ -349,6 +375,18 @@ function stepSchema(depth: number): Record<string, unknown> {
       layers: { type: "integer", minimum: 1, description: "For palletize." },
       interlock: { type: "boolean", description: "For palletize." },
       shape: { type: "string", enum: TRACE_SHAPES },
+      points_mm: { type: "array", items: { type: "array", items: { type: "number" } }, description: "For trace with shape path: [x, z] points in mm from the station's middle." },
+      turns: { type: "number", description: "For trace with shape spiral, and for screw: how many turns." },
+      press_n: { type: "number", description: "For trace: press onto the surface with this force, following it." },
+      until_contact_n: { type: "number", description: "For move: crawl in a straight line and stop at the first contact over this force (N)." },
+      to_slot: { type: "integer", minimum: 0, description: "For push: the slot of the same station to push the part to." },
+      force_n: { type: "number", description: "For push (most it may take) and insert (how hard to press), N." },
+      depth_mm: { type: "number", description: "For insert: how far the part goes in." },
+      spiral_mm: { type: "number", description: "For insert: how far to search sideways if it sticks (0 for none)." },
+      direction: { type: "string", enum: ["in", "out"], description: "For screw." },
+      torque_nm: { type: "number", description: "For screw: tight at this torque (in), stuck past it (out)." },
+      pitch_mm: { type: "number", description: "For screw: the thread's pitch." },
+      pull_n: { type: "number", description: "For hand_over: let go when pulled this hard." },
       size_mm: { type: "array", items: { type: "number" }, description: "For trace: [x, z] extent of the path." },
       height_mm: { type: "number", description: "For trace: height above the surface." },
       speed_mm_s: { type: "number", description: "For trace, move and arc." },
@@ -429,6 +467,8 @@ interface Known {
   waypoints: Set<string>;
   refused: string[];
   left: number;
+  /** A freedrive came: nothing may follow it. */
+  ended?: boolean;
 }
 
 /** The largest corner a move may round off into the next one, mm. */
@@ -482,6 +522,7 @@ function cleanCondition(raw: unknown, known: Known): Condition | null {
   if ((r.type === "full" || r.type === "empty") && typeof r.station === "string" && known.locations.has(r.station)) return { type: r.type, station: r.station, ...not };
   if (r.type === "counter" && typeof r.name === "string" && ID.test(r.name)) return { type: "counter", name: r.name, cmp, value, ...not };
   if (r.type === "held") return { type: "held", select: cleanSelector(r.select) ?? {}, ...not };
+  if (r.type === "contact") return { type: "contact", ...not };
   return null;
 }
 
@@ -498,6 +539,10 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
     if (known.left <= 0) break;
     const step = (s ?? {}) as Raw;
     const before = steps.length;
+    if (known.ended) {
+      if (step.op !== "home") refuse(`${String(step.op)}: nothing can come after freedrive; the arm stays where it is left`);
+      continue;
+    }
     const op = step.op === "cycle" ? "machine" : step.op;
     const station = typeof step.station === "string" && known.locations.has(step.station) ? step.station : null;
     const signal = typeof step.signal === "string" && known.signals.has(step.signal) ? step.signal : null;
@@ -573,7 +618,12 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
       const speed = num(step.speed_mm_s);
       if (Number.isFinite(speed)) move.speed_mm_s = Math.round(clamp(speed, SPEED_LIMITS.min, SPEED_LIMITS.max));
       const blend = num(step.blend_mm);
-      if (Number.isFinite(blend) && blend > 0) move.blend_mm = clamp(blend, 1, MAX_BLEND_MM);
+      const contact = num(step.until_contact_n);
+      if (Number.isFinite(contact) && contact > 0) {
+        // A crawl that ends where it touches: always straight, never blended into the next move.
+        move.until_contact_n = Math.round(clamp(contact, FORCE_N.min, FORCE_N.max));
+        move.linear = true;
+      } else if (Number.isFinite(blend) && blend > 0) move.blend_mm = clamp(blend, 1, MAX_BLEND_MM);
       if (move.to || move.xyz_mm || move.by_mm) steps.push(move);
       else refuse(`move: no station or waypoint called ${String(step.to)}`);
     } else if (op === "rotate") {
@@ -671,6 +721,7 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
         const times = num(step.times);
         const until = cleanCondition(step.until, known);
         if (!body.steps.length) refuse("repeat: nothing to repeat");
+        else if (until?.type === "contact") refuse("repeat: a loop can't wait for contact; use a move until contact, then an if");
         else if (body.holding !== null && holding !== null && body.holding !== holding) refuse("repeat: the loop must end with the gripper as it started");
         else if (step.forever === true) steps.push({ op: "repeat", forever: true, body: body.steps });
         else if (until) steps.push({ op: "repeat", until, body: body.steps });
@@ -715,15 +766,111 @@ function cleanSteps(list: unknown, known: Known, holding: boolean | null, depth:
         const height = num(step.height_mm);
         const speed = num(step.speed_mm_s);
         const passes = num(step.passes);
+        const points = Array.isArray(step.points_mm) ? step.points_mm.filter(pairOf).slice(0, 60).map((p) => p.map((v) => clamp(num(v), -3000, 3000)) as [number, number]) : [];
+        const shape = TRACE_SHAPES.includes(step.shape as TraceShape) ? (step.shape as TraceShape) : points.length >= 2 ? "path" : "rectangle";
+        const turns = num(step.turns);
+        const tilt = num(step.tilt_deg);
+        const press = num(step.press_n);
+        if (shape === "path" && points.length < 2) {
+          refuse("trace: a path needs at least two points_mm");
+          continue;
+        }
         steps.push({
-          op: "trace", station,
-          shape: TRACE_SHAPES.includes(step.shape as TraceShape) ? (step.shape as TraceShape) : "rectangle",
+          op: "trace", station, shape,
+          ...(shape === "path" ? { points_mm: points } : {}),
+          ...(shape === "spiral" ? { turns: Number.isFinite(turns) ? clamp(turns, 1, 12) : 3 } : {}),
+          ...(Number.isFinite(tilt) && Math.abs(tilt) >= 1 ? { tilt_deg: clamp(Math.abs(tilt), 1, 45) } : {}),
+          ...(Number.isFinite(press) && press > 0 ? { press_n: Math.round(clamp(press, FORCE_N.min, FORCE_N.max)) } : {}),
           ...(pairOf(step.size_mm) ? { size_mm: step.size_mm.map((v) => clamp(num(v), 10, 3000)) as [number, number] } : {}),
           ...(Number.isFinite(height) ? { height_mm: clamp(height, 0, 500) } : {}),
           ...(Number.isFinite(speed) ? { speed_mm_s: clamp(speed, 5, SPEED_LIMITS.max) } : {}),
           ...(signal ? { signal } : {}),
           ...(Number.isInteger(passes) && passes > 1 ? { passes: Math.min(passes, 20) } : {}),
         });
+      }
+    } else if (op === "push") {
+      const select = cleanSelector(step.select);
+      const to = num(step.to_slot);
+      const by = Array.isArray(step.by_mm) && (step.by_mm.length === 2 || step.by_mm.length === 3) && step.by_mm.every((v) => Number.isFinite(num(v)))
+        ? ((step.by_mm.length === 3 ? [num(step.by_mm[0]), num(step.by_mm[2])] : step.by_mm.map(num)).map((v) => clamp(v, -2000, 2000)) as [number, number])
+        : null;
+      const force = num(step.force_n);
+      const what = typeof step.object === "string" && known.objects.has(step.object) ? { object: step.object } : select && (!select.at || known.locations.has(select.at)) ? { select } : null;
+      if (holding === true) refuse("push: put down what the gripper holds first");
+      else if (!what) refuse(`push: nothing called ${String(step.object ?? "that")} in the cell`);
+      else if (!(Number.isInteger(to) && to >= 0) && !by) refuse("push: say where to push it (to_slot, or by_mm)");
+      else {
+        steps.push({
+          op: "push", ...what,
+          ...(Number.isInteger(to) && to >= 0 ? { to_slot: to } : { by_mm: by! }),
+          ...(Number.isFinite(force) && force > 0 ? { force_n: Math.round(clamp(force, FORCE_N.min, FORCE_N.max)) } : {}),
+        });
+      }
+    } else if (op === "insert") {
+      const loc = typeof step.location === "string" ? known.locations.get(step.location) : undefined;
+      const slot = num(step.slot);
+      const depthMm = num(step.depth_mm);
+      const force = num(step.force_n);
+      const spiral = num(step.spiral_mm);
+      if (!loc) refuse(`insert: no station called ${String(step.location)}`);
+      else if (holding === false) refuse("insert: the gripper is empty");
+      else {
+        steps.push({
+          op: "insert", location: step.location as string,
+          ...(Number.isInteger(slot) && slot >= 0 && slot < loc.slots ? { slot } : {}),
+          depth_mm: Number.isFinite(depthMm) ? clamp(depthMm, 1, 100) : 15,
+          force_n: Number.isFinite(force) ? Math.round(clamp(force, FORCE_N.min, FORCE_N.max)) : 20,
+          spiral_mm: Number.isFinite(spiral) ? clamp(spiral, 0, 10) : 2,
+        });
+        holding = false;
+      }
+    } else if (op === "screw") {
+      const select = cleanSelector(step.select);
+      const loc = typeof step.location === "string" ? known.locations.get(step.location) : undefined;
+      const part = typeof step.object === "string" && known.objects.has(step.object) ? { object: step.object } : select && (!select.at || known.locations.has(select.at)) ? { select } : null;
+      const direction: "in" | "out" = step.direction === "out" || (step.direction !== "in" && !loc && part) ? "out" : "in";
+      const turns = num(step.turns);
+      const torque = num(step.torque_nm);
+      const pitch = num(step.pitch_mm);
+      const how = {
+        turns: Number.isFinite(turns) ? clamp(turns, 0.25, 20) : 3,
+        torque_nm: Number.isFinite(torque) ? clamp(torque, TORQUE_NM.min, TORQUE_NM.max) : 2,
+        pitch_mm: Number.isFinite(pitch) ? clamp(pitch, 0.2, 5) : 1.5,
+      };
+      if (direction === "in") {
+        const slot = num(step.slot);
+        if (!loc) refuse(`screw: no station called ${String(step.location)} to screw it into`);
+        else if (holding === false) refuse("screw: the gripper is empty; pick the part up first");
+        else {
+          steps.push({ op: "screw", direction, location: step.location as string, ...(Number.isInteger(slot) && slot >= 0 && slot < loc.slots ? { slot } : {}), ...how });
+          holding = false;
+        }
+      } else if (holding === true) refuse("screw: put down what the gripper holds before unscrewing something");
+      else if (!part) refuse(`screw: nothing called ${String(step.object ?? "that")} to unscrew`);
+      else {
+        steps.push({ op: "screw", direction, ...part, ...how });
+        holding = true;
+      }
+    } else if (op === "hand_over") {
+      const to = typeof step.to === "string" && known.waypoints.has(step.to) ? step.to : null;
+      const pull = num(step.pull_n);
+      const timeout = num(step.timeout_s);
+      if (holding === false) refuse("hand_over: the gripper is empty");
+      else {
+        steps.push({
+          op: "hand_over",
+          ...(to ? { to } : triple(step.xyz_mm) ? { xyz_mm: step.xyz_mm.map((v) => clamp(num(v), -3000, 3000)) as [number, number, number] } : {}),
+          pull_n: Number.isFinite(pull) ? Math.round(clamp(pull, 3, 50)) : 10,
+          timeout_s: Number.isFinite(timeout) ? clamp(timeout, 5, 600) : 60,
+        });
+        holding = false;
+      }
+    } else if (op === "freedrive") {
+      const seconds = num(step.seconds);
+      if (depth > 1) refuse("freedrive: only as the last step of a plan, never inside a loop or condition");
+      else {
+        steps.push({ op: "freedrive", seconds: Number.isFinite(seconds) ? clamp(seconds, 5, 300) : 30 });
+        known.ended = true;
       }
     } else if (op === "swap") {
       if (!station) refuse(`swap: no station called ${String(step.station)}`);
@@ -822,7 +969,9 @@ export function validatePlan(raw: unknown, scene: SceneDescription, source: Plan
   const speed = num(input.max_speed_mm_s);
   // A plan may end holding a part ("pick it up and hold it there"): home then carries it.
   const steps = cleanSteps(input.steps, known, false, 1).steps;
-  if (steps.some((s) => s.op !== "home") && steps[steps.length - 1].op !== "home") steps.push({ op: "home" });
+  // A freedrive ends the plan where the operator leaves the arm.
+  const last = steps[steps.length - 1]?.op;
+  if (steps.some((s) => s.op !== "home") && last !== "home" && last !== "freedrive") steps.push({ op: "home" });
 
   return {
     reply: typeof input.reply === "string" ? input.reply.trim().slice(0, 600) : "",
