@@ -150,6 +150,36 @@ heights scale with the arm's reach.
 `suit()` makes an empty station fit what is first put on it: laid out for that part, and grown
 (or slid a little in or out) to hold the number asked for, under the same checks.
 
+### Contact and process moves
+
+Steps that touch the work use the flange force/torque sensor every e-Series arm has. The Studio
+models contact kinematically, with a nominal force, and adds a note that the first run should be
+watched; the export is force-limited on the arm and stops (`ft_fail`) when contact isn't where the
+simulation put it. Every force and torque is capped at half the arm's sensor range (`forceCap`,
+`torqueCap`).
+
+- `move` with `until_contact_n`: a straight crawl at touchdown speed. The simulator finds where the
+  tool, or what it holds, would first touch (`contactAlong`) and stops just short. On the arm, no
+  contact there is a fault, and so is contact where the simulation found none. Unless a later
+  `{"type":"contact"}` condition reads it (`last_contact`), with both sides exported, the side
+  simulated first.
+- `push`: the closed gripper slides a lone part to another empty slot of its station, guarded
+  against sticking (`push_to`).
+- `insert`: the last `depth_mm` of a place under `force_mode`, with a spiral search and a depth check
+  (`insert_part`).
+- `screw`: wrist 3 turns a third of a turn at a time (a straight move can then only go one way
+  round), in `force_mode` along the tool, stopping when the torque says tight (in) or stuck (out),
+  and letting go to turn back and grip again between turns.
+- `hand_over` and `freedrive`: only in a collaborative cell, each behind a blocking pendant popup.
+  Freedrive is always the last step, with nothing after it, and the next program doesn't assume
+  where the arm is (`endOf`).
+- `trace`: spirals, paths through given points, a tool leaning back from the direction of travel,
+  and `press_n` (force mode pressing down while it follows the surface).
+
+The helpers they need are written into a script only when it uses them, so other programs export
+exactly as before. The approve check (`maxLinearSpeed`) reads `force_mode` speed limits as well as
+moves, and treats anything it can't read (a speed in a variable, `speedl`, `servoj`) as unlimited.
+
 ### Planner
 
 Kata plans only with the AI planner (`api/plan.ts`, `studio/planner.ts`). When it isn't available,
