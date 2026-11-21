@@ -1,4 +1,4 @@
-import { JOINT_NAMES, partOnly, type Approach, type Condition, type Facing, type FlipTo, type Orientation, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
+import { JOINT_NAMES, allSteps, partOnly, type Approach, type Condition, type Facing, type FlipTo, type Orientation, type ObjectKind, type Plan, type Selector, type Step, type ThrowStyle, type TraceShape } from "../shared/plan.ts";
 import { BOX, CellState, FLOOR_Y, KINDS, LOCATIONS, LOCATION_BY_ID, MACHINE_IO, PAYLOAD_KG, SAFEGUARDING, aabbAt, compactConveyor, currentCell, extentsFor, extentsOf, isGrabbable, partQuat, safeguardingOf, stationWallTop, type Aabb, type ConveyorIO, type ObjectState } from "./cell.ts";
 import { ARM, HOME, HOME_JOINTS, REACH, arcPoint, arcThrough, armBoxes, axesOf, cross3, currentArm, forward, heldCentreY, jointDistance, lerpJoints, lerpPose, nearestTurn, obbBounds, obbOverlaps, orientedOverlaps, poseWith, quatApply, quatFromYawAngle, quatInv, quatMul, rotate3, snapRest, solveIK, solveNear, toolQuat, turnBetween, turnPose, wrap, axesFromQuat, type Joints, type Obb, type Pose, type Quat, type V3 } from "./kinematics.ts";
 import { gripperBoxes, gripperObbs } from "./gripper.ts";
@@ -58,6 +58,42 @@ export function canWeigh(kg: number): boolean {
   return kg * G >= 2 * currentArm().ft.forceAccuracy;
 }
 
+// Contact and process moves (Phase 4). The simulator models them kinematically, with nominal
+// contact; the export is force-limited on the arm's flange sensor, and stops if contact isn't
+// where the simulation put it.
+/** A move until contact stops this far short of what it would touch, so the simulated stop is clear of it, m. */
+const CONTACT_MARGIN = 0.002;
+/** Pushing: the gripper starts this far off the part's face, m; and pushes this fast, m/s. */
+const PUSH_GAP = 0.02;
+export const PUSH_SPEED = 0.05;
+/** The pushing edge rides this far above the station's surface, m. */
+const PUSH_LOW = 0.01;
+/** Friction a push has to overcome, as a fraction of the part's weight (a conservative guess). */
+const PUSH_FRICTION = 0.5;
+/** Screwing: wrist 3 turns this fast, rad/s, and at most this far (a third of a turn, so a straight move can only go the one way round) before letting go and taking a new grip. */
+export const SCREW_SPEED = 1.0;
+export const SCREW_CHUNK = (2 * Math.PI) / 3;
+/** How hard screwing presses along the tool to follow the thread, N. */
+export const SCREW_PRESS_N = 10;
+/** A screwed part is let go and the gripper backs straight off this far before anything else, m. */
+export const SCREW_BACKOFF = 0.05;
+/** Insertion presses no faster than this along the tool, m/s. */
+export const INSERT_SPEED = 0.01;
+/** A hand-over comes in no faster than this, m/s; and holds the part out here by default (Studio x, y, z). */
+export const HANDOVER_SPEED = 0.15;
+/** In front of the base, at a height to take a part from: 600 mm out and 300 up, or nearer on a small arm. */
+const handoverAt = (): V3 => [0, Math.min(0.3, 0.4 * REACH), Math.min(0.6, 0.6 * REACH)];
+
+/** The most force a step may ask of this arm's flange sensor: half its range, N. */
+export function forceCap(): number {
+  return currentArm().ft.forceRange / 2;
+}
+
+/** The most torque a step may work to: half the sensor's range, N·m. */
+export function torqueCap(): number {
+  return currentArm().ft.torqueRange / 2;
+}
+
 /** Playground towers may go this many layers high (reach permitting). */
 export const TOWER_LAYERS = 8;
 /** How many times round a loop that has no fixed count is simulated while looking for the point it repeats. */
@@ -112,7 +148,13 @@ export type Segment =
       duration: number;
       step: number;
     }
-  | { kind: "toss"; object: string; at: Pose; height: number; flight: number; duration: number; step: number };
+  | { kind: "toss"; object: string; at: Pose; height: number; flight: number; duration: number; step: number }
+  /** The closed gripper slides a part along its station: it starts gap metres off the part's face. */
+  | { kind: "push"; from: Pose; to: Pose; object: string; gap: number; location: string; slot: number; duration: number; ramp: number; step: number }
+  /** Screwing: let go, turn back, grip again, with the part held still where it is. */
+  | { kind: "regrip"; object: string; from: Joints; to: Joints; duration: number; step: number }
+  /** The held part is taken by a person and leaves the cell. */
+  | { kind: "handover"; object: string; duration: number; step: number };
 
 /**
  * How the gripper holds a part: where the part's centre is and how it is turned, both in the tool's
@@ -179,11 +221,33 @@ export type Command =
   /** A condition on the program's own variables; closed by "end". */
   | { kind: "when"; expr: string; note?: string }
   /** One line as it stands: a call, an assignment. */
-  | { kind: "raw"; text: string };
+  | { kind: "raw"; text: string }
+  /**
+   * A straight crawl to pose that stops at the first contact over limit newtons. expect: the
+   * simulation put contact before pose (none is then a fault), or none (contact on the way is).
+   * store: the result goes to last_contact for a condition to read, instead of being checked.
+   */
+  | { kind: "contact"; pose: Pose; limit: number; expect: boolean; store: boolean }
+  /** The closed gripper pushes a part to pose; more than limit newtons means it is stuck. */
+  | { kind: "push"; pose: Pose; limit: number; object: string }
+  /** Press the held part down to pose under force, searching in a spiral this wide if it sticks. */
+  | { kind: "insert"; pose: Pose; force: number; spiral: number; object: string }
+  /**
+   * Turn the held part to pose (a turn about the tool's axis) in t seconds, pressing press newtons
+   * along the tool. Over torque N·m means tight (screwing in: stops turning) or stuck (out: a fault).
+   */
+  | { kind: "screw_turn"; pose: Pose; t: number; torque: number; press: number; tight: boolean; object: string }
+  /** Hold still until the part is pulled harder than limit newtons, for at most timeout seconds. */
+  | { kind: "hand_over"; limit: number; timeout: number; object: string }
+  /** The operator guides the arm by hand. */
+  | { kind: "freedrive"; seconds: number }
+  /** Pressing straight down (the base's -z) with force newtons, compliant up and down at no more than v m/s, until force_off. */
+  | { kind: "force_on"; force: number; v: number }
+  | { kind: "force_off" };
 
 export interface Issue {
   step: number;
-  kind: "reach" | "limit" | "blocked" | "full" | "collision" | "payload" | "fit" | "fragile" | "machine" | "empty" | "signal" | "grip" | "loop" | "holding";
+  kind: "reach" | "limit" | "blocked" | "full" | "collision" | "payload" | "fit" | "fragile" | "machine" | "empty" | "signal" | "grip" | "loop" | "holding" | "safeguarding" | "force";
   detail: string;
 }
 
@@ -193,7 +257,12 @@ export interface Issue {
  * that simulation didn't follow moves things, so what comes after was checked for the other side only.
  * sim_decided: a condition was decided from what the simulator knows about the parts.
  */
-export type Note = "fragile_slow" | "speed_capped" | "loop_unrolled" | "branch_unchecked" | "rerouted" | "sim_decided" | "route_unmapped" | "blend_dropped" | "ends_holding";
+/**
+ * force_capped: a force or torque asked for was more than the arm's sensor allows, and was lowered.
+ * contact_check: the program has contact moves, which only the arm can confirm. freedrive_end: it
+ * ends with the arm wherever the operator left it.
+ */
+export type Note = "fragile_slow" | "speed_capped" | "loop_unrolled" | "branch_unchecked" | "rerouted" | "sim_decided" | "route_unmapped" | "blend_dropped" | "ends_holding" | "force_capped" | "contact_check" | "freedrive_end";
 
 export interface Program {
   segments: Segment[];
@@ -337,6 +406,15 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   const waypoints = new Map((currentCell().waypoints ?? []).map((w) => [w.name, w.at]));
   /** Positions the program itself remembered (save_waypoint), orientation and all. */
   const taught = new Map<string, Pose>();
+  /** Whether the last move until contact was simulated as touching; a contact condition reads it. */
+  let lastContact = false;
+  /** A contact condition reads the result on the arm, so contact moves keep it rather than check it. */
+  const storesContact = allSteps(plan.steps).some((x) => x.op === "if" && x.condition.type === "contact");
+  const collaborative = safeguardingOf(currentCell()) === "collaborative";
+  const capForce = (n: number) => {
+    if (n > forceCap()) notes.add("force_capped");
+    return Math.min(n, forceCap());
+  };
 
   let pose: Pose = options.from?.pose ?? HOME;
   let joints: Joints = options.from?.joints ?? HOME_JOINTS;
@@ -548,7 +626,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   };
 
   /** Makes one leg, recording what it does and anything it hits. False if it can't be reached. */
-  const go = (leg: Leg, contact?: { object: string; limit: number }): boolean => {
+  const go = (leg: Leg, contact?: { object: string; limit: number }, as?: (to: Pose, duration: number) => Command): boolean => {
     const { to } = leg;
     if (leg.linear && !leg.via && Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z) < 1e-4 && turnBetween(pose, to) < 1e-4) return true;
     const from = { pose, joints };
@@ -587,6 +665,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       segments.push({ kind: "movej", from: joints, to: c.joints, duration: prof.duration, ramp: prof.ramp, step });
       command = { kind: "movej", pose: to, joints: c.joints, v };
     }
+    // Contact and process moves are the same motion, written as their own guarded command.
+    if (as) command = as(to, segments[segments.length - 1].duration);
     commands.push(command);
     lastLeg = { from, leg, command, at: commands.length - 1 };
     pose = to;
@@ -1143,8 +1223,20 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     for (const leg of routes[chosen]) if (!go(leg)) return;
   };
 
-  const tracePoints = (shape: TraceShape, cx: number, cz: number, w: number, d: number): [number, number][] => {
+  const tracePoints = (shape: TraceShape, cx: number, cz: number, w: number, d: number, extra: { points_mm?: [number, number][]; turns?: number } = {}): [number, number][] => {
     if (shape === "line") return [[cx - w / 2, cz], [cx + w / 2, cz]];
+    if (shape === "path") return (extra.points_mm ?? []).map(([x, z]) => [cx + x / 1000, cz + z / 1000] as [number, number]);
+    if (shape === "spiral") {
+      // Outwards from the middle, 24 points a turn, to the size given.
+      const turns = extra.turns ?? 3;
+      const r = Math.min(w, d) / 2;
+      const n = Math.ceil(24 * turns);
+      return Array.from({ length: n + 1 }, (_, i) => {
+        const a = (i / 24) * 2 * Math.PI;
+        const rr = (r * i) / n;
+        return [cx + Math.cos(a) * rr, cz + Math.sin(a) * rr] as [number, number];
+      });
+    }
     if (shape === "circle") {
       const r = Math.min(w, d) / 2;
       return Array.from({ length: 25 }, (_, i) => [cx + Math.cos((i / 24) * 2 * Math.PI) * r, cz + Math.sin((i / 24) * 2 * Math.PI) * r] as [number, number]);
@@ -1393,6 +1485,68 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     return st && (st.kind === "bin" || st.kind === "machine") ? Math.max(loc.surface, stationWallTop(st)) : loc.surface;
   };
 
+  /** Where a move ends: as moveStep works it out. Null (and the issue raised) when there is no such place. */
+  const moveTarget = (s: Extract<Step, { op: "move" }>): Pose | null => {
+    if (s.by_mm) {
+      const [dx, dy, dz] = s.by_mm.map((v) => v / 1000);
+      let d: V3 = [dx, dy, dz];
+      if (s.frame === "tool") {
+        const { a, f } = axesOf(pose);
+        const y = cross3(a, f);
+        d = [0, 1, 2].map((i) => f[i] * dx + y[i] * dy + a[i] * dz) as V3;
+      }
+      return orientAs(pose.x + d[0], pose.y + d[1], pose.z + d[2], s, pose);
+    }
+    const loc = s.to ? LOCATION_BY_ID.get(s.to) : undefined;
+    const saved = s.to && !loc ? taught.get(s.to) : undefined;
+    if (loc) {
+      const slot = s.slot ?? 0;
+      const [x, z] = loc.slots > 1 && s.slot === undefined ? centreOf(loc.slotXZ) : loc.slotXZ[slot];
+      const tops = state.obstacles(holding ? [holding] : []).filter((o) => !o.beside && x > o.min[0] && x < o.max[0] && z > o.min[2] && z < o.max[2]).map((o) => o.max[1]);
+      return orientAs(x, Math.max(floorOf(loc.id), ...tops) + heldH() + (s.above_mm ?? 100) / 1000, z, s, null);
+    }
+    if (saved) return asksTurn(s) ? orientAs(saved.x, saved.y, saved.z, s, null) : saved;
+    const at = s.to ? waypoints.get(s.to) : s.xyz_mm ? (s.xyz_mm.map((v) => v / 1000) as [number, number, number]) : undefined;
+    if (!at) {
+      fail("reach", `there is no station or waypoint called ${s.to}`);
+      return null;
+    }
+    return orientAs(at[0], at[1], at[2], s, null);
+  };
+
+  /**
+   * How far along a straight line from here to `to` the tool, or what it holds, first comes within
+   * CONTACT_MARGIN of the cell (0 to 1), or null if it touches nothing on the way.
+   */
+  const contactAlong = (to: Pose): number | null => {
+    const obstacles = state.obstacles(holding ? [holding] : []);
+    const dist = Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z);
+    const samples = Math.max(2, Math.ceil(dist / 0.001));
+    const grow = (b: Aabb): Aabb => ({ min: b.min.map((v) => v - CONTACT_MARGIN) as V3, max: b.max.map((v) => v + CONTACT_MARGIN) as V3 });
+    for (let i = 1; i <= samples; i++) {
+      const t = i / samples;
+      const tip = lerpPose(pose, to, t);
+      const lead = grow(holding ? (plainHold(tip) && !tip.axes ? aabbAt([tip.x, heldCentreY(tip.y, heldH()), tip.z], held()!.kind, tip.yaw) : obbBounds(heldBox(tip))) : pointBox(tip));
+      if (lead.min[1] <= FLOOR_Y || obstacles.some((o) => overlaps(lead, o))) return (i - 1) / samples;
+    }
+    return null;
+  };
+
+  /** A straight crawl that stops on contact: where the simulation puts the contact, the arm must find it. */
+  const contactMove = (s: Extract<Step, { op: "move" }>) => {
+    const target = moveTarget(s);
+    if (!target) return;
+    const limit = capForce(s.until_contact_n!);
+    const at = contactAlong(target);
+    const stop = at === null ? target : lerpPose(pose, target, at);
+    const dist = Math.hypot(target.x - pose.x, target.y - pose.y, target.z - pose.z);
+    // On the arm it is allowed a little past where contact should come, never past the move's end.
+    const past = at === null ? target : lerpPose(pose, target, Math.min(1, at + (CONTACT_MARGIN + TOUCH_OVERSHOOT) / Math.max(dist, 1e-6)));
+    lastContact = at !== null;
+    notes.add("contact_check");
+    go({ to: stop, linear: true }, { object: holding ?? "", limit }, () => ({ kind: "contact", pose: past, limit, expect: lastContact, store: storesContact }));
+  };
+
   /** Where a move goes: over a station, to a remembered or named position, to a point, or this far from where it is. */
   const moveStep = (s: Extract<Step, { op: "move" }>) => {
     if (s.by_mm) {
@@ -1517,9 +1671,250 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     state.drop(obj.id, [...lands, ...(rest.turn ?? quatFromYawAngle(rest.yaw))]);
   };
 
+  /** Slides a part along its station to another slot, the closed gripper (or the vacuum plate's edge) pushing it. */
+  const push = (s: Extract<Step, { op: "push" }>) => {
+    const obj = s.object ? state.get(s.object) : next(s.select ?? {});
+    if (!obj) return fail("empty", "nothing like that to push");
+    const loc = LOCATION_BY_ID.get(obj.location);
+    if (!loc) return fail("blocked", `${obj.id} is lying loose, not on a station`);
+    if (loc.io) return fail("blocked", `${obj.id} is on a running belt`);
+    if (loc.kind === "bin" || loc.kind === "machine") return fail("blocked", `${obj.id} is inside ${loc.label}, with no room to push it`);
+    if (holding) return fail("holding", "the gripper must be empty to push");
+    if (obj.layer > 0 || !state.isTopmost(obj.id)) return fail("blocked", `${obj.id} is in a stack: only a part standing alone on the surface can be pushed`);
+    commands.push({ kind: "comment", text: `${pad(step)} PUSH ${obj.id}` });
+    const [x0, z0] = loc.slotXZ[obj.slot];
+    let to = s.to_slot;
+    if (to === undefined) {
+      const [bx, bz] = (s.by_mm ?? [0, 0]).map((v) => v / 1000);
+      const near = loc.slotXZ.map(([x, z], i) => [Math.hypot(x - (x0 + bx), z - (z0 + bz)), i] as const).sort((a, b) => a[0] - b[0])[0];
+      if (!near || near[0] > 0.03) return fail("blocked", `there is no spot on ${loc.label} there to push ${obj.id} to`);
+      to = near[1];
+    }
+    if (to >= loc.slots) return fail("blocked", `${loc.label} has no slot ${to + 1}`);
+    if (to === obj.slot) return;
+    if (state.stack(loc.id, to).length) return fail("blocked", `slot ${to + 1} of ${loc.label} isn't empty`);
+    const [x1, z1] = loc.slotXZ[to];
+    const dist = Math.hypot(x1 - x0, z1 - z0);
+    const d: V3 = [(x1 - x0) / dist, 0, (z1 - z0) / dist];
+    const box = state.aabb(obj.id);
+    const k = kindOf(obj.kind);
+    // Nothing else may be in the part's way along the surface.
+    for (let t = 0; t <= dist + 1e-9; t += 0.01) {
+      const swept: Aabb = { min: [box.min[0] + d[0] * t, box.min[1], box.min[2] + d[2] * t], max: [box.max[0] + d[0] * t, box.max[1], box.max[2] + d[2] * t] };
+      const other = [...state.objects.values()].find((o) => o.id !== obj.id && o.location !== "floor" && overlaps(swept, state.aabb(o.id)));
+      if (other) return fail("blocked", `${other.id} is in the way`);
+    }
+    const friction = PUSH_FRICTION * k.kg * G;
+    const limit = Math.round(capForce(s.force_n ?? Math.max(15, 3 * friction)));
+    if (friction > limit) return fail("force", `pushing ${obj.id} takes about ${Math.round(friction)} N, more than the ${Math.round(limit)} N allowed`);
+    // The fingers' outer face square to the push; only what reaches below the part's top pushes it.
+    const yaw = Math.atan2(d[0], d[2]);
+    const y = loc.surface + PUSH_LOW;
+    const probe: Pose = { x: 0, y, z: 0, yaw };
+    const low = gripperBoxes(currentArm(), probe, 0).filter((b) => b.min[1] < box.max[1] - 0.005);
+    if (!low.length) return fail("blocked", `${obj.id} is too low for the gripper to push`);
+    const lead = Math.max(...low.flatMap((b) => [b.min[0] * d[0] + b.min[2] * d[2], b.max[0] * d[0] + b.max[2] * d[2], b.min[0] * d[0] + b.max[2] * d[2], b.max[0] * d[0] + b.min[2] * d[2]]));
+    const half = (Math.abs(d[0]) * (box.max[0] - box.min[0]) + Math.abs(d[2]) * (box.max[2] - box.min[2])) / 2;
+    const back = half + lead + PUSH_GAP;
+    const start: Pose = { x: x0 - d[0] * back, y, z: z0 - d[2] * back, yaw };
+    const end: Pose = { x: x1 - d[0] * (half + lead), y, z: z1 - d[2] * (half + lead), yaw };
+    if (!carryTo(start.x, start.z, yaw, box.max[1] + CLEARANCE)) return;
+    if (currentArm().gripper.kind === "fingers") grip();
+    if (!moveL(start, true)) return;
+    const fromPose = pose;
+    const ok = go({ to: end, linear: true, ignore: [obj.id], v: PUSH_SPEED }, undefined, () => ({ kind: "push", pose: end, limit, object: obj.id }));
+    if (!ok) return;
+    const line = segments.pop() as Extract<Segment, { kind: "movel" }>;
+    segments.push({ kind: "push", from: fromPose, to: end, object: obj.id, gap: PUSH_GAP, location: loc.id, slot: to, duration: line.duration, ramp: line.ramp, step });
+    state.move(obj.id, loc.id, to, 0, obj.yaw ?? 0, obj.turn);
+    moveL({ ...pose, y: box.max[1] + CLEARANCE }, true, [obj.id]);
+    if (currentArm().gripper.kind === "fingers") release();
+  };
+
+  /** Where the held part would sit at a station spot, the usual hold only. Null (issue raised) when it can't go there. */
+  const seatOf = (location: string, slot: number | undefined, what: string): { x: number; y: number; z: number; target: { slot: number; layer: number }; top: number } | null => {
+    const loc = LOCATION_BY_ID.get(location)!;
+    const obj = held();
+    if (!obj) {
+      fail("holding", `there is nothing in the gripper to ${what}`);
+      return null;
+    }
+    if (!loc.accepts.includes(obj.kind)) {
+      fail("fit", `${obj.kind} does not belong on ${loc.label}`);
+      return null;
+    }
+    if (loc.kind === "bin") {
+      fail("fit", `nothing is ${what === "insert" ? "inserted" : "screwed"} into a bin`);
+      return null;
+    }
+    if (!plainHold(pose)) {
+      fail("blocked", `to ${what} a part it must be held by its top, upright`);
+      return null;
+    }
+    const off = state.objects.get(obj.id)!;
+    state.objects.delete(obj.id);
+    const target = state.chooseSlot(location, slot);
+    const under = target && state.top(location, target.slot);
+    const landing = target && state.centreOn(location, target.slot, target.layer, obj.kind);
+    state.objects.set(obj.id, off);
+    if (!target) {
+      fail("full", `${loc.label} has no room left`);
+      return null;
+    }
+    if (under?.fragile) {
+      fail("fragile", `slot ${target.slot + 1} has a fragile box on top`);
+      return null;
+    }
+    const [x, y, z] = landing!;
+    return { x, y, z, target, top: y + kindOf(obj.kind).h / 2 };
+  };
+
+  /** Lets the part go where it now sits, and backs off. */
+  const letGo = (location: string, target: { slot: number; layer: number }, yaw: number, backoff?: number) => {
+    const obj = held()!;
+    segments.push({ kind: "release", object: obj.id, location, ...target, ...(yaw ? { yaw } : {}), duration: GRIP_TIME, step });
+    commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
+    state.move(obj.id, location, target.slot, target.layer, yaw);
+    holding = null;
+    grasp = null;
+    if (backoff) {
+      // Straight back along the tool from wherever the arm stopped: on the arm, tight can come before the last turn.
+      go({ to: { ...pose, y: pose.y + backoff }, linear: true, ignore: [obj.id] }, undefined, () => ({ kind: "raw", text: `movel(pose_trans(get_actual_tcp_pose(), p[0, 0, ${(-backoff).toFixed(3)}, 0, 0, 0]), a=a_lin, v=${APPROACH_SPEED.toFixed(3)})  # straight back off the part` }));
+    }
+    moveL({ ...pose, y: Math.max(pose.y, state.aabb(obj.id).max[1] + CLEARANCE) }, true, [obj.id]);
+  };
+
+  /** Presses the held part into a fixture: down at approach speed to depth above its seat, then the rest under force. */
+  const insert = (s: Extract<Step, { op: "insert" }>) => {
+    commands.push({ kind: "comment", text: `${pad(step)} INSERT ${holding} -> ${LOCATION_BY_ID.get(s.location)!.label}` });
+    const seat = seatOf(s.location, s.slot, "insert");
+    if (!seat) return;
+    const obj = held()!;
+    const force = capForce(obj.fragile ? Math.min(s.force_n, 2 * TOUCH_FRAGILE_N) : s.force_n);
+    const yaw = pose.yaw;
+    const rest: Pose = { x: seat.x, y: seat.top - ARM.grip, z: seat.z, yaw };
+    const depth = s.depth_mm / 1000;
+    if (!carryTo(seat.x, seat.z, yaw, rest.y + depth + CLEARANCE)) return;
+    if (!moveL({ ...rest, y: rest.y + depth }, true)) return;
+    notes.add("contact_check");
+    if (!go({ to: rest, linear: true, slow: true }, { object: obj.id, limit: force }, () => ({ kind: "insert", pose: rest, force, spiral: s.spiral_mm / 1000, object: obj.id }))) return;
+    letGo(s.location, seat.target, yaw);
+  };
+
+  /** A turn of wrist 3 through angle (anticlockwise from above when positive) in chunks, with a new grip between them. */
+  const screwTurns = (obj: ObjectState, angle: number, rise: number, torque: number, tightens: boolean): boolean => {
+    const n = Math.max(1, Math.ceil(Math.abs(angle) / SCREW_CHUNK - 1e-9));
+    const chunk = angle / n;
+    const press = tightens ? Math.min(SCREW_PRESS_N, forceCap() / 2) : 0;
+    if (tightens) commands.push({ kind: "raw", text: "sc_tight = False" });
+    for (let i = 0; i < n; i++) {
+      if (i > 0) {
+        if (tightens) commands.push({ kind: "when", expr: "not sc_tight", note: "not yet tight: take a new grip and turn on" });
+        // Let go, turn back with the gripper open, grip again: the part stays where it is.
+        const id = holding;
+        const keep = grasp;
+        holding = null;
+        commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME });
+        const before = joints;
+        if (!go({ to: turnPose(pose, [0, 1, 0], -chunk), linear: true, ignore: [obj.id] })) return false;
+        const back = segments.pop()!;
+        segments.push({ kind: "regrip", object: obj.id, from: before, to: joints, duration: back.duration + 2 * GRIP_TIME, step });
+        commands.push({ kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME });
+        holding = id;
+        grasp = keep;
+      }
+      const to = { ...turnPose(pose, [0, 1, 0], chunk), y: pose.y + rise / n };
+      if (!go({ to, linear: true }, undefined, (at, duration) => ({ kind: "screw_turn", pose: at, t: Math.max(duration, Math.abs(chunk) / SCREW_SPEED), torque, press, tight: tightens, object: obj.id }))) return false;
+      if (i > 0 && tightens) commands.push({ kind: "end" });
+    }
+    return true;
+  };
+
+  /** Screws the held part down onto a station spot (in), or unscrews one and holds it (out). */
+  const screw = (s: Extract<Step, { op: "screw" }>) => {
+    const torque = Math.min(s.torque_nm, torqueCap());
+    if (s.torque_nm > torqueCap()) notes.add("force_capped");
+    const length = (s.turns * s.pitch_mm) / 1000;
+    const angle = s.turns * 2 * Math.PI;
+    notes.add("contact_check");
+    if (s.direction === "in") {
+      commands.push({ kind: "comment", text: `${pad(step)} SCREW ${holding} -> ${LOCATION_BY_ID.get(s.location!)!.label}` });
+      const seat = seatOf(s.location!, s.slot, "screw");
+      if (!seat) return;
+      const obj = held()!;
+      const rest: Pose = { x: seat.x, y: seat.top - ARM.grip, z: seat.z, yaw: pose.yaw };
+      // The thread starts length above the seat: touch down on it there, then turn clockwise (seen from above) down to the seat.
+      const start = { ...rest, y: rest.y + length };
+      if (!carryTo(seat.x, seat.z, rest.yaw, start.y + CLEARANCE)) return;
+      if (!moveL({ ...start, y: start.y + TOUCH_FROM }, true)) return;
+      if (!moveL(start, true, [], { object: obj.id, limit: touchLimit(Boolean(obj.fragile)) })) return;
+      if (!screwTurns(obj, -angle, -length, torque, true)) return;
+      letGo(s.location!, seat.target, wrap(pose.yaw), SCREW_BACKOFF);
+      return;
+    }
+    const obj = s.object ? state.get(s.object) : next(s.select ?? {});
+    if (!obj) return fail("empty", "nothing like that to unscrew");
+    commands.push({ kind: "comment", text: `${pad(step)} UNSCREW ${obj.id}` });
+    if (!LOCATION_BY_ID.has(obj.location)) return fail("blocked", `${obj.id} is lying loose, not on a station`);
+    if (obj.turn) return fail("blocked", `${obj.id} isn't upright`);
+    if (!state.isTopmost(obj.id)) return fail("blocked", `${obj.id} has something on top`);
+    const k = kindOf(obj.kind);
+    if (k.kg > PAYLOAD_KG) return fail("payload", `${obj.id} weighs ${k.kg} kg`);
+    const g = currentArm().gripper;
+    if (g.kind === "fingers" && k.d > g.open + 1e-6) return fail("grip", `${obj.id} is ${Math.round(k.d * 1000)} mm across and the fingers open ${Math.round(g.open * 1000)} mm`);
+    const [x, y, z] = state.centre(obj.id);
+    const yaw = obj.yaw ?? 0;
+    const top = y + k.h / 2;
+    if (!carryTo(x, z, yaw, top + CLEARANCE)) return;
+    if (!moveL({ x, y: top - ARM.grip, z, yaw }, true, [obj.id])) return;
+    segments.push({ kind: "grip", object: obj.id, duration: GRIP_TIME, step });
+    commands.push({ kind: "ft_zero" }, { kind: "gripper", close: true }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(obj.kind));
+    holding = obj.id;
+    grasp = { p: [0, 0, k.h / 2 - ARM.grip], q: quatMul(quatInv(toolQuat(pose)), quatFromYawAngle(yaw)), top: true };
+    // Anticlockwise, rising with the thread; past the torque limit it is stuck.
+    if (!screwTurns(obj, angle, length, torque, false)) return;
+    const lift = Math.min(safeY(), pose.y + k.h + CLEARANCE);
+    if (pose.y < lift - 1e-3) moveL({ ...pose, y: lift }, false);
+  };
+
+  /** Brings the held part to a person and lets go when they take it. Only where people work beside the running arm. */
+  const handOver = (s: Extract<Step, { op: "hand_over" }>) => {
+    const obj = held();
+    commands.push({ kind: "comment", text: `${pad(step)} HAND OVER ${holding}` });
+    if (!obj) return fail("holding", "there is nothing in the gripper to hand over");
+    if (!collaborative) return fail("safeguarding", "a hand-over needs a collaborative cell, where people may be beside the running arm");
+    const saved = s.to ? taught.get(s.to) : undefined;
+    const at = saved ? [saved.x, saved.y, saved.z] : s.to ? waypoints.get(s.to) : s.xyz_mm ? s.xyz_mm.map((v) => v / 1000) : handoverAt();
+    if (!at) return fail("reach", `there is no waypoint called ${s.to}`);
+    commands.push({ kind: "popup", text: `Hand-over: the arm will bring ${obj.id} to you. Press OK, then take it from the gripper once it stops`, blocking: true });
+    segments.push({ kind: "wait", duration: 1, step });
+    const usual = planSpeed;
+    planSpeed = Math.min(planSpeed, HANDOVER_SPEED);
+    const ok = carryTo(at[0], at[2], pose.yaw, at[1]) && (pose.y <= at[1] + 1e-3 || moveL({ ...pose, y: at[1] }, true));
+    planSpeed = usual;
+    if (!ok) return;
+    commands.push({ kind: "hand_over", limit: s.pull_n, timeout: s.timeout_s, object: obj.id });
+    commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
+    segments.push({ kind: "handover", object: obj.id, duration: 2 + GRIP_TIME, step });
+    state.objects.delete(obj.id);
+    holding = null;
+    grasp = null;
+    notes.add("contact_check");
+    moveL({ ...pose, y: pose.y + 0.1 }, true);
+  };
+
+  /** The operator guides the arm by hand; the program ends there. */
+  const freedrive = (s: Extract<Step, { op: "freedrive" }>) => {
+    commands.push({ kind: "comment", text: `${pad(step)} FREEDRIVE` });
+    if (!collaborative) return fail("safeguarding", "guiding the arm by hand needs a collaborative cell; in a guarded cell use the pendant's freedrive button");
+    commands.push({ kind: "freedrive", seconds: s.seconds });
+    segments.push({ kind: "wait", duration: s.seconds, step });
+    notes.add("freedrive_end");
+  };
+
   const exec = (s: Step): void => {
     // A plan checked against another cell can name stations this one lacks.
-    const named = s.op === "place" || s.op === "throw" ? [s.location] : s.op === "trace" || s.op === "swap" ? [s.station] : s.op === "palletize" ? [s.from, s.to] : [];
+    const named = s.op === "place" || s.op === "throw" || s.op === "insert" ? [s.location] : s.op === "screw" && s.location ? [s.location] : s.op === "trace" || s.op === "swap" ? [s.station] : s.op === "palletize" ? [s.from, s.to] : [];
     for (const id of named) if (id && !LOCATION_BY_ID.has(id)) return fail("reach", `there is no station called ${id}`);
     if (s.op === "home") {
       home();
@@ -1566,7 +1961,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
         topSpeed = Math.max(topSpeed, planSpeed);
         if (s.speed_mm_s > speedCap) notes.add("speed_capped");
       }
-      moveStep(s);
+      if (s.until_contact_n) contactMove(s);
+      else moveStep(s);
       planSpeed = usual;
       if (s.blend_mm && !failed()) blendLast(s.blend_mm, since);
     } else if (s.op === "rotate") {
@@ -1659,24 +2055,53 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       // Over whatever is on the station, the tool (or the part it holds) this far above it.
       const tops = [...state.objects.values()].filter((o) => o.location === s.station && o.id !== holding).map((o) => state.aabb(o.id).max[1]);
       const y = Math.max(loc.surface, ...tops) + (s.height_mm !== undefined ? s.height_mm / 1000 : TRACE_HEIGHT) + (holding ? heldH() - ARM.grip : 0);
-      const pts = tracePoints(s.shape, st.center[0], st.center[1], w, d);
+      const pts = tracePoints(s.shape, st.center[0], st.center[1], w, d, s);
       const v = Math.min(s.speed_mm_s !== undefined ? s.speed_mm_s / 1000 : TRACE_SPEED, planSpeed);
       const on = [...state.objects.values()].filter((o) => o.location === s.station).map((o) => o.id);
-      if (!carryTo(pts[0][0], pts[0][1], 0, y + CLEARANCE)) return;
-      if (!moveL({ x: pts[0][0], y, z: pts[0][1], yaw: 0 }, true, on)) return;
+      const press = s.press_n ? capForce(s.press_n) : 0;
+      // Leaning back from the way it is going, the tip ahead of the wrist: one pose per stretch of the path.
+      const lean = (s.tilt_deg ?? 0) * DEG;
+      // Leaning, the gripper's far edge dips below the tip: lift the tip so its lowest corner keeps the trace's height.
+      // Pressed onto the surface: simulated at that height; on the arm, force mode takes it down onto the surface and follows it.
+      const corners = gripperBoxes(currentArm(), { x: 0, y: 0, z: 0, yaw: 0 }, holding ? across() : currentArm().gripper.open).flatMap((b) =>
+        [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [i & 1 ? b.max[0] : b.min[0], i & 2 ? b.max[1] : b.min[1], i & 4 ? b.max[2] : b.min[2]]),
+      );
+      const dip = lean ? Math.max(0, ...corners.map(([cx, cy, cz]) => Math.hypot(cx, cz) * Math.sin(lean) - cy * Math.cos(lean))) : 0;
+      const at = y + dip;
+      const along = (x: number, z: number, dx: number, dz: number): Pose => {
+        if (!lean) return { x, y: at, z, yaw: 0 };
+        const n = Math.hypot(dx, dz) || 1;
+        const [ux, uz] = [dx / n, dz / n];
+        return poseWith(x, at, z, [ux * Math.sin(lean), -Math.cos(lean), uz * Math.sin(lean)], [-uz, 0, ux]);
+      };
+      const first = along(pts[0][0], pts[0][1], pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+      if (!carryTo(first.x, first.z, first.yaw, at + CLEARANCE, first.axes)) return;
+      if (!moveL({ ...first, y: at }, true, on)) return;
+      if (press) {
+        notes.add("contact_check");
+        commands.push({ kind: "force_on", force: press, v: TOUCH_SPEED });
+      }
       for (let n = 0; n < (s.passes ?? 1); n++) {
         if (out !== null) {
           commands.push({ kind: "set_out", pin: out, name: s.signal!, value: true });
           segments.push({ kind: "io", signal: s.signal!, value: true, wait: false, duration: 0.05, step });
         }
         const route = n % 2 ? [...pts].reverse() : pts;
-        for (const [x, z] of route.slice(1)) if (!go({ to: { x, y, z, yaw: 0 }, linear: true, v, ignore: on, bead: true })) return;
+        for (let i = 1; i < route.length; i++) {
+          const [x, z] = route[i];
+          const [px, pz] = route[i - 1];
+          const there = along(x, z, x - px, z - pz);
+          // A corner: turn into the new heading where the tool stands, then carry on.
+          if (lean && turnBetween(pose, there) > 1e-3 && !go({ to: { ...there, x: pose.x, y: pose.y, z: pose.z }, linear: true, ignore: on })) return;
+          if (!go({ to: there, linear: true, v, ignore: on, bead: true })) return;
+        }
         if (out !== null) {
           commands.push({ kind: "set_out", pin: out, name: s.signal!, value: false });
           segments.push({ kind: "io", signal: s.signal!, value: false, wait: false, duration: 0.05, step });
         }
       }
-      moveL({ ...pose, y: y + CLEARANCE }, true, on);
+      if (press) commands.push({ kind: "force_off" });
+      moveL({ ...pose, y: Math.max(y, at) + CLEARANCE }, true, on);
     } else if (s.op === "palletize") {
       const to = LOCATION_BY_ID.get(s.to)!;
       const layers = Math.min(to.max_layers, s.layers ?? to.max_layers);
@@ -1709,28 +2134,48 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
         if (p !== null) anyLoop(s.body, { pin: p, name: s.until.signal!, value: (s.until.is !== false) !== Boolean(s.until.not) });
       } else anyLoop(s.body);
     } else if (s.op === "if") {
-      if (s.condition.type !== "input") {
+      if (s.condition.type !== "input" && s.condition.type !== "contact") {
         run(holds(s.condition) ? s.then : s.else ?? [], false);
         return;
       }
-      // Read on the controller when the program runs. Simulation follows the "then" side and tries the other.
-      const p = pin(s.condition.signal!, "in");
-      if (p === null) return;
-      commands.push({ kind: "if", pin: p, name: s.condition.signal!, value: (s.condition.is !== false) !== Boolean(s.condition.not) });
+      // Read on the controller when the program runs. Simulation follows the side it expects (an input
+      // reads as asked; contact as simulated) and tries the other; the export reads it for real.
+      let main = s.then;
+      let otherSide = s.else ?? [];
+      if (s.condition.type === "input") {
+        const p = pin(s.condition.signal!, "in");
+        if (p === null) return;
+        commands.push({ kind: "if", pin: p, name: s.condition.signal!, value: (s.condition.is !== false) !== Boolean(s.condition.not) });
+      } else {
+        const touched = lastContact !== Boolean(s.condition.not);
+        if (!touched) [main, otherSide] = [otherSide, main];
+        // The side simulated comes first in the script, so it reads the contact the way the simulation found it.
+        commands.push({ kind: "when", expr: lastContact ? "last_contact" : "not last_contact", note: lastContact ? "touched, as simulated" : "touched nothing, as simulated" });
+      }
       const fork = snapshot();
       const wasSilent = silent;
       silent = true;
       const mark = () => `${state.signature()}#${holding}`;
       const cmdsAt = commands.length;
-      run(s.else ?? [], false);
+      run(otherSide, false);
       const other = commands.splice(cmdsAt);
       const otherEnd = mark();
       restore(fork);
       silent = wasSilent;
-      run(s.then, false);
+      run(main, false);
       if (other.length) commands.push({ kind: "else" }, ...other);
       commands.push({ kind: "end" });
       if (otherEnd !== mark()) notes.add("branch_unchecked");
+    } else if (s.op === "push") {
+      push(s);
+    } else if (s.op === "insert") {
+      insert(s);
+    } else if (s.op === "screw") {
+      screw(s);
+    } else if (s.op === "hand_over") {
+      handOver(s);
+    } else if (s.op === "freedrive") {
+      freedrive(s);
     } else if (s.op === "throw") {
       throwIt(s);
     } else if (s.op === "toss") {
@@ -1853,11 +2298,14 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
 
 /** Where the arm is at the end of a program, to start the next one from: the joints as they really are, turns and all. */
 export function endOf(program: Program, from: Joints = HOME_JOINTS): { pose: Pose; joints: Joints } | undefined {
+  // Guided by hand at the end: only the arm knows where it is.
+  if (program.notes.includes("freedrive_end")) return undefined;
   let at: { pose: Pose; joints: Joints } | undefined;
   let joints = from;
   for (const seg of program.segments) {
     if (seg.kind === "movej") at = { pose: forward(seg.to), joints: (joints = seg.to) };
-    else if (seg.kind === "movel" || seg.kind === "touchdown" || seg.kind === "movec") {
+    else if (seg.kind === "regrip") at = { pose: forward(seg.to), joints: (joints = seg.to) };
+    else if (seg.kind === "movel" || seg.kind === "touchdown" || seg.kind === "movec" || seg.kind === "push") {
       const q = solveIK(seg.to, joints);
       const turned = q && nearestTurn(q, joints);
       if (!turned) return undefined;
@@ -1889,6 +2337,8 @@ export function describeIssue(issue: Issue): string {
     grip: `Step ${n}: ${issue.detail}. A vacuum gripper could take it by the top.`,
     loop: `Step ${n}: ${issue.detail}.`,
     holding: `Step ${n}: ${issue.detail}.`,
+    safeguarding: `Step ${n}: ${issue.detail}.`,
+    force: `Step ${n}: ${issue.detail}.`,
   };
   return text[issue.kind];
 }
