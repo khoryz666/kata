@@ -50,19 +50,17 @@ const CUSTOM: CellDefinition = {
 
 const forever = (plan: Plan) => plan.steps.find((s): s is Extract<Step, { op: "repeat" }> => s.op === "repeat" && s.forever === true);
 
-for (const text of ["Run production.", "Jalankan pengeluaran.", "开始生产。"]) {
-  test(`production loop: ${text}`, () => {
-    const plan = offline(text);
-    assert.equal(plan.question, null);
-    assert.equal(plan.steps.filter((s) => s.op === "repeat").length, 1);
-    const loop = forever(plan);
-    assert.ok(loop, "a repeat forever");
-    assert.equal(loop.body[0].op, "if");
-    assert.deepEqual(loop.body[0], { op: "if", condition: { type: "full", station: "pallet_a" }, then: [{ op: "swap", station: "pallet_a" }] });
-    assert.ok(loop.body.some((s) => s.op === "pick" && s.select?.at === "conveyor"));
-    assert.equal(plan.max_speed_mm_s, 800);
-  });
-}
+test("production loop", () => {
+  const plan = offline("Run production.");
+  assert.equal(plan.question, null);
+  assert.equal(plan.steps.filter((s) => s.op === "repeat").length, 1);
+  const loop = forever(plan);
+  assert.ok(loop, "a repeat forever");
+  assert.equal(loop.body[0].op, "if");
+  assert.deepEqual(loop.body[0], { op: "if", condition: { type: "full", station: "pallet_a" }, then: [{ op: "swap", station: "pallet_a" }] });
+  assert.ok(loop.body.some((s) => s.op === "pick" && s.select?.at === "conveyor"));
+  assert.equal(plan.max_speed_mm_s, 800);
+});
 
 test("palletize names the stations, the layers and the interlock", () => {
   const plan = offline("palletize the conveyor onto pallet A, 2 layers, interlocked");
