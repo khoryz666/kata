@@ -3,12 +3,12 @@
 // moves), so a move's time is a trapezoid, not distance ÷ speed. The Studio's
 // clock, its animation and the exported URScript all use these numbers.
 
-/** Linear (TCP) acceleration, m/s². */
-export const LIN_ACCEL = 0.8;
+/** Linear (TCP) acceleration, m/s²: brisk for production, within what every e-Series arm does with its rated payload. */
+export const LIN_ACCEL = 1.5;
 /** Joint acceleration, rad/s². */
-export const JOINT_ACCEL = 1.2;
-/** Joint speed for movej, rad/s, and while carrying something fragile. */
-export const JOINT_SPEED = 1.05;
+export const JOINT_ACCEL = 2.5;
+/** Joint speed for movej, rad/s (the UR10e's base and shoulder top out near 2.1), and while carrying something fragile. */
+export const JOINT_SPEED = 2.0;
 export const JOINT_SPEED_SLOW = 0.5;
 /** TCP speeds, m/s: the last few centimetres of an approach, carrying something fragile, and a force touchdown. */
 export const APPROACH_SPEED = 0.15;
