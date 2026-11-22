@@ -11,9 +11,9 @@ export const JOINT_ACCEL = 2.5;
 export const JOINT_SPEED = 2.0;
 export const JOINT_SPEED_SLOW = 0.5;
 /** TCP speeds, m/s: the last few centimetres of an approach, carrying something fragile, and a force touchdown. */
-export const APPROACH_SPEED = 0.15;
+export const APPROACH_SPEED = 0.25;
 export const FRAGILE_SPEED = 0.25;
-export const TOUCH_SPEED = 0.02;
+export const TOUCH_SPEED = 0.03;
 /** How fast the tool may turn in a straight move, rad/s (about 45°/s), and how quickly it gets there, rad/s². */
 export const ROT_SPEED = 0.8;
 export const ROT_ACCEL = 1.6;
