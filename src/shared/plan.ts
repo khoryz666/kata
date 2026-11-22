@@ -278,7 +278,8 @@ export interface PlanRequest {
   issues?: string[];
 }
 
-export const SPEED_LIMITS = { min: 50, max: 1000, default: 500 } as const;
+/** Plans run at the cell's top speed unless they ask for slower; the cell's safeguarding caps it (collaborative: 250). */
+export const SPEED_LIMITS = { min: 50, max: 1000, default: 1000 } as const;
 export const MACHINE_SECONDS = { min: 1, max: 20, default: 4 } as const;
 /** How deep repeat / if may nest, and how many steps a plan may hold in all. */
 export const MAX_DEPTH = 5;

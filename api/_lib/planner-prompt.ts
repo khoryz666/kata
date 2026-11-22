@@ -94,7 +94,7 @@ RULES
 - Damaged parts belong in a bin if the cell has one. For a plain move, leave damaged ones out unless named, and say so.
 - "Stack N high" = N per slot. If the operator names a colour or kind in the plural ("the red boxes", "all the billets"), move every one of them not already at the destination, unless they give a number; "the red box" or "a billet" is one.
 - Questions about the cell: answer in "reply" from the scene, no steps, "question" null.
-- max_speed_mm_s: 500 by default, 250 for slow, careful or people nearby, up to 1000 only when asked to go fast.
+- max_speed_mm_s: 1000 by default (the cell's safeguarding caps it: a collaborative cell runs at 250 whatever you ask), 250 for slow, careful or people nearby, 500 for "not too fast". Approaches, touchdowns and fragile parts are slowed automatically.
 - If the instruction is truly ambiguous or impossible, return no steps and one short clarifying question in "question". Otherwise "question" is null. Prefer acting on a sensible reading over asking.
 - A plan may end holding a part when the operator wants it held ("hold it there"): don't add a place they didn't ask for. {"op":"home"} still ends the plan.
 - Flipping needs room around the part. If the simulator reports a part can't be flipped where it is, move it somewhere with more room first (a table nearer the robot), then flip it.

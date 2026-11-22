@@ -7,7 +7,7 @@
 // gets a JSON answer; there are no sessions and no server-sent stream, so GET and DELETE are 405.
 // Works for clients on 2025-03-26 to 2025-11-25 (initialize handshake) and on 2026-07-28 (none).
 
-import { validatePlan, type Plan } from "../../src/shared/plan.js";
+import { SPEED_LIMITS, validatePlan, type Plan } from "../../src/shared/plan.js";
 import { BENCH_CELL, CellState, DEFAULT_CELL, loadCell, validateCell, type CellDefinition } from "../../src/studio/cell.js";
 import { buildProgram, describeIssue, type Program } from "../../src/studio/motion.js";
 import { planRows, programNotes } from "../../src/studio/plantext.js";
@@ -182,7 +182,7 @@ const PLAN_INPUT = {
   properties: {
     cell_id: CELL_ID,
     steps: { type: "array", items: { type: "object" }, description: "The plan's steps, in the step language from planning_guide (each has an \"op\")." },
-    max_speed_mm_s: { type: "integer", minimum: 50, maximum: 1000, description: "Tool speed limit, mm/s (default 500; the cell's safeguarding may cap it lower)." },
+    max_speed_mm_s: { type: "integer", minimum: 50, maximum: 1000, description: "Tool speed limit, mm/s (default: the cell's top speed, 1000, which a collaborative cell caps at 250). Ask for 250 for careful or slow work." },
   },
   required: ["cell_id", "steps"],
   additionalProperties: false,
@@ -229,7 +229,7 @@ interface Simulated {
 
 function simulate(def: CellDefinition, args: Record<string, unknown>): Simulated {
   if (!Array.isArray(args.steps)) throw new ToolError("steps must be an array of steps (see planning_guide).");
-  const raw = { reply: "", question: null, steps: args.steps, max_speed_mm_s: typeof args.max_speed_mm_s === "number" ? args.max_speed_mm_s : 500 };
+  const raw = { reply: "", question: null, steps: args.steps, max_speed_mm_s: typeof args.max_speed_mm_s === "number" ? args.max_speed_mm_s : SPEED_LIMITS.default };
   return inCell(def, () => {
     const start = CellState.initial();
     const plan = validatePlan(raw, start.describe(), "ai");
@@ -352,7 +352,7 @@ const TOOLS: Tool[] = [
         if (cell.def !== DEFAULT_CELL) throw new ToolError("Programs for a built-in cell can only be saved for the demo cell; use a cell from your workspace.");
       }
       if (typeof args.instruction !== "string" || !args.instruction.trim()) throw new ToolError("instruction is required: say what the program does.");
-      const plan = { reply: "", question: null, steps: args.steps, max_speed_mm_s: typeof args.max_speed_mm_s === "number" ? args.max_speed_mm_s : 500 };
+      const plan = { reply: "", question: null, steps: args.steps, max_speed_mm_s: typeof args.max_speed_mm_s === "number" ? args.max_speed_mm_s : SPEED_LIMITS.default };
       const { status, body } = await store.save(caller.userId, { orgId, cellId: cell.orgId ? cell.id : null, instruction: args.instruction, plan });
       if (status === 403) throw new ToolError("Only owners and operators of the workspace can save programs.");
       if (status !== 201) throw new ToolError(`Kata didn't save it: ${String(body.error)}${body.detail ? ` (${typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)})` : ""}.`);

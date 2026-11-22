@@ -160,7 +160,7 @@ test("save_program saves for approval in the cell's workspace, and says when it 
 
   // The demo cell goes to the user's only workspace, with no cell id.
   await call("save_program", { cell_id: "demo", instruction: "Red to A", steps: [{ op: "home" }] }, deps(store));
-  assert.deepEqual(store.saved[1], { orgId: ORG, cellId: null, instruction: "Red to A", plan: { reply: "", question: null, steps: [{ op: "home" }], max_speed_mm_s: 500 } });
+  assert.deepEqual(store.saved[1], { orgId: ORG, cellId: null, instruction: "Red to A", plan: { reply: "", question: null, steps: [{ op: "home" }], max_speed_mm_s: 1000 } });
 
   const viewer = fakeStore({ save: async () => ({ status: 403, body: { error: "forbidden" } }) });
   const refused = await call("save_program", { cell_id: CELL.id, instruction: "x", steps: [{ op: "home" }] }, deps(viewer));
