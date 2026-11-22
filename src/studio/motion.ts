@@ -34,6 +34,8 @@ export const TOUCH_FRAGILE_N = 8;
 export const TOUCH_OVERSHOOT = 0.01;
 /** A touchdown crawls only the last this-many metres; the approach above it runs at approach speed. */
 export const TOUCH_FROM = 0.015;
+/** An approach slows down only for its last this-many metres. */
+const APPROACH_ZONE = 0.08;
 /** A part dropped into a bin is let go with its underside this far over the walls, m. */
 const DROP_CLEAR = 0.05;
 /** Lift after gripping, before weighing, m. */
@@ -528,6 +530,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     /** Distance: metres for a line, radians of the slowest joint for a joint move. */
     travel: number;
     points: [number, number, number][];
+    /** A joint move: the most the fingertip travels per radian of the joint that moves furthest, m/rad. */
+    lever?: number;
   }
 
   /** Follows one leg from a pose without committing to it. */
@@ -599,13 +603,18 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     if (!target) return { reachable: false, limit: Boolean(sol), hits, joints: from.joints, travel: 0, points };
     const dq = jointDistance(from.joints, target);
     const samples = Math.max(4, Math.ceil(dq / 0.05));
+    // movej turns every joint in step, so the fingertip's speed is the lead joint's speed times this lever.
+    let lever = 0;
+    let prev = forward(from.joints);
     for (let i = 1; i <= samples; i++) {
       const q = lerpJoints(from.joints, target, i / samples);
       const p = forward(q);
       hits ||= touches(p, q, obstacles);
       if (i % 2 === 0 || i === samples) points.push([p.x, p.y, p.z]);
+      if (dq > 1e-9) lever = Math.max(lever, Math.hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z) / (dq / samples));
+      prev = p;
     }
-    return { reachable: true, hits, joints: target, travel: dq, points };
+    return { reachable: true, hits, joints: target, travel: dq, points, lever };
   };
 
   /** The last leg made, so its corner can be rounded into the next one (blendLast). */
@@ -658,9 +667,11 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       // When turning takes longer than the line, the move is given that long, so the turn is as slow as simulated.
       command = { kind: "movel", pose: to, v, ...(prof !== line ? { t: Math.ceil(prof.duration * 100) / 100 } : {}) };
     } else {
-      // movej sets joint speed, not TCP speed. With the tool about 70% of the reach out, this keeps the
-      // tool near the plan's speed limit; fragile loads get UR's slower joint speed on top.
-      const v = Math.min(gentle() ? JOINT_SPEED_SLOW : JOINT_SPEED, speed() / (0.7 * REACH));
+      // movej sets joint speed, not TCP speed: the fastest the joints may turn with the fingertip never
+      // over the plan's speed anywhere along this move (its lever, sampled), and no faster than the
+      // joints' own limit; fragile loads get UR's slower joint speed on top.
+      const lever = Math.max(c.lever ?? 0, 0.05 * REACH);
+      const v = Math.min(gentle() ? JOINT_SPEED_SLOW : JOINT_SPEED, speed() / lever);
       const prof = trapezoid(c.travel, v, JOINT_ACCEL);
       segments.push({ kind: "movej", from: joints, to: c.joints, duration: prof.duration, ramp: prof.ramp, step });
       command = { kind: "movej", pose: to, joints: c.joints, v };
@@ -688,7 +699,18 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     else notes.add("blend_dropped");
   };
 
-  const moveL = (to: Pose, slow: boolean, ignore: string[] = [], contact?: { object: string; limit: number }) => go({ to, linear: true, slow, ignore }, contact);
+  /**
+   * A straight move. slow: an approach, at approach speed only for its last APPROACH_ZONE; anything
+   * further is covered first at the plan's speed, along the same line.
+   */
+  const moveL = (to: Pose, slow: boolean, ignore: string[] = [], contact?: { object: string; limit: number }) => {
+    const dist = Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z);
+    if (slow && !contact && dist > APPROACH_ZONE + 0.02 && turnBetween(pose, to) < 1e-6) {
+      const near = lerpPose(pose, to, 1 - APPROACH_ZONE / dist);
+      if (!go({ to: near, linear: true, ignore })) return false;
+    }
+    return go({ to, linear: true, slow, ignore }, contact);
+  };
   const moveJ = (to: Pose) => go({ to, linear: false });
 
   /** Whether every leg of a route can be reached without touching anything. */
