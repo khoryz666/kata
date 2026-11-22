@@ -67,6 +67,8 @@ function tag(text: string, tone: "warn" | "bad" | "info"): CSS2DObject {
 export class CellScene {
   /** The arm on the pedestal; setCell() swaps it when a cell needs another model. */
   robot = new RobotModel();
+  /** The arm being drawn: the previous one stays up until a swapped-in arm's mesh has loaded. */
+  private shownRobot = this.robot;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly labels = new CSS2DRenderer();
   private readonly scene = new THREE.Scene();
@@ -281,9 +283,19 @@ export class CellScene {
 
   /** Puts the arm in use on the pedestal and frames it: a UR3e cell is a bench, not a room. */
   private swapArm(): void {
-    this.world.remove(this.robot.root);
-    this.robot = new RobotModel(currentArm());
-    this.world.add(this.robot.root);
+    // An arm still loading from an earlier swap is dropped; the one on screen stays until the new one is ready.
+    if (this.robot !== this.shownRobot) this.world.remove(this.robot.root);
+    const next = new RobotModel(currentArm());
+    this.robot = next;
+    next.root.visible = false;
+    this.world.add(next.root);
+    const show = () => {
+      if (this.robot !== next) return; // a later swap took over
+      this.world.remove(this.shownRobot.root);
+      this.shownRobot = next;
+      next.root.visible = true;
+    };
+    void next.ready.then(show, show);
     this.showNotice();
     // Reach 0.5 (UR3e) and 1.3 (UR10e) are the two framings drawn by hand; others lie on the line between.
     const t = (currentArm().reach - 0.5) / 0.8;

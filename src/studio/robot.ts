@@ -16,6 +16,20 @@ const ACCENT = new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.4,
 const SHELL = new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.38, metalness: 0.15 });
 const CAP = new THREE.MeshStandardMaterial({ color: 0x6fb1e0, roughness: 0.38, metalness: 0.15 });
 
+// One download per mesh file for the page's lifetime: switching cells builds a new arm, and
+// fetching ~1 MB again each time left the arm invisible (only the gripper showing) until it arrived.
+const meshes = new Map<string, Promise<THREE.Group>>();
+function loadMesh(url: string): Promise<THREE.Group> {
+  let scene = meshes.get(url);
+  if (!scene) {
+    scene = new GLTFLoader().loadAsync(url).then((gltf) => gltf.scene);
+    // A failed load is not kept, so a later arm can try again.
+    scene.catch(() => meshes.delete(url));
+    meshes.set(url, scene);
+  }
+  return scene;
+}
+
 function place(obj: THREE.Object3D, xyz: [number, number, number], rpy: [number, number, number]): THREE.Object3D {
   obj.position.set(...xyz);
   obj.rotation.set(rpy[0], rpy[1], rpy[2], "ZYX");
@@ -73,11 +87,12 @@ export class RobotModel {
     tool0.add(this.tip);
 
     const visual = arm.visual;
-    this.ready = new GLTFLoader()
-      .loadAsync(arm.mesh)
-      .then((gltf) => {
+    this.ready = loadMesh(arm.mesh)
+      .then((template) => {
+        // Each arm gets its own copy of the nodes; geometry and materials are shared.
+        const copy = template.clone(true);
         for (const name of Object.keys(visual)) {
-          const link = gltf.scene.getObjectByName(name);
+          const link = copy.getObjectByName(name);
           const mount = this.mounts.get(name);
           const offset = visual[name];
           if (!link || !mount) continue;
