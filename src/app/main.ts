@@ -8,6 +8,7 @@ import { db } from "./supabase.ts";
 import { hasAccess, takeNext } from "./access.ts";
 import { createOrgView, noAccessView, setPasswordView, signInView } from "./views/auth.ts";
 import { cellsView } from "./views/cells.ts";
+import { consentView } from "./views/consent.ts";
 import { leaveProgram, programView } from "./views/program.ts";
 import { robotsView } from "./views/robots.ts";
 import { runsView } from "./views/runs.ts";
@@ -47,6 +48,12 @@ async function boot(): Promise<void> {
   if (app.user.user_metadata?.password_set !== true) {
     tabs.hidden = true;
     return setPasswordView(view, app.user.email ?? "", () => void boot());
+  }
+  // Connecting Claude to Kata (Supabase's OAuth server sends people here): approve or deny it.
+  const authorization = location.pathname === "/oauth/consent" ? new URLSearchParams(location.search).get("authorization_id") : null;
+  if (authorization) {
+    tabs.hidden = true;
+    return consentView(view, authorization);
   }
   // Came from a locked page such as the Studio: go back there.
   const next = takeNext();
