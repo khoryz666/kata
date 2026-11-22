@@ -4,6 +4,9 @@
   "functions": {
     "api/plan.ts": {
       "maxDuration": 30
+    },
+    "api/mcp.ts": {
+      "maxDuration": 30
     }
   },
   "headers": [
@@ -24,6 +27,10 @@
     }
   ],
   "rewrites": [
+    { "source": "/mcp", "destination": "/api/mcp" },
+    { "source": "/.well-known/oauth-protected-resource", "destination": "/api/oauth-protected-resource" },
+    { "source": "/.well-known/oauth-protected-resource/mcp", "destination": "/api/oauth-protected-resource" },
+    { "source": "/oauth/consent", "destination": "/app" },
     {
       "source": "/demo",
       "destination": "/studio"
