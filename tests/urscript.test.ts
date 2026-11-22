@@ -26,8 +26,9 @@ test("moves print their own speed, and the header accelerations come from the pr
   assert.ok(script.includes(`a_joint = ${JOINT_ACCEL}`));
   const movel = commands.find((c): c is Extract<Command, { kind: "movel" }> => c.kind === "movel")!;
   const movej = commands.find((c): c is Extract<Command, { kind: "movej" }> => c.kind === "movej")!;
-  assert.ok(script.includes(`, a=a_lin, v=${movel.v.toFixed(3)})`));
-  assert.ok(script.includes(`, a=a_joint, v=${movej.v.toFixed(3)})`));
+  // A move may round its corner into the next (r=).
+  assert.ok(script.includes(`, a=a_lin, v=${movel.v.toFixed(3)}`));
+  assert.ok(script.includes(`, a=a_joint, v=${movej.v.toFixed(3)}`));
 });
 
 test("the program starts with the gripper alone as payload, and a pick adds the part", () => {

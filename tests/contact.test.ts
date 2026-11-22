@@ -114,7 +114,7 @@ test("screwing in turns wrist 3 a third of a turn at a time, taking a new grip b
   assert.equal((script.match(/if not sc_tight:/g) ?? []).length, 8);
   assert.equal(program.segments.filter((s) => s.kind === "regrip").length, 8);
   // Let go and back off straight along the tool, wherever tight came.
-  assert.match(script, /movel\(pose_trans\(get_actual_tcp_pose\(\), p\[0, 0, -0\.050, 0, 0, 0\]\), a=a_lin, v=0\.150\)/);
+  assert.match(script, /movel\(pose_trans\(get_actual_tcp_pose\(\), p\[0, 0, -0\.050, 0, 0, 0\]\), a=a_lin, v=0\.250\)/);
   assert.ok(Number.isFinite(maxLinearSpeed(script)));
 });
 
@@ -162,7 +162,7 @@ test("freedrive ends the plan, behind a blocking popup, and the next program doe
 test("a trace can follow points or a spiral, lean back from the way it goes, and press on the surface", () => {
   const { program, script } = run(DEFAULT_CELL, [{ op: "trace", station: "pallet_a", shape: "path", points_mm: [[-100, 0], [100, 0], [100, 100]], tilt_deg: 20, press_n: 10 }]);
   clean(program);
-  assert.match(script, /force_mode\(p\[0, 0, 0, 0, 0, 0\], \[0, 0, 1, 0, 0, 0\], \[0, 0, -10\.0, 0, 0, 0\], 2, \[0\.1, 0\.1, 0\.020,/);
+  assert.match(script, /force_mode\(p\[0, 0, 0, 0, 0, 0\], \[0, 0, 1, 0, 0, 0\], \[0, 0, -10\.0, 0, 0, 0\], 2, \[0\.1, 0\.1, 0\.030,/);
   assert.match(script, /end_force_mode\(\)/);
   const beads = program.segments.filter((s) => s.kind === "movel" && s.bead);
   assert.equal(beads.length, 2);
