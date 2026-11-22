@@ -33,9 +33,13 @@ export const TOUCH_FRAGILE_N = 8;
 /** How far past the expected surface a touchdown may go before giving up, m. */
 export const TOUCH_OVERSHOOT = 0.01;
 /** A touchdown crawls only the last this-many metres; the approach above it runs at approach speed. */
-export const TOUCH_FROM = 0.015;
+export const TOUCH_FROM = 0.01;
 /** An approach slows down only for its last this-many metres. */
-const APPROACH_ZONE = 0.08;
+const APPROACH_ZONE = 0.04;
+/** Coming down during the swing must clear everything by this much more than an ordinary move, m. */
+const LOW_MARGIN = 0.03;
+/** The most a carry rounds each corner between its moves (lift, swing, come down), m. */
+const CARRY_BLEND = 0.05;
 /** A part dropped into a bin is let go with its underside this far over the walls, m. */
 const DROP_CLEAR = 0.05;
 /** Lift after gripping, before weighing, m. */
@@ -304,6 +308,14 @@ interface Leg {
   via?: V3;
   /** Checked as rounding the corner at its end by up to this much, m. */
   blend?: number;
+  /** Checked with everything this much bigger, m: room to spare. */
+  margin?: number;
+  /**
+   * A move through open air that the program makes on its own (lifting, carrying, coming down
+   * to an approach, backing away, going home): the corner between two in a row is rounded, so
+   * the arm doesn't stop there, wherever the rounded path still clears everything.
+   */
+  free?: boolean;
   bead?: boolean;
 }
 
@@ -538,7 +550,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   const check = (from: { pose: Pose; joints: Joints }, leg: Leg): Checked => {
     const near = state.obstacles([...(leg.ignore ?? []), ...(holding ? [holding] : [])]);
     // A rounded corner strays up to the blend radius from it, so everything counts as that much bigger.
-    const b = leg.blend ?? 0;
+    const b = Math.max(leg.blend ?? 0, leg.margin ?? 0);
     const obstacles = b ? near.map((o) => ({ ...o, min: [o.min[0] - b, o.min[1] - b, o.min[2] - b] as V3, max: [o.max[0] + b, o.max[1] + b, o.max[2] + b] as V3 })) : near;
     const points: [number, number, number][] = [];
     let hits = false;
@@ -618,7 +630,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
   };
 
   /** The last leg made, so its corner can be rounded into the next one (blendLast). */
-  let lastLeg: { from: { pose: Pose; joints: Joints }; leg: Leg; command: Command; at: number } | null = null;
+  let lastLeg: { from: { pose: Pose; joints: Joints }; leg: Leg; command: Command; at: number; seg: number } | null = null;
 
   /** How fast the tool may turn: no point of the gripper or of what it holds faster than the plan's speed. */
   const turnSpeed = () => {
@@ -679,7 +691,9 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     // Contact and process moves are the same motion, written as their own guarded command.
     if (as) command = as(to, segments[segments.length - 1].duration);
     commands.push(command);
-    lastLeg = { from, leg, command, at: commands.length - 1 };
+    const made = { from, leg, command, at: commands.length - 1, seg: segments.length - 1 };
+    if (leg.free && lastLeg?.leg.free && lastLeg.at === made.at - 1 && lastLeg.seg === made.seg - 1) roundCorner(lastLeg, made);
+    lastLeg = made;
     pose = to;
     joints = c.joints;
     actions++;
@@ -707,7 +721,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     const dist = Math.hypot(to.x - pose.x, to.y - pose.y, to.z - pose.z);
     if (slow && !contact && dist > APPROACH_ZONE + 0.02 && turnBetween(pose, to) < 1e-6) {
       const near = lerpPose(pose, to, 1 - APPROACH_ZONE / dist);
-      if (!go({ to: near, linear: true, ignore })) return false;
+      if (!go({ to: near, linear: true, ignore, free: true })) return false;
     }
     return go({ to, linear: true, slow, ignore }, contact);
   };
@@ -813,18 +827,58 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
       ...(Math.abs(turn) > 0.6 ? [by(turn), by(turn - Math.sign(turn) * 2 * Math.PI)] : []),
       [...rise(homeward), { to: { ...HOME, y: Math.max(homeward, HOME.y) }, linear: false }, { to: there(x, Math.max(homeward, minY), z), linear: false }],
     ];
-    // The same ways again, coming down on the last leg instead of arriving high: far out, a
-    // smaller arm can't hold the height it carried at closer in.
-    for (const legs of [...routes]) {
+    // Each way, first coming down during the swing, as a production program does, where that clears
+    // everything with room to spare; then arriving high to come straight down. Last, the same ways
+    // coming down on the last leg with no more than the usual room: far out, a smaller arm can't
+    // hold the height it carried at closer in.
+    const low = (legs: Leg[], margin?: number): Leg[] | null => {
       const last = legs[legs.length - 1];
-      if (last.to.y > minY + 1e-3) routes.push([...legs.slice(0, -1), { to: there(x, minY, z), linear: false }]);
-    }
+      return last.to.y > minY + 1e-3 ? [...legs.slice(0, -1), { to: there(x, minY, z), linear: false, ...(margin ? { margin } : {}) }] : null;
+    };
+    const tries: { legs: Leg[]; base: number }[] = [];
+    routes.forEach((legs, base) => {
+      const down = low(legs, LOW_MARGIN);
+      if (down) tries.push({ legs: down, base });
+      tries.push({ legs, base });
+    });
+    routes.forEach((legs, base) => {
+      const down = low(legs);
+      if (down) tries.push({ legs: down, base });
+    });
     const usual = local < full - 0.02 ? 1 : 0;
-    let chosen = routes.findIndex(clean);
-    if (chosen > usual) notes.add("rerouted");
+    let chosen = tries.findIndex((t) => clean(t.legs));
+    if (chosen >= 0 && tries[chosen].base > usual) notes.add("rerouted");
     // Nothing clean: the usual way if it can be reached, else any way that can, so the collision is what gets reported.
-    if (chosen < 0) chosen = reachable(routes[usual]) ? usual : Math.max(usual, routes.findIndex(reachable));
-    return routes[chosen].every((leg) => go(leg));
+    if (chosen < 0) {
+      const at = tries.findIndex((t) => t.base === usual && !t.legs[t.legs.length - 1].margin);
+      chosen = reachable(tries[at].legs) ? at : Math.max(at, tries.findIndex((t) => reachable(t.legs)));
+    }
+    return carry(tries[chosen].legs);
+  };
+
+  /**
+   * Makes a carry's moves, rounding each corner between them (lift into swing, swing into coming
+   * down) where the rounded path still clears everything by the blend radius: the arm keeps moving
+   * instead of stopping at each one. Each corner takes at most 40% of either move, so blends never overlap.
+   */
+  const carry = (legs: Leg[]): boolean => legs.every((leg) => go({ ...leg, free: true }));
+
+  const roundCorner = (a: { from: { pose: Pose; joints: Joints }; leg: Leg; at: number; seg: number }, b: { from: { pose: Pose; joints: Joints }; leg: Leg; at: number; seg: number }) => {
+    const ca = commands[a.at];
+    const sa = segments[a.seg];
+    const sb = segments[b.seg];
+    if (ca.kind !== "movel" && ca.kind !== "movej") return;
+    if (!("ramp" in sa) || !("ramp" in sb)) return;
+    const len = (f: Pose, t: Pose) => Math.hypot(t.x - f.x, t.y - f.y, t.z - f.z);
+    const r = Math.min(CARRY_BLEND, 0.4 * len(a.from.pose, a.leg.to), 0.4 * len(b.from.pose, b.leg.to));
+    if (r < 0.01) return;
+    const ok = [check(a.from, { ...a.leg, blend: r }), check(b.from, { ...b.leg, blend: r })].every((c) => c.reachable && !c.hits);
+    if (!ok) return;
+    ca.r = r;
+    // It no longer stops at the corner: the slowing down into it and the speeding up out of it overlap.
+    const saved = Math.min(sa.ramp, sb.ramp);
+    sa.duration -= saved;
+    sa.ramp = Math.min(sa.ramp, sa.duration / 2);
   };
 
   const pin = (name: string, dir: "in" | "out"): number | null => {
@@ -915,7 +969,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     commands.push(payloadCommand(obj.kind, grasp.p));
     // Straight up until the part's underside clears its own top, before swinging away.
     const lift = Math.min(safeY(), tip.y + ext[1] + CLEARANCE);
-    if (pose.y < lift - 1e-3) moveL({ ...pose, y: lift }, false);
+    if (pose.y < lift - 1e-3) go({ to: { ...pose, y: lift }, linear: true, free: true });
     return !failed();
   };
 
@@ -1123,7 +1177,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     commands.push(payloadCommand(obj.kind));
     // Straight up clear of its neighbours before swinging away.
     const lift = Math.min(safeY(), top + k.h + CLEARANCE);
-    if (pose.y < lift - 1e-3) moveL({ ...pose, y: lift }, false);
+    if (pose.y < lift - 1e-3) go({ to: { ...pose, y: lift }, linear: true, free: true });
     return !failed();
   };
 
@@ -1184,8 +1238,8 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     commands.push({ kind: "gripper", close: false }, { kind: "sleep", seconds: GRIP_TIME }, payloadCommand(null));
     state.move(obj.id, location, target.slot, target.layer, yaw);
     holding = null;
-    // The fingers start around the box they just let go of.
-    moveL({ x, y: top + CLEARANCE, z, yaw }, true, [obj.id]);
+    // The fingers start around the box they just let go of: up and away at the usual speed.
+    go({ to: { x, y: top + CLEARANCE, z, yaw }, linear: true, ignore: [obj.id], free: true });
     return !failed();
   };
 
@@ -1242,7 +1296,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     let chosen = routes.findIndex(clean);
     if (chosen === 2) notes.add("rerouted");
     if (chosen < 0) chosen = reachable(full) ? 1 : Math.max(0, routes.findIndex(reachable));
-    for (const leg of routes[chosen]) if (!go(leg)) return;
+    for (const leg of routes[chosen]) if (!go({ ...leg, free: true })) return;
   };
 
   const tracePoints = (shape: TraceShape, cx: number, cz: number, w: number, d: number, extra: { points_mm?: [number, number][]; turns?: number } = {}): [number, number][] => {
@@ -1896,7 +1950,7 @@ export function buildProgram(plan: Plan, start: CellState, options: BuildOptions
     // Anticlockwise, rising with the thread; past the torque limit it is stuck.
     if (!screwTurns(obj, angle, length, torque, false)) return;
     const lift = Math.min(safeY(), pose.y + k.h + CLEARANCE);
-    if (pose.y < lift - 1e-3) moveL({ ...pose, y: lift }, false);
+    if (pose.y < lift - 1e-3) go({ to: { ...pose, y: lift }, linear: true, free: true });
   };
 
   /** Brings the held part to a person and lets go when they take it. Only where people work beside the running arm. */
