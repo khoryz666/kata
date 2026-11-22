@@ -1,11 +1,11 @@
 import { SAFEGUARDING, currentCell, safeguardingOf } from "./cell.ts";
-import { ARM, currentArm, rotationVector } from "./kinematics.ts";
+import { ARM, REACH, currentArm, rotationVector } from "./kinematics.ts";
 import type { Joints, Pose, V3 } from "./kinematics.ts";
 
 /** A Studio direction in the controller's base frame. */
 const toBase = (v: V3): V3 => [-v[0], v[2], v[1]];
 import { HOME_JOINTS, INSERT_SPEED, PUSH_SPEED, TOUCH_OVERSHOOT, WEIGH_TOLERANCE, payloadCommand, type Command, type Program } from "./motion.ts";
-import { JOINT_ACCEL, JOINT_SPEED, LIN_ACCEL, TOUCH_SPEED } from "./profile.ts";
+import { JOINT_ACCEL, JOINT_SPEED_SLOW, LIN_ACCEL, TOUCH_SPEED } from "./profile.ts";
 
 /**
  * The bridge sets this input register before a run when the controller is URSim, which
@@ -91,6 +91,16 @@ function movesNext(commands: Command[], i: number): boolean {
     return k === "movel" || k === "movej" || k === "movec";
   }
   return false;
+}
+
+/**
+ * How fast the joints turn on the first move home. It starts wherever the arm was left, which the
+ * Studio didn't simulate, so the fingertip is assumed as far out as it can be: the cell's
+ * safeguarding speed limit holds even then. Never faster than UR's careful joint speed.
+ */
+function startJointSpeed(): number {
+  const cap = SAFEGUARDING[safeguardingOf(currentCell())].maxSpeed / 1000;
+  return Math.min(JOINT_SPEED_SLOW, cap / (REACH + ARM.tool));
 }
 
 /** A digital input compared with the value that is being waited or tested for. */
@@ -260,7 +270,7 @@ export function toURScript(program: Program, meta: ScriptMeta): string {
     `  home = ${urJoints(HOME_JOINTS)}`,
     `  a_lin = ${LIN_ACCEL}  # m/s^2`,
     `  a_joint = ${JOINT_ACCEL}  # rad/s^2`,
-    `  v_joint = ${JOINT_SPEED}  # rad/s`,
+    `  v_joint = ${startJointSpeed().toFixed(3)}  # rad/s: the first move home starts from wherever the arm is, so slow enough for the cell's speed limit even at full reach`,
     ...counters.map((name) => `  global c_${name} = 0`),
     "",
     "",
