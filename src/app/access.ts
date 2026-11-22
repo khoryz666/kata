@@ -36,3 +36,30 @@ export function signInError(message: string): string {
     ? "That email isn't on the Kata access list. Ask Seventh Axis to add it."
     : message;
 }
+
+const CONSENT_KEY = "sa_consent";
+/** An OAuth authorization lasts 10 minutes (Supabase), so a remembered one is kept no longer. */
+const CONSENT_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Connecting Claude: remember the consent page across a sign-in, which may come back in another
+ * tab (the emailed link), where sessionStorage is empty.
+ */
+export function rememberConsent(url: string): void {
+  try {
+    localStorage.setItem(CONSENT_KEY, JSON.stringify({ url, at: Date.now() }));
+  } catch {
+    // they start connecting again from Claude
+  }
+}
+
+export function takeConsent(): string | null {
+  try {
+    const raw = localStorage.getItem(CONSENT_KEY);
+    localStorage.removeItem(CONSENT_KEY);
+    const { url, at } = JSON.parse(raw ?? "null") ?? {};
+    return typeof url === "string" && url.startsWith("/oauth/consent?") && Date.now() - at < CONSENT_TTL_MS ? url : null;
+  } catch {
+    return null;
+  }
+}

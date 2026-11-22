@@ -5,7 +5,7 @@ import { h, toast } from "./dom.ts";
 import { watch } from "./live.ts";
 import { app, chooseOrg, loadOrgs } from "./state.ts";
 import { db } from "./supabase.ts";
-import { hasAccess, takeNext } from "./access.ts";
+import { hasAccess, rememberConsent, takeConsent, takeNext } from "./access.ts";
 import { createOrgView, noAccessView, setPasswordView, signInView } from "./views/auth.ts";
 import { cellsView } from "./views/cells.ts";
 import { consentView } from "./views/consent.ts";
@@ -39,7 +39,11 @@ async function boot(): Promise<void> {
   if (location.search.includes("code=")) history.replaceState(null, "", `/app${location.hash}`);
   app.user = data.session?.user ?? null;
   tabs.hidden = userBox.hidden = !app.user;
-  if (!app.user) return signInView(view, () => void boot());
+  const authorization = location.pathname === "/oauth/consent" ? new URLSearchParams(location.search).get("authorization_id") : null;
+  if (!app.user) {
+    if (authorization) rememberConsent(location.pathname + location.search);
+    return signInView(view, () => void boot());
+  }
   if (!(await hasAccess())) {
     tabs.hidden = true;
     return noAccessView(view, app.user.email ?? "This email", () => void signOut());
@@ -50,11 +54,14 @@ async function boot(): Promise<void> {
     return setPasswordView(view, app.user.email ?? "", () => void boot());
   }
   // Connecting Claude to Kata (Supabase's OAuth server sends people here): approve or deny it.
-  const authorization = location.pathname === "/oauth/consent" ? new URLSearchParams(location.search).get("authorization_id") : null;
   if (authorization) {
+    takeConsent();
     tabs.hidden = true;
     return consentView(view, authorization);
   }
+  // Signed in to connect Claude, and the sign-in came back somewhere else: carry on connecting.
+  const consent = takeConsent();
+  if (consent) return location.replace(consent);
   // Came from a locked page such as the Studio: go back there.
   const next = takeNext();
   if (next) return location.replace(next);
