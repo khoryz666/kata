@@ -219,7 +219,7 @@ function askCode(panel: HTMLElement, factorId: string, setup: HTMLElement | null
   return new Promise((resolve, reject) => {
     const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, "aria-label": "6-digit code", placeholder: "123456" });
     const problem = h("p", { class: "issues", hidden: true });
-    const verify = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Verify");
+    const verify = h("button", { type: "submit", class: "btn btn--small btn--primary" }, "Verify");
     const cancel = h("button", { type: "button", class: "linklike" }, "Cancel");
     cancel.addEventListener("click", () => {
       panel.replaceChildren();
@@ -304,7 +304,7 @@ function addForm(): HTMLFormElement {
   const note = h("input", { type: "text", maxlength: 200, placeholder: "e.g. pilot customer, Saanvi (design)" });
   const products = checks(["kata"]);
   const invite = h("input", { type: "checkbox", checked: true });
-  const button = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Give access");
+  const button = h("button", { type: "submit", class: "btn btn--small btn--primary" }, "Give access");
   return h(
     "form",
     {

@@ -24,7 +24,7 @@ export async function consentView(root: HTMLElement, authorizationId: string): P
     if (result.error || !result.data) throw new Error(result.error?.message ?? "Couldn't record that. Try connecting again.");
     location.replace(result.data.redirect_url);
   };
-  const allow = h("button", { type: "button", class: "btn btn--signal btn--block" }, `Allow ${data.client.name}`);
+  const allow = h("button", { type: "button", class: "btn btn--primary btn--block" }, `Allow ${data.client.name}`);
   const deny = h("button", { type: "button", class: "btn btn--outline btn--block" }, "Deny");
   allow.addEventListener("click", () => void busy(allow, "Connecting…", decide(true)).catch((e: Error) => toast(e.message, "bad")));
   deny.addEventListener("click", () => void busy(deny, "Cancelling…", decide(false)).catch((e: Error) => toast(e.message, "bad")));

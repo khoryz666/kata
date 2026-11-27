@@ -1,7 +1,6 @@
 import { busy, field, h, toast } from "../dom.ts";
 import { signInError } from "../access.ts";
 import { db } from "../supabase.ts";
-import { initReeded } from "../../site/reeded.ts";
 
 /** Passwords: long beats clever. Supabase enforces the same minimum (Auth settings). */
 export const MIN_PASSWORD = 12;
@@ -17,7 +16,7 @@ export function signInView(root: HTMLElement, done: () => void): void {
 
   const passwordStep = () => {
     const password = h("input", { type: "password", required: true, autocomplete: "current-password", maxlength: 200 });
-    const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Sign in");
+    const button = h("button", { type: "submit", class: "btn btn--primary btn--block" }, "Sign in");
     const firstTime = h("button", { type: "button", class: "linklike" }, "First time here, or forgot your password? Get a code by email");
     firstTime.addEventListener("click", () => codeStep());
     panel.replaceChildren(
@@ -46,7 +45,7 @@ export function signInView(root: HTMLElement, done: () => void): void {
   };
 
   const codeStep = () => {
-    const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Email me a code");
+    const button = h("button", { type: "submit", class: "btn btn--primary btn--block" }, "Email me a code");
     const back = h("button", { type: "button", class: "linklike" }, "I have a password: sign in");
     back.addEventListener("click", () => passwordStep());
     panel.replaceChildren(
@@ -74,7 +73,7 @@ export function signInView(root: HTMLElement, done: () => void): void {
 
   const verifyStep = () => {
     const code = h("input", { type: "text", required: true, inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6,10}", maxlength: 10, placeholder: "12345678" });
-    const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Continue");
+    const button = h("button", { type: "submit", class: "btn btn--primary btn--block" }, "Continue");
     const again = h("button", { type: "button", class: "linklike" }, "Use a different email or send a new code");
     again.addEventListener("click", () => codeStep());
     panel.replaceChildren(
@@ -108,9 +107,9 @@ export function signInView(root: HTMLElement, done: () => void): void {
       { class: "auth-split" },
       h(
         "figure",
-        { class: "auth__art", "data-reeded": "left", style: "--reed-w: 58%" },
+        { class: "auth__art" },
         h("img", { src: "/img/hero-1600.webp", srcset: "/img/hero-800.webp 800w, /img/hero-1600.webp 1600w", sizes: "50vw", alt: "" }),
-        h("figcaption", {}, h("span", { class: "eyebrow" }, "Kata"), h("strong", {}, "Say the word. Watch it move.")),
+        h("figcaption", {}, "Every program is planned in plain language, checked in a digital twin and signed off by a named person before it runs."),
       ),
       h(
         "section",
@@ -123,7 +122,6 @@ export function signInView(root: HTMLElement, done: () => void): void {
       ),
     ),
   );
-  initReeded();
 }
 
 /**
@@ -133,7 +131,7 @@ export function signInView(root: HTMLElement, done: () => void): void {
 export function setPasswordView(root: HTMLElement, email: string, done: () => void): void {
   const password = h("input", { type: "password", required: true, autocomplete: "new-password", minlength: MIN_PASSWORD, maxlength: 200 });
   const again = h("input", { type: "password", required: true, autocomplete: "new-password", minlength: MIN_PASSWORD, maxlength: 200 });
-  const button = h("button", { type: "submit", class: "btn btn--signal btn--block" }, "Save password");
+  const button = h("button", { type: "submit", class: "btn btn--primary btn--block" }, "Save password");
   root.replaceChildren(
     h(
       "section",
@@ -169,7 +167,7 @@ export function setPasswordView(root: HTMLElement, email: string, done: () => vo
 
 export function createOrgView(root: HTMLElement, done: () => void): void {
   const name = h("input", { type: "text", required: true, maxlength: 120, placeholder: "e.g. Syarikat Contoh Sdn Bhd" });
-  const button = h("button", { type: "submit", class: "btn btn--signal" }, "Create workspace");
+  const button = h("button", { type: "submit", class: "btn btn--primary" }, "Create workspace");
   root.replaceChildren(
     h(
       "section",
@@ -211,7 +209,7 @@ export function noAccessView(root: HTMLElement, email: string, signOut: () => vo
       h(
         "div",
         { class: "auth__form" },
-        h("a", { class: "btn btn--signal btn--block", href: "https://seventh-axis.vercel.app/book" }, "Ask for access"),
+        h("a", { class: "btn btn--primary btn--block", href: "https://seventh-axis.vercel.app/book" }, "Ask for access"),
         h("button", { type: "button", class: "btn btn--outline btn--block", onclick: signOut }, "Sign out"),
       ),
     ),

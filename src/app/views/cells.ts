@@ -73,7 +73,7 @@ export async function cellsView(root: HTMLElement, editId?: string): Promise<voi
       h("header", { class: "app-page__head" }, h("h1", {}, "Cells"), h("p", {}, "A cell is the layout around one robot: where the conveyors, pallets, bins, tables and machines are, and what starts on them.")),
       h("div", { class: "cards" }, ...(rows.length ? rows : [h("p", { class: "empty" }, "No cells yet. Programs use the Studio's demo cell until you add one.")])),
       canOperate()
-        ? h("div", { class: "row" }, h("a", { class: "btn btn--small btn--signal", href: "#/cells/new" }, "New cell"), h("a", { class: "btn btn--small btn--outline", href: "#/cells/new?from=demo" }, "Start from the demo cell"))
+        ? h("div", { class: "row" }, h("a", { class: "btn btn--small btn--primary", href: "#/cells/new" }, "New cell"), h("a", { class: "btn btn--small btn--outline", href: "#/cells/new?from=demo" }, "Start from the demo cell"))
         : h("p", { class: "muted" }, "Viewers can look but not edit cells."),
     ),
   );
@@ -245,7 +245,7 @@ async function editor(root: HTMLElement, id: string | null, draft?: CellDefiniti
     disabled: !editable,
     placeholder: 'e.g. "Add a pallet on the left and a table with 6 billets in front", "use a UR5e with fingers" or "add a part called bracket, 80 x 40 x 120 mm, 0.5 kg"',
   });
-  const sayBtn = h("button", { type: "submit", class: "btn btn--small btn--signal", disabled: !editable }, "Change the cell");
+  const sayBtn = h("button", { type: "submit", class: "btn btn--small btn--primary", disabled: !editable }, "Change the cell");
   const sayOut = h("div", { class: "describe__out" });
   const showReport = (r: Report) =>
     sayOut.replaceChildren(
@@ -386,7 +386,7 @@ async function editor(root: HTMLElement, id: string | null, draft?: CellDefiniti
     renderScanner();
   });
   renderScanner();
-  const saveBtn = h("button", { type: "button", class: "btn btn--small btn--signal" }, existing ? "Save changes" : "Save cell");
+  const saveBtn = h("button", { type: "button", class: "btn btn--small btn--primary" }, existing ? "Save changes" : "Save cell");
   const robotPick = h("select", { "aria-label": "Robot to measure with" });
 
   // Measuring with the live robot.

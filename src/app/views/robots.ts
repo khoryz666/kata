@@ -102,7 +102,7 @@ function addRobotForm(refresh: () => void): HTMLElement {
   const host = h("input", { type: "text", required: true, maxlength: 100, value: "127.0.0.1" });
   const model = h("select", {}, ...ARM_MODELS.map((m) => h("option", { value: m, selected: m === "UR10e" }, `${m} · ${ARMS[m].reach * 1000} mm reach, ${ARMS[m].ratedPayload} kg payload`)));
   const simulated = h("input", { type: "checkbox" });
-  const button = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Add robot");
+  const button = h("button", { type: "submit", class: "btn btn--small btn--primary" }, "Add robot");
   return h(
     "form",
     {

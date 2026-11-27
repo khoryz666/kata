@@ -37,7 +37,7 @@ export async function teamView(root: HTMLElement): Promise<void> {
 
   const email = h("input", { type: "email", required: true, maxlength: 200, placeholder: "name@company.com" });
   const role = h("select", {}, h("option", { value: "operator" }, "operator"), h("option", { value: "viewer" }, "viewer"), h("option", { value: "owner" }, "owner"));
-  const invite = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Add to workspace");
+  const invite = h("button", { type: "submit", class: "btn btn--small btn--primary" }, "Add to workspace");
   const form = h(
     "form",
     {

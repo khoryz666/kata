@@ -77,7 +77,7 @@ export async function programView(root: HTMLElement): Promise<void> {
   const cellSelect = h("select", { "aria-label": "Cell" });
   const robotSelect = h("select", { "aria-label": "Robot" });
   const input = h("textarea", { rows: 3, maxlength: 2000, placeholder: 'e.g. "Stack the red boxes on pallet A, three high"' });
-  const planBtn = h("button", { type: "submit", class: "btn btn--small btn--signal" }, "Plan it");
+  const planBtn = h("button", { type: "submit", class: "btn btn--small btn--primary" }, "Plan it");
   const result = h("div", { class: "result" });
   const cellBar = h("div", { class: "cellbar" });
   const recent = h("div", { class: "recent" });
