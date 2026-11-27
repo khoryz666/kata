@@ -1,11 +1,15 @@
 // Program: say what the robot should do, watch the simulation, save it, and an
 // operator approves it to run on a robot. The 3D view switches to the live robot
 // once it's running, and Stop is always one click away.
+//
+// Laid out like the Studio: the cell with its view toolbar, transport and checks on
+// the left; the program, its script and recent programs on the right, the instruction
+// under them and saving or approving at the foot.
 
 import type { Plan } from "../../shared/plan.ts";
 import { CellState, DEFAULT_CELL, feedConveyor, type CellDefinition } from "../../studio/cell.ts";
 import type { Color } from "../../shared/plan.ts";
-import { HOME_JOINTS, buildProgram, describeIssue, type Program } from "../../studio/motion.ts";
+import { HOME_JOINTS, buildProgram, describeIssue, stepEnd, type Program } from "../../studio/motion.ts";
 import { planChecked, plannerMode, type PlannerMode } from "../../studio/planner.ts";
 import { planRows, programNotes } from "../../studio/plantext.ts";
 import { Player } from "../../studio/player.ts";
@@ -15,7 +19,7 @@ import { busy, errorText, h, toast, when } from "../dom.ts";
 import { fresh, listen, live, sendRun, sendStop, watch, type RunEvent } from "../live.ts";
 import { app, canOperate, loadCells, loadRobots, online } from "../state.ts";
 import { api, db } from "../supabase.ts";
-import { animate, effectsChip, showCell, stage } from "../stage.ts";
+import { animate, showCell, stage, viewBar } from "../stage.ts";
 
 interface SavedProgram {
   id: string;
@@ -29,6 +33,16 @@ interface SavedProgram {
 
 let mode: PlannerMode | null = null;
 let teardown: (() => void) | null = null;
+
+const PLAY_ICON = '<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 2 L12 7 L3 12 Z" fill="currentColor"/></svg>';
+const PAUSE_ICON = '<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 2 H6 V12 H3 Z M8 2 H11 V12 H8 Z" fill="currentColor"/></svg>';
+const RATES = [1.5, 3, 0.5, 1];
+
+/** mm:ss.t */
+function fmtTime(s: number): string {
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, "0")}:${(s - m * 60).toFixed(1).padStart(4, "0")}`;
+}
 
 /** Called when leaving the Program screen. */
 export function leaveProgram(): void {
@@ -53,18 +67,22 @@ export async function programView(root: HTMLElement): Promise<void> {
   /** The state the current program was planned from. */
   let start: CellState = cellNow.clone();
   let current: { plan: Plan; program: Program; instruction: string; start: CellState; left?: string[] } | null = null;
-  /** The plan list on screen, so the step being simulated can be marked in it. */
-  let stepList: HTMLElement | null = null;
   let saved: SavedProgram | null = null;
   let player: Player | null = null;
   let view: "sim" | "live" = "sim";
   let activeRun: string | null = null;
+  /** The step marked in the list and the cell, for the tool readout. */
+  let stepLabel = "";
 
-  // ---- Layout ---------------------------------------------------------------
-  const canvasBox = h("div", { class: "workspace__stage" });
-  const scene = stage(canvasBox);
-  const chip = h("span", { class: "chip" });
-  const viewToggle = h("button", { type: "button", class: "chip chip--button" });
+  // ---- Left: view toolbar, the cell, transport and checks ---------------------------
+  const simBtn = h("button", { type: "button", class: "view", "aria-pressed": "true" }, "Simulation");
+  const liveBtn = h("button", { type: "button", class: "view", "aria-pressed": "false" }, "Live robot");
+  const showGroup = h("div", { class: "views", role: "group", "aria-label": "Show" }, simBtn, liveBtn);
+  const status = h("span", { class: "status" });
+
+  const stageBox = h("div", { class: "stage" });
+  const scene = stage(stageBox);
+  const tcp = h("p", { class: "tcp", "aria-label": "Tool position" });
   // Stops the program over the network. Not an emergency stop: that's the hardware e-stop at the cell.
   const stopBtn = h(
     "button",
@@ -72,45 +90,101 @@ export async function programView(root: HTMLElement): Promise<void> {
     h("span", { class: "stop__label" }, "Stop program"),
     h("span", { class: "stop__note" }, "Not an emergency stop"),
   );
-  canvasBox.append(h("div", { class: "workspace__overlay" }, chip, viewToggle, effectsChip()), stopBtn);
+  stageBox.append(tcp, stopBtn);
 
+  const playBtn = h("button", { type: "button", class: "play", "aria-label": "Play simulation", disabled: true });
+  playBtn.innerHTML = PLAY_ICON;
+  const scrub = h("input", { type: "range", class: "scrub", min: 0, max: 1000, value: 0, "aria-label": "Simulation time", disabled: true });
+  const time = h("span", { class: "time" }, "00:00.0 / 00:00.0");
+  const rateBtn = h("button", { type: "button", class: "rate", "aria-label": "Playback speed" }, "1.5×");
+  const readout = (label: string) => {
+    const dd = h("dd", { class: "idle" }, "Not run");
+    return { row: h("div", {}, h("dt", {}, label), dd), dd };
+  };
+  const reachOut = readout("Reach");
+  const collisionsOut = readout("Collisions");
+  const speedOut = readout("Peak TCP speed");
+  const cycleOut = readout("Cycle (est.)");
+  const dock = h(
+    "div",
+    { class: "dock" },
+    h("div", { class: "timeline" }, playBtn, scrub, time, rateBtn),
+    h("dl", { class: "readouts", "aria-label": "Simulation checks" }, reachOut.row, collisionsOut.row, speedOut.row, cycleOut.row),
+  );
+  const left = h("section", { class: "viewport", "aria-label": "Cell" }, viewBar([showGroup], [status]), stageBox, dock);
+
+  // ---- Right: pickers, the program, the instruction, saving and approving ---------------
   const cellSelect = h("select", { "aria-label": "Cell" });
   const robotSelect = h("select", { "aria-label": "Robot" });
-  const input = h("textarea", { rows: 3, maxlength: 2000, placeholder: 'e.g. "Stack the red boxes on pallet A, three high"' });
-  const planBtn = h("button", { type: "submit", class: "btn btn--small btn--primary" }, "Plan it");
-  const result = h("div", { class: "result" });
   const cellBar = h("div", { class: "cellbar" });
-  const recent = h("div", { class: "recent" });
+  const tabButton = (name: string, label: string) => h("button", { type: "button", role: "tab", "aria-selected": name === "program" ? "true" : "false", "data-tab": name }, label);
+  const tabs = h("div", { class: "tabs", role: "tablist" }, tabButton("program", "Program"), tabButton("script", "URScript"), tabButton("recent", "Recent"));
+  const notes = h("div", { class: "program-notes" });
+  const steps = h("ol", { class: "steps", role: "tabpanel" });
+  const programTab = h("div", { class: "program-tab" }, notes, steps);
+  const script = h("pre", { class: "code mono", role: "tabpanel", hidden: true });
+  const recent = h("div", { class: "recent recent--tab", role: "tabpanel", hidden: true });
+  const input = h("textarea", {
+    id: "instruction",
+    rows: 1,
+    maxlength: 2000,
+    placeholder: mode === "ai" ? "Tell the robot what to do…" : "The AI planner isn't available right now",
+  });
+  const planBtn = h("button", { type: "submit", class: "btn btn-ink" }, "Plan");
+  const composer = h(
+    "form",
+    {
+      class: "composer",
+      onsubmit: (e: Event) => {
+        e.preventDefault();
+        void runPlanner();
+      },
+    },
+    h("label", { class: "visually-hidden", for: "instruction" }, "Instruction"),
+    input,
+    planBtn,
+  );
+  const actions = h("div", { class: "actions" });
+  const hint = h("p", { class: "actions__hint", hidden: true });
+  const approval = h("div", { class: "approval", hidden: true }, actions, hint);
 
   const side = h(
     "aside",
-    { class: "workspace__side" },
-    h("div", { class: "pickers" }, h("label", {}, h("span", {}, "Cell"), cellSelect), h("label", {}, h("span", {}, "Robot"), robotSelect)),
-    cellBar,
-    h(
-      "form",
-      {
-        class: "ask-form",
-        onsubmit: (e: Event) => {
-          e.preventDefault();
-          void runPlanner();
-        },
-      },
-      h("label", { class: "visually-hidden", for: "instruction" }, "Instruction"),
-      Object.assign(input, { id: "instruction" }),
-      h("div", { class: "ask-form__row" }, h("span", { class: "muted" }, mode === "ai" ? "AI planner" : "AI planner unavailable: nothing can be planned right now"), planBtn),
-    ),
-    result,
-    h("h2", { class: "side-title" }, "Recent programs"),
-    recent,
+    { class: "panel", "aria-label": "Program" },
+    h("div", { class: "panel__head" }, h("div", { class: "pickers" }, h("label", {}, h("span", {}, "Cell"), cellSelect), h("label", {}, h("span", {}, "Robot"), robotSelect)), cellBar),
+    h("div", { class: "program" }, tabs, programTab, script, recent),
+    composer,
+    approval,
   );
-  root.replaceChildren(h("section", { class: "workspace" }, canvasBox, side));
+  root.replaceChildren(h("section", { class: "workspace" }, left, side));
 
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void runPlanner();
     }
+  });
+
+  // ---- Tabs ---------------------------------------------------------------------------
+  let tab: "program" | "script" | "recent" = "program";
+  const showTab = (name: typeof tab) => {
+    tab = name;
+    tabs.querySelectorAll<HTMLButtonElement>("[role=tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
+    programTab.hidden = name !== "program";
+    script.hidden = name !== "script";
+    recent.hidden = name !== "recent";
+    // Written only when someone looks: a long loop's script is a lot of text.
+    if (name === "script") {
+      script.textContent = !current
+        ? "Plan something to see the program the controller would get."
+        : current.plan.playground
+          ? "This plan uses playground moves (throws, juggling, towers). It's simulation only and has no URScript."
+          : `${toURScript(current.program, { instruction: current.instruction, generatedAt: new Date() })}\n\n# A preview. The script that gets approved is written by the server from this same plan.`;
+    }
+  };
+  tabs.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-tab]");
+    if (b) showTab(b.dataset.tab as typeof tab);
   });
 
   // ---- Pickers ----------------------------------------------------------------
@@ -149,37 +223,90 @@ export async function programView(root: HTMLElement): Promise<void> {
       player?.pause();
       scene.syncObjects(cellNow);
       scene.showPath(null);
+      clearTarget();
     }
     renderChrome();
   };
-  viewToggle.addEventListener("click", () => setView(view === "sim" ? "live" : "sim"));
+  simBtn.addEventListener("click", () => setView("sim"));
+  liveBtn.addEventListener("click", () => setView("live"));
+
+  let shownTcp = "";
+  const updateTcp = () => {
+    const [x, y, z] = scene.tcpBase();
+    const text = `TCP  X ${x.toFixed(1)}  Y ${y.toFixed(1)}  Z ${z.toFixed(1)} mm${stepLabel ? `\n${stepLabel}` : ""}`;
+    if (text === shownTcp) return;
+    shownTcp = text;
+    tcp.textContent = text;
+  };
+
+  const updateTimeline = () => {
+    const on = Boolean(player) && view === "sim";
+    playBtn.disabled = !on;
+    scrub.disabled = !on;
+    if (!player || !on) {
+      time.textContent = "00:00.0 / 00:00.0";
+      scrub.value = "0";
+      return;
+    }
+    time.textContent = `${fmtTime(player.time)} / ${fmtTime(player.duration)}`;
+    if (document.activeElement !== scrub) scrub.value = String(Math.round((player.time / Math.max(0.001, player.duration)) * 1000));
+    const icon = player.playing ? PAUSE_ICON : PLAY_ICON;
+    if (playBtn.innerHTML !== icon) playBtn.innerHTML = icon;
+    playBtn.setAttribute("aria-label", player.playing ? "Pause simulation" : "Play simulation");
+  };
+  playBtn.addEventListener("click", () => {
+    if (!player) return;
+    if (player.playing) player.pause();
+    else player.play();
+  });
+  scrub.addEventListener("input", () => {
+    if (!player) return;
+    player.pause();
+    player.seek((Number(scrub.value) / 1000) * player.duration);
+  });
+  rateBtn.addEventListener("click", () => {
+    const next = RATES[(RATES.indexOf(player?.rate ?? 1.5) + 1) % RATES.length];
+    if (player) player.rate = next;
+    rateBtn.textContent = `${next}×`;
+  });
 
   animate((dt) => {
     if (view === "live") {
       if (fresh() && live.state) scene.setRobot(live.state.q as Joints, live.state.outputs & 1 ? 0.2 : 0.24);
     } else player?.tick(dt);
+    updateTimeline();
+    updateTcp();
   });
+
+  /** Status beside the view toolbar, as a mark and a word. */
+  const setStatus = (text: string, tone: "sim" | "on" | "run" | "bad" | "off") => {
+    status.textContent = text;
+    status.className = `status ${tone === "on" ? "status--twin" : tone === "run" ? "status--running" : tone === "bad" ? "status--safety" : ""}`;
+    if (tone === "bad") status.dataset.zone = "stop";
+    else delete status.dataset.zone;
+  };
 
   const renderChrome = () => {
     const r = app.robots.find((x) => x.id === robotId);
     const s = live.state;
     if (view === "live") {
-      if (!r) chip.textContent = "No robot selected";
-      else if (!fresh() || !s) chip.textContent = `${r.name} · waiting for the bridge`;
+      let text: string;
+      if (!r) text = "No robot selected";
+      else if (!fresh() || !s) text = `${r.name} · waiting for the bridge`;
       else {
         // UR calls a powered arm with brakes released "RUNNING"; say what it means.
         const modes: Record<string, string> = { RUNNING: "ready", IDLE: "powered, brakes on", POWER_OFF: "powered off", POWER_ON: "powering on", BOOTING: "booting" };
         const safety = s.safety === "NORMAL" || s.safety === "REDUCED" ? null : s.safety.replace(/_/g, " ").toLowerCase();
         const ft = s.ft && !r.simulated ? ` · ${Math.hypot(s.ft[0], s.ft[1], s.ft[2]).toFixed(0)} N at the flange` : "";
-        chip.textContent = `${r.name} · ${safety ?? (s.playing ? "running a program" : (modes[s.mode] ?? s.mode.toLowerCase()))}${ft}`;
+        text = `${r.name} · ${safety ?? (s.playing ? "running a program" : (modes[s.mode] ?? s.mode.toLowerCase()))}${ft}`;
       }
-      chip.dataset.tone = !fresh() ? "off" : s?.safety !== "NORMAL" ? "bad" : s?.playing ? "run" : "on";
+      setStatus(text, !fresh() ? "off" : s?.safety !== "NORMAL" ? "bad" : s?.playing ? "run" : "on");
     } else {
-      chip.textContent = current ? `Simulation · ${current.program.cycleTime.toFixed(1)} s cycle` : "Simulation";
-      chip.dataset.tone = "sim";
+      setStatus(current ? `Digital twin · simulated · ${current.program.cycleTime.toFixed(1)} s cycle` : "Digital twin · simulated", "on");
     }
-    viewToggle.textContent = view === "sim" ? "Show live robot" : "Show simulation";
-    viewToggle.hidden = !robotId;
+    simBtn.setAttribute("aria-pressed", String(view === "sim"));
+    liveBtn.setAttribute("aria-pressed", String(view === "live"));
+    liveBtn.disabled = !robotId;
     stopBtn.hidden = !robotId;
     stopBtn.disabled = !fresh();
   };
@@ -196,6 +323,7 @@ export async function programView(root: HTMLElement): Promise<void> {
     unlisten();
     clearInterval(chromeTimer);
     animate(null);
+    scene.showTarget(null);
   };
 
   stopBtn.addEventListener("click", async () => {
@@ -203,7 +331,6 @@ export async function programView(root: HTMLElement): Promise<void> {
     toast("Program stop sent. In an emergency, use the e-stop at the cell.");
   });
 
-  // ---- Planning and simulation ---------------------------------------------------
   // ---- The cell now: feeding conveyors and resetting ------------------------------
   function renderCellBar() {
     const def = cellDef();
@@ -228,6 +355,7 @@ export async function programView(root: HTMLElement): Promise<void> {
         saved = null;
         player = null;
         scene.showPath(null);
+        clearTarget();
         scene.arrive(rides.map((r) => ({ ...r, toX: cellNow.centre(r.id)[0] })), 0.45);
         scene.syncObjects(cellNow);
         renderCellBar();
@@ -254,6 +382,7 @@ export async function programView(root: HTMLElement): Promise<void> {
     current = null;
     saved = null;
     player = null;
+    clearTarget();
     scene.setRobot(HOME_JOINTS, 0.24);
     renderCellBar();
     renderResult();
@@ -301,16 +430,31 @@ export async function programView(root: HTMLElement): Promise<void> {
     );
   }
 
+  /** Marks a step in the list and where it ends in the cell. */
   function markStep(step: number | null) {
-    stepList?.querySelectorAll("li").forEach((li) => {
+    let label = "";
+    steps.querySelectorAll<HTMLElement>("li").forEach((li) => {
       const active = step !== null && li.dataset.step === String(step);
       li.classList.toggle("active", active);
-      // Keep it in view inside the list without scrolling the page.
-      if (active && stepList) {
-        const top = li.offsetTop - stepList.offsetTop;
-        if (top < stepList.scrollTop || top + li.offsetHeight > stepList.scrollTop + stepList.clientHeight) stepList.scrollTop = top - stepList.clientHeight / 2;
+      if (active) {
+        // Keep it in view inside the list without scrolling the page.
+        const box = steps.getBoundingClientRect();
+        const row = li.getBoundingClientRect();
+        if (row.top < box.top) steps.scrollTop -= box.top - row.top;
+        else if (row.bottom > box.bottom) steps.scrollTop += row.bottom - box.bottom;
+        const n = li.querySelector(".n")?.textContent?.trim();
+        const op = li.querySelector(".op")?.textContent?.trim();
+        label = [n ? `Step ${Number(n)}` : "", op ?? ""].filter(Boolean).join(" · ");
       }
     });
+    const at = step !== null && current && view === "sim" ? stepEnd(current.program, step) : null;
+    scene.showTarget(at, label);
+    stepLabel = at ? label : "";
+  }
+
+  function clearTarget() {
+    scene.showTarget(null);
+    stepLabel = "";
   }
 
   function simulate() {
@@ -318,7 +462,7 @@ export async function programView(root: HTMLElement): Promise<void> {
     setView("sim");
     player = new Player(scene, current.program, current.start);
     player.onStep = markStep;
-    player.rate = 1.5;
+    player.rate = Number.parseFloat(rateBtn.textContent ?? "") || 1.5;
     scene.showPath(current.program.path);
     player.play();
     renderResult();
@@ -387,84 +531,112 @@ export async function programView(root: HTMLElement): Promise<void> {
     renderResult(text[e.status]);
   }
 
-  // ---- Result panel ---------------------------------------------------------------------
+  // ---- Checks, program and actions ----------------------------------------------------
+  const setReadout = (dd: HTMLElement, text: string, ok?: boolean) => {
+    dd.textContent = text;
+    dd.className = ok === undefined ? "" : ok ? "ok" : "bad";
+  };
+
+  function renderReadouts() {
+    if (!current) {
+      for (const r of [reachOut, collisionsOut, speedOut, cycleOut]) {
+        r.dd.textContent = "Not run";
+        r.dd.className = "idle";
+      }
+      return;
+    }
+    const { program } = current;
+    const reachOk = !program.issues.some((i) => i.kind === "reach");
+    setReadout(reachOut.dd, reachOk ? "All in reach" : "Out of reach", reachOk);
+    setReadout(collisionsOut.dd, String(program.collisions), program.collisions === 0);
+    setReadout(speedOut.dd, `${program.speed} mm/s`);
+    setReadout(cycleOut.dd, `${program.cycleTime.toFixed(1)} s`);
+  }
+
   function renderResult(note?: string, extra?: Node) {
     const parts: Node[] = [];
-    stepList = null;
     if (note) parts.push(h("p", { class: "result__note" }, note));
     if (extra) parts.push(extra);
-    if (current) {
-      const { plan, program } = current;
-      parts.push(h("p", { class: "result__reply" }, plan.reply));
-      if (current.left?.length) parts.push(h("div", { class: "warn" }, h("strong", {}, "Part of that I couldn't do:"), h("ul", {}, ...current.left.map((t) => h("li", {}, t)))));
-      const issues = saved ? saved.issues : program.issues;
-      if (issues.length) {
-        parts.push(
-          h("div", { class: "issues" }, h("strong", {}, "The simulator found problems:"), h("ul", {}, ...issues.map((i) => h("li", {}, describeIssue(i as never))))),
-        );
-      } else {
-        parts.push(h("p", { class: "ok" }, `Simulation passed: ${plan.steps.length} steps, ${program.cycleTime.toFixed(1)} s, no collisions.`));
-        // Slowed moves, detours, and how a loop will be written for the controller.
-        for (const text of programNotes(plan, program)) parts.push(h("p", { class: "muted" }, text));
-      }
+    if (mode !== "ai" && !current) parts.push(h("p", { class: "warn" }, "The AI planner isn't available right now, so nothing can be planned."));
+    renderReadouts();
+    steps.replaceChildren();
+    if (tab === "script") showTab("script");
 
-      // The plan, step by step, and the program the controller would get.
-      stepList = h(
-        "ol",
-        { class: "steps mono plan-steps" },
-        ...planRows(plan, program, current.start).map((r) => {
-          const li = h("li", { class: r.issue ? "issue" : "" }, h("span", { class: "n" }, r.numbered ? String(r.step + 1).padStart(2, "0") : ""), h("span", { class: "op" }, r.op), h("span", {}, r.detail));
-          li.dataset.step = String(r.step);
-          if (r.depth) li.style.paddingLeft = `${r.depth * 1.1}rem`;
-          return li;
-        }),
-      );
-      parts.push(stepList);
-      if (!plan.playground) {
-        const script = h("pre", { class: "code mono plan-script" });
-        const box = h("details", { class: "plan-details" }, h("summary", {}, "URScript"), script, h("p", { class: "muted" }, "A preview. The script that gets approved is written by the server from this same plan."));
-        // Written only when someone looks: a long loop's script is a lot of text.
-        box.addEventListener("toggle", () => {
-          if (box.open && !script.textContent) script.textContent = toURScript(program, { instruction: current!.instruction, generatedAt: new Date() });
-        });
-        parts.push(box);
-      }
-      if (plan.playground) parts.push(h("p", { class: "muted" }, "This plan uses playground moves (throws, juggling, towers). It's simulation only and can't run on a robot."));
-
-      const replay = h("button", { type: "button", class: "btn btn--small btn--outline" }, "Replay");
-      replay.addEventListener("click", simulate);
-      const keep = h("button", { type: "button", class: "btn btn--small btn--outline", title: "Plan the next task from the end of this one" }, "Keep this result");
-      keep.addEventListener("click", () => {
-        keepResult();
-        toast("The next plan starts from the end of this one");
-      });
-      const actions = h("div", { class: "result__actions" }, replay, program.issues.length ? null : keep);
-      if (!canOperate()) actions.append(h("span", { class: "muted" }, "Viewers can't save or run programs."));
-      else if (!saved) {
-        const saveBtn = h("button", { type: "button", class: "btn btn--small btn--light" }, "Save program");
-        saveBtn.disabled = Boolean(program.issues.length || plan.playground);
-        saveBtn.addEventListener("click", () => void save(saveBtn));
-        actions.append(saveBtn);
-      } else {
-        const r = app.robots.find((x) => x.id === robotId);
-        const cellArm = cellDef().arm ?? "UR10e";
-        const wrongArm = Boolean(r && r.model !== cellArm);
-        const run = h("button", { type: "button", class: "btn btn--small btn--signal" }, r ? `Approve and run on ${r.name}` : "Add a robot to run this");
-        run.disabled = Boolean(!r || !r.bridge_user || saved.issues.length || activeRun || wrongArm);
-        run.addEventListener("click", () => void approveAndRun(run));
-        actions.append(run);
-        if (wrongArm) actions.append(h("span", { class: "muted" }, `This cell is laid out for a ${cellArm}; ${r!.name} is a ${r!.model}.`));
-        else if (r && !r.bridge_user) actions.append(h("span", { class: "muted" }, "Pair a bridge with this robot first."));
-      }
-      parts.push(actions);
-    } else if (!note && !extra) {
-      parts.push(h("p", { class: "muted" }, "Describe a task for this cell. The planner turns it into steps, the simulator checks every move, and nothing reaches a robot until someone approves it."));
+    if (!current) {
+      if (!note && !extra) parts.push(h("p", { class: "muted" }, "Describe a task for this cell below. The planner turns it into steps, the simulator checks every move, and nothing reaches a robot until someone approves it."));
+      notes.replaceChildren(...parts);
+      approval.hidden = true;
+      return;
     }
-    result.replaceChildren(...parts);
+
+    const { plan, program } = current;
+    parts.push(h("p", { class: "result__reply" }, plan.reply));
+    if (current.left?.length) parts.push(h("div", { class: "warn" }, h("strong", {}, "Part of that I couldn't do:"), h("ul", {}, ...current.left.map((t) => h("li", {}, t)))));
+    const issues = saved ? saved.issues : program.issues;
+    if (issues.length) {
+      parts.push(h("div", { class: "issues" }, h("strong", {}, "The simulator found problems:"), h("ul", {}, ...issues.map((i) => h("li", {}, describeIssue(i as never))))));
+    } else {
+      parts.push(h("p", { class: "ok" }, `Simulation passed: ${plan.steps.length} steps, ${program.cycleTime.toFixed(1)} s, no collisions.`));
+      // Slowed moves, detours, and how a loop will be written for the controller.
+      for (const text of programNotes(plan, program)) parts.push(h("p", { class: "muted" }, text));
+    }
+    if (plan.playground) parts.push(h("p", { class: "muted" }, "This plan uses playground moves (throws, juggling, towers). It's simulation only and can't run on a robot."));
+    notes.replaceChildren(...parts);
+
+    // The plan, step by step: pick one to see where it ends in the cell.
+    steps.replaceChildren(
+      ...planRows(plan, program, current.start).map((r) => {
+        const li = h("li", { class: r.issue ? "issue" : "", tabindex: 0 }, h("span", { class: "n" }, r.numbered ? String(r.step + 1).padStart(2, "0") : ""), h("span", { class: "op" }, r.op), h("span", {}, r.detail));
+        li.dataset.step = String(r.step);
+        if (r.depth) li.style.paddingLeft = `${r.depth * 1.1}rem`;
+        li.addEventListener("click", () => markStep(r.step));
+        li.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            markStep(r.step);
+          }
+        });
+        return li;
+      }),
+    );
+
+    // Footer: replay and keep on the left, then save, then approve (the one orange action).
+    const replay = h("button", { type: "button", class: "btn" }, "Replay");
+    replay.addEventListener("click", simulate);
+    const keep = h("button", { type: "button", class: "btn btn-quiet", title: "Plan the next task from the end of this one" }, "Keep result");
+    keep.addEventListener("click", () => {
+      keepResult();
+      toast("The next plan starts from the end of this one");
+    });
+    const buttons: Node[] = [replay];
+    if (!program.issues.length) buttons.push(keep);
+    let hintText = "";
+    if (!canOperate()) hintText = "Viewers can't save or run programs.";
+    else if (!saved) {
+      const saveBtn = h("button", { type: "button", class: "btn btn-ink" }, "Save program");
+      saveBtn.disabled = Boolean(program.issues.length || plan.playground);
+      saveBtn.addEventListener("click", () => void save(saveBtn));
+      buttons.push(saveBtn);
+      hintText = "Saved programs need a named person's approval before they run.";
+    } else {
+      const r = app.robots.find((x) => x.id === robotId);
+      const cellArm = cellDef().arm ?? "UR10e";
+      const wrongArm = Boolean(r && r.model !== cellArm);
+      const run = h("button", { type: "button", class: "btn btn-signal" }, r ? `Approve and run on ${r.name}` : "Add a robot to run this");
+      run.disabled = Boolean(!r || !r.bridge_user || saved.issues.length || activeRun || wrongArm);
+      run.addEventListener("click", () => void approveAndRun(run));
+      buttons.push(run);
+      if (wrongArm) hintText = `This cell is laid out for a ${cellArm}; ${r!.name} is a ${r!.model}.`;
+      else if (r && !r.bridge_user) hintText = "Pair a bridge with this robot first.";
+    }
+    actions.replaceChildren(...buttons);
+    hint.textContent = hintText;
+    hint.hidden = !hintText;
+    approval.hidden = false;
   }
 
   async function loadRecent() {
-    let q = db.from("programs").select("id, instruction, plan, issues, cycle_seconds, created_at, cell_id").eq("org_id", app.org!.id).order("created_at", { ascending: false }).limit(8);
+    let q = db.from("programs").select("id, instruction, plan, issues, cycle_seconds, created_at, cell_id").eq("org_id", app.org!.id).order("created_at", { ascending: false }).limit(12);
     q = cellId ? q.eq("cell_id", cellId) : q.is("cell_id", null);
     const { data } = await q;
     const rows = (data ?? []) as SavedProgram[];
@@ -482,6 +654,7 @@ export async function programView(root: HTMLElement): Promise<void> {
                     current = { plan: p.plan, program: buildProgram(p.plan, start), instruction: p.instruction, start: start.clone() };
                     saved = p;
                     input.value = p.instruction;
+                    showTab("program");
                     simulate();
                   } catch (e) {
                     toast(errorText(e), "bad");

@@ -527,7 +527,8 @@ select.bar-cell:hover {
   border-color: var(--i-faint);
 }
 
-#scrub {
+#scrub,
+.scrub {
   flex: 1;
   min-width: 0;
   accent-color: var(--i-ink);

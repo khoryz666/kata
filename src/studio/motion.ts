@@ -2391,6 +2391,20 @@ export function endOf(program: Program, from: Joints = HOME_JOINTS): { pose: Pos
   return at;
 }
 
+/** Where a step leaves the tool, in the robot base frame: the end of its last move (null if it doesn't move). */
+export function stepEnd(program: Program, step: number): V3 | null {
+  const segments = program.segments.filter((s) => s.step === step);
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const s = segments[i];
+    if (s.kind === "movel" || s.kind === "movec" || s.kind === "touchdown") return [s.to.x, s.to.y, s.to.z];
+    if (s.kind === "movej") {
+      const p = forward(s.to);
+      return [p.x, p.y, p.z];
+    }
+  }
+  return null;
+}
+
 export function describeIssue(issue: Issue): string {
   const n = issue.step + 1;
   // "linear move: the forearm and CNC machine" names what touched what.

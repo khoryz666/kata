@@ -8,8 +8,8 @@ import type { Plan } from "../shared/plan.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition } from "./cell.ts";
 import { isDemo } from "./demo.ts";
 import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
-import { forward, type Joints, type Pose } from "./kinematics.ts";
-import { HOME_JOINTS, buildProgram, describeIssue, endOf, type Program } from "./motion.ts";
+import type { Joints, Pose } from "./kinematics.ts";
+import { HOME_JOINTS, buildProgram, describeIssue, endOf, stepEnd, type Program } from "./motion.ts";
 import { planChecked, plannerMode, type Checked, type PlannerMode } from "./planner.ts";
 import { planRows, programNotes } from "./plantext.ts";
 import { initPhysics } from "./physics.ts";
@@ -358,19 +358,9 @@ function highlightStep(step: number | null): void {
   stepLabel = at ? label : "";
 }
 
-/** Where a step leaves the tool, in the robot base frame: its last move's end. */
+/** Where a step leaves the tool, in the robot base frame. */
 function stepTarget(step: number): [number, number, number] | null {
-  if (!current) return null;
-  const segments = current.program.segments.filter((s) => s.step === step);
-  for (let i = segments.length - 1; i >= 0; i--) {
-    const s = segments[i];
-    if (s.kind === "movel" || s.kind === "movec" || s.kind === "touchdown") return [s.to.x, s.to.y, s.to.z];
-    if (s.kind === "movej") {
-      const p = forward(s.to);
-      return [p.x, p.y, p.z];
-    }
-  }
-  return null;
+  return current ? stepEnd(current.program, step) : null;
 }
 
 function clearTarget(): void {
