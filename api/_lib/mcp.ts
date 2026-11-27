@@ -13,6 +13,7 @@ import { buildProgram, describeIssue, type Program } from "../../src/studio/moti
 import { planRows, programNotes } from "../../src/studio/plantext.js";
 import { toURScript } from "../../src/studio/urscript.js";
 import { PLANNER_PROMPT } from "./planner-prompt.js";
+import { DESKTOP_PAGES, PLAYBACK, RATES, checkCommand, type DesktopCommand, type DesktopReply } from "../../src/shared/desktop.js";
 
 export const PROTOCOL_VERSIONS = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"];
 const LATEST_HANDSHAKE = "2025-11-25";
@@ -60,6 +61,8 @@ export interface Store {
   programs(userId: string, cellId?: string): Promise<ProgramRow[]>;
   program(userId: string, id: string): Promise<ProgramRow | null>;
   save(userId: string, input: { orgId: string; cellId: string | null; instruction: string; plan: unknown }): Promise<{ status: number; body: Record<string, unknown> }>;
+  /** Sends a command to the user's Kata for Windows and waits for its answer (api/_lib/desktop.ts). */
+  desktop(userId: string, command: DesktopCommand): Promise<DesktopReply | { offline: true }>;
 }
 
 export interface Deps {
@@ -151,6 +154,9 @@ async function dispatch(msg: RpcRequest, caller: Caller, deps: Deps, header: str
       const args = (params.arguments ?? {}) as Record<string, unknown>;
       try {
         const out = await tool.run(args, caller, deps.store);
+        if (out instanceof WithImage) {
+          return rpcResult(msg.id, { content: [{ type: "text", text: JSON.stringify(out.data, null, 1) }, { type: "image", data: out.image, mimeType: "image/jpeg" }], structuredContent: out.data });
+        }
         return rpcResult(msg.id, { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out, null, 1) }], ...(typeof out === "string" ? {} : { structuredContent: out }) });
       } catch (e) {
         // A tool that can't do what was asked says why, for Claude to fix and try again.
@@ -166,9 +172,19 @@ async function dispatch(msg: RpcRequest, caller: Caller, deps: Deps, header: str
 
 class ToolError extends Error {}
 
+/** A tool result with a picture of the user's window alongside it. */
+class WithImage {
+  readonly data: Record<string, unknown>;
+  readonly image: string;
+  constructor(data: Record<string, unknown>, image: string) {
+    this.data = data;
+    this.image = image;
+  }
+}
+
 // Tools ----------------------------------------------------------------------------
 
-const INSTRUCTIONS = `Kata plans and checks programs for Universal Robots arms. Every plan you write is simulated in Kata's own simulator, which checks reach, joint limits, collisions, payload, fit and safety; nothing you do here moves a robot. To program a cell: call list_cells, then describe_cell for the one you want; call planning_guide once for the step language; write the steps; call simulate_plan and fix what it reports until it is clean; then save_program. A saved program waits in Kata until an operator reviews and approves it there; you cannot approve or run programs. Tell the user to open Kata to approve it.`;
+const INSTRUCTIONS = `Kata plans and checks programs for Universal Robots arms. Every plan you write is simulated in Kata's own simulator, which checks reach, joint limits, collisions, payload, fit and safety; nothing you do here moves a robot. To program a cell: call list_cells, then describe_cell for the one you want; call planning_guide once for the step language; write the steps; call simulate_plan and fix what it reports until it is clean; then save_program. A saved program waits in Kata until an operator reviews and approves it there; you cannot approve or run programs. Tell the user to open Kata to approve it. If the user has Kata for Windows open, you can show them your work there live: play_in_kata plays a plan (or a saved program) in its Studio while they watch, control_kata_playback pauses, restarts or jumps to a step, show_in_kata opens a page, and look_at_kata tells you (and shows you) what the window shows.`;
 
 /** The built-in cells, for trying things without a workspace cell. */
 const DEMO_CELLS: Record<string, { name: string; def: CellDefinition }> = {
@@ -403,3 +419,107 @@ const TOOLS: Tool[] = [
     },
   },
 ];
+
+// Kata for Windows, live ---------------------------------------------------------------
+
+const onScreen = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+
+const OFFLINE =
+  "Kata for Windows isn't listening on any of the user's PCs: ask them to open it and sign in (it stays in the system tray when its window is closed), and check that \"Let Claude control Kata\" is ticked in its tray menu. Then try again.";
+
+/** Checks a command, sends it to the user's desktop app, and returns what it answered or says why it couldn't. */
+async function toDesktop(caller: Caller, store: Store, raw: Record<string, unknown>): Promise<DesktopReply> {
+  const command = checkCommand(raw);
+  if (typeof command === "string") throw new ToolError(command);
+  const answer = await store.desktop(caller.userId, command);
+  if ("offline" in answer) throw new ToolError(OFFLINE);
+  if (!answer.ok) throw new ToolError(answer.error ?? "Kata for Windows couldn't do that.");
+  return answer;
+}
+
+const DESKTOP_TOOLS: Tool[] = [
+  {
+    name: "show_in_kata",
+    title: "Open a page in Kata for Windows",
+    description: `Brings Kata for Windows to the front on the user's PC and opens a page there for the user to see: ${DESKTOP_PAGES.join(", ")}. With id, approvals opens that program's review and cells opens that cell. Only shows: it changes nothing.`,
+    inputSchema: {
+      type: "object",
+      properties: { page: { type: "string", enum: [...DESKTOP_PAGES] }, id: { type: "string", description: "A program id (approvals) or cell id (cells)." } },
+      required: ["page"],
+      additionalProperties: false,
+    },
+    annotations: onScreen,
+    async run(args, caller, store) {
+      return (await toDesktop(caller, store, { kind: "open", page: args.page, id: args.id })).result ?? {};
+    },
+  },
+  {
+    name: "play_in_kata",
+    title: "Play a plan in Kata for Windows",
+    description:
+      "Plays a plan in the Studio of Kata for Windows on the user's PC, live, so they watch the arm do it in the simulator: the cell, the path, each step lit as it runs, and any problem the simulator finds. Give cell_id and steps (as for simulate_plan), or program_id for a saved program. Simulation only: nothing reaches a robot. Returns what the Studio shows once it starts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...PLAN_INPUT.properties,
+        instruction: { type: "string", maxLength: 2000, description: "What the plan does, in a sentence: the Studio shows it to the user." },
+        program_id: { type: "string", description: "A saved program to play instead of steps (from list_programs)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: onScreen,
+    async run(args, caller, store) {
+      let cellId = args.cell_id;
+      let steps = args.steps;
+      let speed = typeof args.max_speed_mm_s === "number" ? args.max_speed_mm_s : undefined;
+      let instruction = typeof args.instruction === "string" ? args.instruction : "";
+      if (typeof args.program_id === "string") {
+        const p = await store.program(caller.userId, args.program_id);
+        if (!p) throw new ToolError(`No program ${args.program_id} in your workspaces.`);
+        const plan = (p.plan ?? {}) as { steps?: unknown[]; max_speed_mm_s?: number };
+        cellId = p.cellId ?? "demo";
+        steps = plan.steps;
+        speed = plan.max_speed_mm_s;
+        instruction ||= p.instruction;
+      }
+      if (!Array.isArray(steps) || !steps.length) throw new ToolError("Give steps (see planning_guide) and cell_id, or a program_id.");
+      const cell = await cellFor(caller, store, cellId);
+      const reply = await toDesktop(caller, store, {
+        kind: "play",
+        cell: { key: cell.id, name: cell.name, definition: cell.def },
+        steps,
+        max_speed_mm_s: speed,
+        instruction,
+      });
+      return reply.result ?? {};
+    },
+  },
+  {
+    name: "control_kata_playback",
+    title: "Control the simulation in Kata for Windows",
+    description: "Plays, pauses or restarts the plan in the Studio of Kata for Windows, or jumps to a step (action step, with step counting from 1) and holds it there for the user to look at. rate sets the speed: 0.5, 1, 2 or 4.",
+    inputSchema: {
+      type: "object",
+      properties: { action: { type: "string", enum: [...PLAYBACK] }, step: { type: "integer", minimum: 1 }, rate: { type: "number", enum: [...RATES] } },
+      required: ["action"],
+      additionalProperties: false,
+    },
+    annotations: onScreen,
+    async run(args, caller, store) {
+      return (await toDesktop(caller, store, { kind: "playback", action: args.action, step: args.step, rate: args.rate })).result ?? {};
+    },
+  },
+  {
+    name: "look_at_kata",
+    title: "Look at Kata for Windows",
+    description: "What Kata for Windows shows on the user's PC right now: the page, and in the Studio the cell, the plan, its problems, whether it is playing and which step. With screenshot (the default) it also sends a picture of the window.",
+    inputSchema: { type: "object", properties: { screenshot: { type: "boolean" } }, additionalProperties: false },
+    annotations: readOnly,
+    async run(args, caller, store) {
+      const reply = await toDesktop(caller, store, { kind: "view", screenshot: args.screenshot !== false });
+      return reply.image ? new WithImage(reply.result ?? {}, reply.image) : (reply.result ?? {});
+    },
+  },
+];
+
+TOOLS.push(...DESKTOP_TOOLS);

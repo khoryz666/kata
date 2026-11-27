@@ -1,8 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 
 // Public values: the publishable key only grants what row-level security allows.
-const SUPABASE_URL = "https://jrlfewgpepxpktflptju.supabase.co";
-const PUBLISHABLE_KEY = "sb_publishable_prBxh58GwaEv8Q7IipkeYA_2QLfGrz4";
+export const SUPABASE_URL = "https://jrlfewgpepxpktflptju.supabase.co";
+export const PUBLISHABLE_KEY = "sb_publishable_prBxh58GwaEv8Q7IipkeYA_2QLfGrz4";
 
 export const db = createClient(SUPABASE_URL, PUBLISHABLE_KEY, {
   // PKCE puts the sign-in code in the query string, leaving the hash to the app's router.

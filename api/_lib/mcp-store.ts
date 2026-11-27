@@ -3,6 +3,7 @@
 
 import { UUID, admin, caller } from "./supabase.js";
 import { saveProgram } from "./programs.js";
+import { sendToDesktop } from "./desktop.js";
 import type { Caller, CellRow, ProgramRow, Store, Workspace } from "./mcp.js";
 
 /** The claims of a bearer token that caller() has already verified with Supabase. */
@@ -66,6 +67,7 @@ export const supabaseStore: Store = {
     return data ? toProgram(data) : null;
   },
   save: (userId, input) => saveProgram(userId, input),
+  desktop: sendToDesktop,
 };
 
 function toProgram(p: Record<string, unknown>): ProgramRow {

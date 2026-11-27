@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import type { Caller, CellRow, Deps, ProgramRow, Store } from "../api/_lib/mcp.ts";
+import type { DesktopCommand } from "../src/shared/desktop.ts";
 
 // The API imports its modules as .js, as Vercel builds them; here they are the .ts sources.
 registerHooks({
@@ -24,10 +25,16 @@ const ME: Caller = { userId: "u1", email: "me@factory.my", clientId: "claude" };
 const ORG = "11111111-1111-4111-8111-111111111111";
 const CELL: CellRow = { id: "22222222-2222-4222-8222-222222222222", orgId: ORG, name: "Line 2", definition: { ...DEFAULT_CELL, name: "Line 2" } };
 
-function fakeStore(over: Partial<Store> = {}): Store & { saved: unknown[] } {
+function fakeStore(over: Partial<Store> = {}): Store & { saved: unknown[]; sent: DesktopCommand[] } {
   const saved: unknown[] = [];
+  const sent: DesktopCommand[] = [];
   return {
     saved,
+    sent,
+    desktop: async (_u, command) => {
+      sent.push(command);
+      return { ok: true, result: { page: "studio", playing: true } };
+    },
     workspaces: async () => [{ id: ORG, name: "Factory", role: "operator" }],
     cells: async () => [CELL],
     programs: async () => [],
@@ -97,12 +104,26 @@ test("initialize agrees a version and tells Claude how to use Kata", async () =>
   assert.equal(newer.result!.protocolVersion, "2025-11-25");
 });
 
-test("the tools read, simulate and save, and none of them approves or runs", async () => {
+test("the tools read, simulate, save and show, and none of them approves or runs", async () => {
   const { result } = await rpc("tools/list");
   const tools = result!.tools as { name: string; annotations: { readOnlyHint: boolean } }[];
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["describe_cell", "export_urscript", "get_program", "list_cells", "list_programs", "planning_guide", "save_program", "simulate_plan"]);
+  assert.deepEqual(tools.map((t) => t.name).sort(), [
+    "control_kata_playback",
+    "describe_cell",
+    "export_urscript",
+    "get_program",
+    "list_cells",
+    "list_programs",
+    "look_at_kata",
+    "planning_guide",
+    "play_in_kata",
+    "save_program",
+    "show_in_kata",
+    "simulate_plan",
+  ]);
   assert.ok(!tools.some((t) => /approve|run|execute/.test(t.name)));
-  assert.deepEqual(tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name), ["save_program"]);
+  // Besides saving, only what changes the user's screen isn't read-only.
+  assert.deepEqual(tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name).sort(), ["control_kata_playback", "play_in_kata", "save_program", "show_in_kata"]);
 });
 
 test("list_cells and describe_cell show the user's cells and the built-in ones", async () => {
@@ -178,4 +199,57 @@ test("list_programs and get_program read saved programs", async () => {
   assert.equal(one.data!.script, undefined);
   assert.equal((await call("get_program", { program_id: row.id, include_script: true }, deps(store))).data!.script, "def x():\nend");
   assert.ok((await call("get_program", { program_id: "nope" }, deps(store))).isError);
+});
+
+test("play_in_kata sends the plan with its whole cell to the user's desktop app", async () => {
+  const store = fakeStore();
+  const r = await call("play_in_kata", { cell_id: CELL.id, steps: [{ op: "home" }], instruction: "Go home" }, deps(store));
+  assert.ok(!r.isError, r.text);
+  assert.deepEqual(r.data, { page: "studio", playing: true });
+  const sent = store.sent[0] as Extract<DesktopCommand, { kind: "play" }>;
+  assert.equal(sent.kind, "play");
+  assert.deepEqual(sent.steps, [{ op: "home" }]);
+  assert.equal(sent.instruction, "Go home");
+  assert.ok(sent.cell && "definition" in sent.cell);
+  assert.equal((sent.cell as { name: string }).name, "Line 2");
+  // A cell that isn't the user's never leaves the server.
+  assert.ok((await call("play_in_kata", { cell_id: "33333333-3333-4333-8333-333333333333", steps: [{ op: "home" }] }, deps(store))).isError);
+  assert.equal(store.sent.length, 1);
+});
+
+test("play_in_kata plays a saved program by its id", async () => {
+  const row: ProgramRow = { id: "44444444-4444-4444-8444-444444444444", orgId: ORG, cellId: null, instruction: "Red to A", plan: { steps: [{ op: "home" }], max_speed_mm_s: 250 }, cycleSeconds: 9, issues: [], createdAt: "2026-11-22T00:00:00Z" };
+  const store = fakeStore({ program: async (_u, id) => (id === row.id ? row : null) });
+  await call("play_in_kata", { program_id: row.id }, deps(store));
+  const sent = store.sent[0] as Extract<DesktopCommand, { kind: "play" }>;
+  assert.equal(sent.instruction, "Red to A");
+  assert.equal(sent.max_speed_mm_s, 250);
+  assert.equal((sent.cell as { key: string }).key, "demo");
+});
+
+test("the desktop tools check their commands, and say when no desktop is listening", async () => {
+  const store = fakeStore();
+  assert.ok((await call("show_in_kata", { page: "settings" }, deps(store))).isError);
+  assert.ok((await call("control_kata_playback", { action: "step" }, deps(store))).isError);
+  assert.equal(store.sent.length, 0);
+  assert.ok(!(await call("show_in_kata", { page: "approvals", id: "44444444-4444-4444-8444-444444444444" }, deps(store))).isError);
+  assert.deepEqual(store.sent[0], { kind: "open", page: "approvals", id: "44444444-4444-4444-8444-444444444444" });
+
+  const offline = fakeStore({ desktop: async () => ({ offline: true }) });
+  const r = await call("show_in_kata", { page: "studio" }, deps(offline));
+  assert.ok(r.isError);
+  assert.match(r.text, /isn't listening/);
+
+  const refused = fakeStore({ desktop: async () => ({ ok: false, error: "Claude's control is off on this PC." }) });
+  assert.match((await call("show_in_kata", { page: "studio" }, deps(refused))).text, /control is off/);
+});
+
+test("look_at_kata returns a picture of the window with what it shows", async () => {
+  const store = fakeStore({ desktop: async () => ({ ok: true, result: { page: "program" }, image: "aGVsbG8=" }) });
+  const { result } = await rpc("tools/call", { name: "look_at_kata", arguments: {} }, deps(store));
+  const r = result as { content: { type: string; data?: string; mimeType?: string }[]; structuredContent: Record<string, unknown> };
+  assert.equal(r.content[1].type, "image");
+  assert.equal(r.content[1].mimeType, "image/jpeg");
+  assert.equal(r.content[1].data, "aGVsbG8=");
+  assert.deepEqual(r.structuredContent, { page: "program" });
 });

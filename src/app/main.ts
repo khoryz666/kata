@@ -1,6 +1,7 @@
 import "../styles/base.css";
 import "../styles/site.css";
 import "../styles/app.css";
+import "./desktop.ts";
 import { errorState, h, skeleton } from "./dom.ts";
 import { watch } from "./live.ts";
 import { app, chooseOrg, loadOrgs } from "./state.ts";

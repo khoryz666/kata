@@ -83,6 +83,18 @@ Supabase issues every token for the audience `authenticated`, so the connector c
 token was issued for it alone; `MCP_CLIENT_IDS` is the way to narrow it. Calls are limited to 120
 per user per 10 minutes.
 
+### Showing it live in Kata for Windows
+
+Four more tools let Claude drive the user's Kata for Windows (the `kata-desktop` repository) while
+the user watches: `play_in_kata` plays a plan or a saved program in the Studio's simulator,
+`control_kata_playback` plays, pauses, restarts or holds a step, `show_in_kata` opens a page, and
+`look_at_kata` returns what the window shows plus a screenshot. They only show things. The command
+protocol is `src/shared/desktop.ts`. The connector broadcasts each command on the user's own
+private Realtime channel `desktop:<user id>` (`api/_lib/desktop.ts`), the desktop app carries it
+out and writes its answer to `desktop_replies`, and `desktops` records which PCs are listening
+(`supabase/migrations/0019_desktop_control.sql`). The Studio's side is at the end of
+`src/studio/main.ts`, and the pages' link to the desktop app is `src/app/desktop.ts`.
+
 ## Credits
 
 UR3e, UR5e, UR10e and UR16e meshes from [Universal Robots](https://github.com/UniversalRobots/Universal_Robots_ROS2_Description) (BSD-3-Clause, see `public/models/LICENSES.txt`; `scripts/ur-model.py` builds a model from UR's files). The UR20 and UR30 meshes are © 2023 Universal Robots A/S and are not BSD: their use is subject to UR's [Terms and Conditions for Use of Graphical Documentation](public/models/UR_GRAPHICAL_DOCUMENTATION_TERMS.txt); boxes, crate and lighting from [Poly Haven](https://polyhaven.com) (CC0). Physics by [Rapier](https://rapier.rs) (Apache-2.0). Typefaces: Barlow and Barlow Semi Condensed (SIL Open Font License).
