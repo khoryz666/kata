@@ -15,7 +15,9 @@
         <svg class="mark" width="20" height="20" viewBox="0 0 64 64" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M11.1 8H52.9L22.2 56H16L43.1 13.7H11.1ZM17.7 34.2a14.4 14.4 0 1 0 28.8 0a14.4 14.4 0 1 0-28.8 0Z" /></svg>
         <span class="kata-name">Kata</span>
       </a>
-      <nav class="app-tabs" aria-label="App" data-tabs hidden>
+      <span class="bar-sep" aria-hidden="true">/</span>
+      <nav class="app-tabs" aria-label="Kata" data-tabs hidden>
+        <a href="/studio" data-tab="studio">Studio</a>
         <a href="#/program" data-tab="program">Program</a>
         <a href="#/approvals" data-tab="approvals">Approvals</a>
         <a href="#/robots" data-tab="robots">Robots</a>
@@ -23,16 +25,11 @@
         <a href="#/runs" data-tab="runs">Runs</a>
         <a href="#/team" data-tab="team">Team</a>
       </nav>
-      <div class="app-user" data-user hidden>
-        <label class="visually-hidden" for="org-select">Workspace</label>
-        <select id="org-select" data-org></select>
-        <span class="app-email" data-email></span>
-        <button type="button" class="linklike" data-signout>Sign out</button>
-      </div>
+      <div class="app-user" data-user hidden></div>
     </header>
 
     <main id="main" class="app-main" data-view>
-      <p class="app-loading">Loading…</p>
+      <div class="skeleton skeleton--page" role="status" aria-label="Loading"><span class="skeleton__bar" style="width: 180px; height: 24px"></span><span class="skeleton__bar" style="width: 420px; height: 12px"></span></div>
     </main>
 
     <div class="toast" role="status" aria-live="polite" data-toast hidden></div>

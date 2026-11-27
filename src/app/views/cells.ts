@@ -10,7 +10,7 @@ import { selectorText } from "../../studio/plantext.ts";
 import { BUILTIN_KINDS, DEFAULT_CELL, FLOOR_Y, KINDS, SAFEGUARDING, SAFEGUARDING_KINDS, safeguardingOf, stationSlots, validateCell, type CellDefinition, type Safeguarding, type ObjectState, type StationDef, type StationKind } from "../../studio/cell.ts";
 import { forward, solveIK, type Joints } from "../../studio/kinematics.ts";
 import { SCANNER_DEFAULTS, SCANNER_LIMITS, scannerSettings, separation, type ScannerSettings } from "../../studio/safety.ts";
-import { busy, field, h, toast, when } from "../dom.ts";
+import { busy, emptyState, field, h, toast, when } from "../dom.ts";
 import { fresh, live, watch } from "../live.ts";
 import { app, canOperate, isOwner, loadCells, loadRobots, online, type CellRow } from "../state.ts";
 import { api, db } from "../supabase.ts";
@@ -58,23 +58,69 @@ export async function cellsView(root: HTMLElement, editId?: string): Promise<voi
   await loadCells();
   if (editId !== undefined) return editor(root, editId === "new" ? null : editId);
 
-  const rows = app.cells.map((c) =>
+  // The latest safety validation for each cell, as its editor shows it.
+  const { data: checks } = app.cells.length
+    ? await db.from("cell_validations").select("cell_id, status, submitted_at").in("cell_id", app.cells.map((c) => c.id)).order("submitted_at", { ascending: false })
+    : { data: [] };
+  const validation = (id: string) => (checks ?? []).find((v) => v.cell_id === id)?.status as "submitted" | "approved" | "rejected" | undefined;
+  const VALIDATION = {
+    approved: ["status--finished", "Validated"],
+    submitted: ["status--note", "Submitted"],
+    rejected: ["status--faulted", "Rejected"],
+  } as const;
+
+  const startDemo = canOperate() ? h("a", { class: "btn", href: "#/cells/new?from=demo" }, "Start from the demo cell") : null;
+  const newCell = canOperate() ? h("a", { class: "btn btn-ink", href: "#/cells/new" }, "New cell") : null;
+  const table = h(
+    "table",
+    { class: "table table--select" },
+    h("thead", {}, h("tr", {}, ...["Cell", "Arm", "Stations", "Safety validation", "Edited"].map((t) => h("th", { scope: "col" }, t)))),
     h(
-      "a",
-      { class: "card card--link", href: `#/cells/${c.id}` },
-      h("div", { class: "card__head" }, h("h2", {}, c.name), h("span", { class: "card__meta" }, `${c.definition.stations.length} stations · edited ${when(c.updated_at)}`)),
-      h("p", { class: "card__status" }, c.definition.description || "No description"),
+      "tbody",
+      {},
+      ...app.cells.map((c) => {
+        const v = validation(c.id);
+        const [tone, text] = v ? VALIDATION[v] : ["", "Not validated"];
+        const tr = h(
+          "tr",
+          { tabindex: 0 },
+          h("td", {}, h("a", { class: "cell-link", href: `#/cells/${c.id}` }, c.name), h("span", { class: "muted cell-desc" }, c.definition.description || "No description")),
+          h("td", {}, c.definition.arm ?? "UR10e"),
+          h("td", { class: "mono" }, String(c.definition.stations.length)),
+          h("td", {}, h("span", { class: `status ${tone}` }, text)),
+          h("td", { class: "mono" }, when(c.updated_at)),
+        );
+        // The whole row opens the cell; the name is the link for keyboards and screen readers.
+        tr.addEventListener("click", (e) => {
+          if (!(e.target as HTMLElement).closest("a")) location.hash = `#/cells/${c.id}`;
+        });
+        tr.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") location.hash = `#/cells/${c.id}`;
+        });
+        return tr;
+      }),
     ),
   );
   root.replaceChildren(
     h(
       "section",
-      { class: "app-page" },
-      h("header", { class: "app-page__head" }, h("h1", {}, "Cells"), h("p", {}, "A cell is the layout around one robot: where the conveyors, pallets, bins, tables and machines are, and what starts on them.")),
-      h("div", { class: "cards" }, ...(rows.length ? rows : [h("p", { class: "empty" }, "No cells yet. Programs use the Studio's demo cell until you add one.")])),
-      canOperate()
-        ? h("div", { class: "row" }, h("a", { class: "btn btn--small btn--primary", href: "#/cells/new" }, "New cell"), h("a", { class: "btn btn--small btn--outline", href: "#/cells/new?from=demo" }, "Start from the demo cell"))
-        : h("p", { class: "muted" }, "Viewers can look but not edit cells."),
+      { class: "app-page app-page--wide" },
+      h(
+        "header",
+        { class: "app-page__head app-page__head--split" },
+        h("div", {}, h("h1", {}, "Cells"), h("p", {}, "A cell is the layout around one robot: where the conveyors, pallets, bins, tables and machines are, and what starts on them.")),
+        app.cells.length ? h("div", { class: "row" }, startDemo, newCell) : null,
+      ),
+      app.cells.length
+        ? h("div", { class: "table-wrap" }, table)
+        : emptyState(
+            "No cells yet",
+            canOperate()
+              ? "Programs use the Studio's demo cell until you lay out your own. Starting from the demo cell is the quickest way to see how one is built."
+              : "Programs use the Studio's demo cell until an operator lays out your own.",
+            startDemo,
+            newCell,
+          ),
     ),
   );
 }

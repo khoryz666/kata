@@ -126,10 +126,17 @@ export default defineConfig(({ mode }) => {
     server: { port: 4318, headers: securityHeaders(true) },
     preview: { port: 4318, headers: securityHeaders(true) },
     build: {
-      // three.js makes the Studio bundle large; it loads only on /studio.
-      chunkSizeWarningLimit: 800,
+      // three.js gets a chunk of its own, cached once for the Studio and the app's 3D screens.
+      // Rapier (2 MB, WebAssembly inlined) loads only when a plan throws something, so it is
+      // allowed past the warning limit on purpose.
+      chunkSizeWarningLimit: 2100,
       rollupOptions: {
         input: Object.fromEntries(PAGES.map((p) => [p, resolve(process.cwd(), `${p}.html`)])),
+        output: {
+          codeSplitting: {
+            groups: [{ name: "three", test: /node_modules[\/]three[\/]/ }],
+          },
+        },
       },
     },
   };

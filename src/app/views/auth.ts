@@ -192,6 +192,19 @@ export function createOrgView(root: HTMLElement, done: () => void): void {
         field("Company or site name", name),
         button,
       ),
+      h(
+        "div",
+        { class: "auth__next" },
+        h("h2", {}, "What happens next"),
+        h(
+          "ol",
+          {},
+          h("li", {}, "Plan on the demo cell straight away, or lay out your own cell."),
+          h("li", {}, "Add your robot and pair a bridge on a PC next to it."),
+          h("li", {}, "Save a program and request approval; an owner or operator signs one run."),
+          h("li", {}, "Invite your team as operators or viewers."),
+        ),
+      ),
     ),
   );
   name.focus();

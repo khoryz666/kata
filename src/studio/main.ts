@@ -7,6 +7,8 @@ import { initConsent } from "../site/consent.ts";
 import type { Plan } from "../shared/plan.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition } from "./cell.ts";
 import { APP_SCREENS, LOCKED, isDemo, type LockedFeature } from "./demo.ts";
+import { db } from "../app/supabase.ts";
+import { userMenu } from "../app/usermenu.ts";
 import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import type { Joints, Pose } from "./kinematics.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, endOf, stepEnd, type Program } from "./motion.ts";
@@ -238,6 +240,36 @@ function button(text: string, className: string): HTMLButtonElement {
 }
 
 function renderFeatures(): void {
+  // The same person's menu as the app; the demo has a way in instead.
+  const barActions = document.querySelector<HTMLElement>(".bar-actions")!;
+  if (isDemo) {
+    const signIn = document.createElement("a");
+    signIn.className = "btn btn-ink bar-signin";
+    signIn.href = "/app";
+    signIn.textContent = "Sign in";
+    barActions.append(signIn);
+  } else {
+    void db.auth.getSession().then(({ data }) => {
+      const email = data.session?.user.email;
+      if (!email) return;
+      barActions.append(
+        userMenu({
+          email,
+          links: [
+            { label: "Open the app", href: "/app" },
+            {
+              label: "Sign out",
+              onClick: () =>
+                void db.auth.signOut().then(() => {
+                  location.href = "/app";
+                }),
+            },
+          ],
+        }),
+      );
+    });
+  }
+
   const nav = $("bar-nav");
   for (const screen of APP_SCREENS) {
     if (isDemo) nav.append(lock(button(LOCKED[screen.id].title, "bar-nav__item"), screen.id));
@@ -933,7 +965,7 @@ setPlayable(false);
 
 void modeReady.then((m) => {
   els.mode.textContent = m === "ai" ? "AI planner online" : "AI planner unavailable";
-  els.mode.className = `status ${m === "ai" ? "chip-twin" : "chip-down"}`;
+  els.mode.className = `status ${m === "ai" ? "status--twin" : "status--note"}`;
   if (m !== "ai") addBot(isDemo ? UI.demoNoPlanner : UI.noPlanner, { warn: true });
   const q = new URLSearchParams(location.search).get("q");
   if (q) send(q.slice(0, 2000));

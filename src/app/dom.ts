@@ -73,3 +73,55 @@ export function errorText(e: unknown): string {
   };
   return friendly[err.code ?? ""] ?? (typeof err.detail === "string" ? err.detail : err.message) ?? "Something went wrong.";
 }
+
+/**
+ * A placeholder while a screen loads: quiet grey blocks in the shape of what's coming, a
+ * page of rows or the cell with its side panel, instead of a bare "Loading…".
+ */
+export function skeleton(kind: "page" | "workspace"): HTMLElement {
+  const bar = (w: string, hgt = 12) => h("span", { class: "skeleton__bar", style: `width: ${w}; height: ${hgt}px` });
+  if (kind === "workspace") {
+    return h(
+      "div",
+      { class: "skeleton skeleton--workspace", role: "status", "aria-label": "Loading" },
+      h("div", { class: "skeleton__stage" }),
+      h("div", { class: "skeleton__side" }, bar("60%", 16), bar("90%"), bar("80%"), bar("85%"), bar("40%")),
+    );
+  }
+  return h(
+    "div",
+    { class: "skeleton skeleton--page", role: "status", "aria-label": "Loading" },
+    bar("180px", 24),
+    bar("420px"),
+    h("div", { class: "skeleton__rows" }, ...[0, 1, 2, 3].map(() => h("span", { class: "skeleton__row" }))),
+  );
+}
+
+/** What a list says when it has nothing in it: what goes here, and the next thing to do. */
+export function emptyState(title: string, text: string, ...actions: (Node | null)[]): HTMLElement {
+  return h(
+    "div",
+    { class: "empty-state" },
+    h("p", { class: "empty-state__title" }, title),
+    h("p", { class: "empty-state__text" }, text),
+    actions.some(Boolean) ? h("div", { class: "row" }, ...actions) : null,
+  );
+}
+
+/** A screen that couldn't load: what happened, and a way to try again. */
+export function errorState(message: string, retry?: () => void): HTMLElement {
+  const again = retry ? h("button", { type: "button", class: "btn" }, "Try again") : null;
+  again?.addEventListener("click", retry!);
+  return h(
+    "section",
+    { class: "app-page" },
+    h("div", { class: "empty-state empty-state--error", role: "alert" }, h("p", { class: "empty-state__title" }, "This page didn't load"), h("p", { class: "empty-state__text" }, message), again),
+  );
+}
+
+/** Two letters for a person's mark: from the name part of an email. */
+export function initials(email: string | null | undefined): string {
+  const name = (email ?? "?").split("@")[0].replace(/[^a-zA-Z]+/g, " ").trim();
+  const parts = name.split(" ").filter(Boolean);
+  return ((parts[0]?.[0] ?? "?") + (parts[1]?.[0] ?? parts[0]?.[1] ?? "")).toUpperCase();
+}

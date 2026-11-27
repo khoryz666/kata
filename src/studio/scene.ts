@@ -135,6 +135,8 @@ export class CellScene {
   private flight: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   /** Corner axes: the controller's base frame, turning with the view. */
   private readonly gizmoScene = new THREE.Scene();
+  /** Photo mode: no corner axes. */
+  private photographing = false;
   private readonly gizmoCamera = new THREE.OrthographicCamera(-1.7, 1.7, 1.7, -1.7, 0.1, 10);
   /** Resolves when the robot, boxes and lighting have loaded. */
   readonly assets: Promise<void>;
@@ -566,6 +568,7 @@ export class CellScene {
 
   /** Draws the corner axes over the top-right of the view, turning with the camera. */
   private renderGizmo(): void {
+    if (this.photographing) return;
     const size = 84;
     const margin = 12;
     const { clientWidth: W, clientHeight: H } = this.host;
@@ -1484,6 +1487,8 @@ export class CellScene {
    * labels or orbit, a set camera, and a graphite or warm-grey studio.
    */
   photo(o: { theme: "dark" | "light"; camera: [number, number, number]; target: [number, number, number]; fov?: number }): void {
+    // A still shows the cell, not the workspace's overlays.
+    this.photographing = true;
     const light = o.theme === "light";
     const bg = new THREE.Color(light ? 0xf2f1ee : 0x15171a);
     this.scene.background = bg;

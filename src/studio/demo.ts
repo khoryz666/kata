@@ -6,6 +6,10 @@ export const isDemo = location.pathname === "/demo";
  * you're signed in, so the demo explains the whole product.
  */
 export const LOCKED = {
+  program: {
+    title: "Program",
+    text: "Plan for your own cells, save programs to your workspace, and request approval to run them.",
+  },
   approvals: {
     title: "Approvals",
     text: "Review the simulation and sign one run of a program on one robot. Every run on a real arm is approved by a named person.",
@@ -44,6 +48,7 @@ export type LockedFeature = keyof typeof LOCKED;
 
 /** The app's screens, in its own order, for the Studio's top bar. */
 export const APP_SCREENS: { id: LockedFeature; href: string }[] = [
+  { id: "program", href: "/app#/program" },
   { id: "approvals", href: "/app#/approvals" },
   { id: "robots", href: "/app#/robots" },
   { id: "cells", href: "/app#/cells" },

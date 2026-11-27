@@ -17,11 +17,12 @@ import { toURScript } from "../../studio/urscript.ts";
 import type { Joints } from "../../studio/kinematics.ts";
 import { busy, errorText, h, toast, when } from "../dom.ts";
 import { fresh, listen, live, sendStop, watch, type RunEvent } from "../live.ts";
-import { app, canOperate, loadCells, loadRobots, online } from "../state.ts";
+import { app, canOperate, emailOf, loadCells, loadMembers, loadRobots, online } from "../state.ts";
+import { requestReview, reviewsAvailable, withReview, type Review } from "../reviews.ts";
 import { api, db } from "../supabase.ts";
 import { animate, showCell, stage, viewBar } from "../stage.ts";
 
-interface SavedProgram {
+interface SavedProgram extends Review {
   id: string;
   instruction: string;
   plan: Plan;
@@ -52,8 +53,13 @@ export function leaveProgram(): void {
 
 export async function programView(root: HTMLElement): Promise<void> {
   teardown?.();
-  await Promise.all([loadCells(), loadRobots()]);
+  await Promise.all([loadCells(), loadRobots(), loadMembers()]);
   mode ??= await plannerMode();
+  // For the first-run checklist: has this workspace saved a program, or run one, yet?
+  const [{ count: programCount }, { count: runCount }] = await Promise.all([
+    db.from("programs").select("id", { count: "exact", head: true }).eq("org_id", app.org!.id),
+    db.from("runs").select("id", { count: "exact", head: true }).eq("org_id", app.org!.id),
+  ]);
 
   // Selection, remembered per browser.
   let cellId: string | null = localStorage.getItem("sa_cell") || null;
@@ -537,13 +543,27 @@ export async function programView(root: HTMLElement): Promise<void> {
     if (tab === "script") showTab("script");
 
     if (!current) {
-      if (!note && !extra) parts.push(h("p", { class: "muted" }, "Describe a task for this cell below. The planner turns it into steps, the simulator checks every move, and nothing reaches a robot until someone approves it."));
+      if (!note && !extra) {
+        const list = checklist();
+        if (list) parts.push(list);
+        parts.push(h("p", { class: "muted" }, "Describe a task for this cell below. The planner turns it into steps, the simulator checks every move, and nothing reaches a robot until someone approves it."));
+      }
       notes.replaceChildren(...parts);
       approval.hidden = true;
       return;
     }
 
     const { plan, program } = current;
+    if (saved?.review_status === "returned") {
+      parts.push(
+        h(
+          "div",
+          { class: "warn" },
+          h("strong", {}, `Sent back by ${emailOf(saved.reviewed_by ?? null)}${saved.reviewed_at ? ` ${when(saved.reviewed_at)}` : ""}: `),
+          saved.review_note ?? "",
+        ),
+      );
+    }
     parts.push(h("p", { class: "result__reply" }, plan.reply));
     if (current.left?.length) parts.push(h("div", { class: "warn" }, h("strong", {}, "Part of that I couldn't do:"), h("ul", {}, ...current.left.map((t) => h("li", {}, t)))));
     const issues = saved ? saved.issues : program.issues;
@@ -593,11 +613,33 @@ export async function programView(root: HTMLElement): Promise<void> {
       buttons.push(saveBtn);
       hintText = "Saved programs need a named person's approval before they run.";
     } else {
-      // Approving happens on its own screen: the whole simulation watched, then one signed run.
-      if (saved.issues.length) hintText = "The server's simulation found problems, so this can't be approved.";
-      else {
-        buttons.push(h("a", { class: "btn btn-signal", href: `#/approvals/${saved.id}` }, "Review and approve"));
-        hintText = "Saved. A named owner or operator reviews it and approves one run.";
+      // Approving happens on its own screen: asked for here, then the whole simulation
+      // watched there, and one signed run.
+      const done = saved;
+      if (done.issues.length) hintText = "The server's simulation found problems, so this can't be approved.";
+      else if (reviewsAvailable && done.review_status !== "requested") {
+        const ask = h("button", { type: "button", class: "btn btn-ink" }, done.review_status === "returned" ? "Request approval again" : "Request approval");
+        ask.addEventListener("click", () =>
+          void busy(ask, "Requesting…", async () => {
+            try {
+              Object.assign(done, await requestReview(done.id));
+              toast("Approval requested. It's in the Approvals queue.");
+            } catch (e) {
+              toast(errorText(e), "bad");
+            }
+            renderResult();
+          }),
+        );
+        buttons.push(ask);
+        hintText =
+          done.review_status === "returned"
+            ? "Sent back: see the note above. Replan and save a new version, or ask again as it is."
+            : "Saved. Request approval to put it in the Approvals queue.";
+      } else {
+        buttons.push(h("a", { class: "btn btn-signal", href: `#/approvals/${done.id}` }, "Review and approve"));
+        hintText = reviewsAvailable
+          ? `Approval requested${done.requested_at ? ` ${when(done.requested_at)}` : ""}. An owner or operator reviews it and approves one run.`
+          : "Saved. A named owner or operator reviews it and approves one run.";
       }
     }
     actions.replaceChildren(...buttons);
@@ -606,11 +648,63 @@ export async function programView(root: HTMLElement): Promise<void> {
     approval.hidden = false;
   }
 
+  /** Getting a workspace going, step by step, ticked from what it already has. Hidden per workspace. */
+  function checklist(): HTMLElement | null {
+    const key = `kata.checklist.${app.org!.id}`;
+    try {
+      if (localStorage.getItem(key) === "hidden") return null;
+    } catch {
+      // Storage blocked: show it.
+    }
+    const steps: { done: boolean; title: string; text: string; action: HTMLElement }[] = [
+      { done: app.cells.length > 0, title: "Lay out your cell", text: "Where the robot's stations are. Until then, plans use the demo cell.", action: h("a", { href: "#/cells" }, "Cells") },
+      { done: app.robots.some((r) => r.bridge_user), title: "Add your robot and pair its bridge", text: "A PC next to the controller runs the bridge.", action: h("a", { href: "#/robots" }, "Robots") },
+      { done: Boolean(programCount), title: "Plan and save a program", text: "Describe a task below, watch it simulate, then save it.", action: h("a", { href: "#instruction" }, "Plan") },
+      { done: Boolean(runCount), title: "Get a run approved", text: "Request approval; an owner or operator reviews and signs one run.", action: h("a", { href: "#/approvals" }, "Approvals") },
+      { done: app.members.filter((m) => m.role !== "bridge").length > 1, title: "Invite your team", text: "Operators approve runs; viewers watch.", action: h("a", { href: "#/team" }, "Team") },
+    ];
+    const left = steps.filter((s) => !s.done).length;
+    if (!left) return null;
+    const plan = steps[2].action;
+    plan.addEventListener("click", (e) => {
+      e.preventDefault();
+      input.focus();
+    });
+    const hide = h("button", { type: "button", class: "btn btn-quiet" }, "Hide");
+    const box = h(
+      "section",
+      { class: "checklist", "aria-label": "Getting started" },
+      h("div", { class: "checklist__head" }, h("h2", {}, "Getting started"), h("span", { class: "muted" }, `${steps.length - left} of ${steps.length} done`), hide),
+      h(
+        "ol",
+        {},
+        ...steps.map((s) =>
+          h(
+            "li",
+            { class: s.done ? "done" : "" },
+            h("span", { class: "checklist__mark", "aria-label": s.done ? "Done" : "To do" }),
+            h("span", { class: "checklist__text" }, h("strong", {}, s.title), h("span", { class: "muted" }, s.text)),
+            s.done ? null : s.action,
+          ),
+        ),
+      ),
+    );
+    hide.addEventListener("click", () => {
+      try {
+        localStorage.setItem(key, "hidden");
+      } catch {
+        // Storage blocked: hidden until the page reloads.
+      }
+      box.remove();
+    });
+    return box;
+  }
+
   async function loadRecent() {
-    let q = db.from("programs").select("id, instruction, plan, issues, cycle_seconds, created_at, cell_id").eq("org_id", app.org!.id).order("created_at", { ascending: false }).limit(12);
-    q = cellId ? q.eq("cell_id", cellId) : q.is("cell_id", null);
-    const { data } = await q;
-    const rows = (data ?? []) as SavedProgram[];
+    const rows = await withReview<SavedProgram>("id, instruction, plan, issues, cycle_seconds, created_at, cell_id", (columns) => {
+      const q = db.from("programs").select(columns).eq("org_id", app.org!.id).order("created_at", { ascending: false }).limit(12);
+      return cellId ? q.eq("cell_id", cellId) : q.is("cell_id", null);
+    });
     recent.replaceChildren(
       ...(rows.length
         ? rows.map((p) =>
@@ -633,7 +727,11 @@ export async function programView(root: HTMLElement): Promise<void> {
                 },
               },
               h("span", {}, p.instruction),
-              h("span", { class: "muted" }, `${when(p.created_at)} · ${Number(p.cycle_seconds).toFixed(0)} s${p.issues.length ? " · has problems" : ""}`),
+              h(
+                "span",
+                { class: "muted" },
+                `${when(p.created_at)} · ${Number(p.cycle_seconds).toFixed(0)} s${p.issues.length ? " · has problems" : p.review_status === "requested" ? " · waiting for approval" : p.review_status === "returned" ? " · sent back" : ""}`,
+              ),
             ),
           )
         : [h("p", { class: "muted" }, "Saved programs for this cell appear here.")]),

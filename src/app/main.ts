@@ -1,16 +1,15 @@
 import "../styles/base.css";
 import "../styles/site.css";
 import "../styles/app.css";
-import { h, toast } from "./dom.ts";
+import { errorState, h, skeleton } from "./dom.ts";
 import { watch } from "./live.ts";
 import { app, chooseOrg, loadOrgs } from "./state.ts";
 import { db } from "./supabase.ts";
 import { hasAccess, rememberConsent, takeConsent, takeNext } from "./access.ts";
 import { createOrgView, noAccessView, setPasswordView, signInView } from "./views/auth.ts";
-import { approvalsView, leaveApprovals } from "./views/approvals.ts";
-import { cellsView } from "./views/cells.ts";
+import { refreshApprovalCount } from "./reviews.ts";
+import { userMenu } from "./usermenu.ts";
 import { consentView } from "./views/consent.ts";
-import { leaveProgram, programView } from "./views/program.ts";
 import { robotsView } from "./views/robots.ts";
 import { runsView } from "./views/runs.ts";
 import { teamView } from "./views/team.ts";
@@ -18,7 +17,6 @@ import { teamView } from "./views/team.ts";
 const view = document.querySelector<HTMLElement>("[data-view]")!;
 const tabs = document.querySelector<HTMLElement>("[data-tabs]")!;
 const userBox = document.querySelector<HTMLElement>("[data-user]")!;
-const orgSelect = document.querySelector<HTMLSelectElement>("[data-org]")!;
 
 async function signOut(): Promise<void> {
   await watch(null);
@@ -27,12 +25,32 @@ async function signOut(): Promise<void> {
   location.hash = "";
   void boot();
 }
-document.querySelector("[data-signout]")!.addEventListener("click", () => void signOut());
 
-orgSelect.addEventListener("change", () => {
-  chooseOrg(orgSelect.value);
-  void route();
-});
+/** The person's menu: email, a workspace switcher when there is more than one, the Studio, Sign out. */
+function renderUserMenu(): void {
+  const body: Node[] = [];
+  if (app.orgs.length > 1) {
+    const select = h(
+      "select",
+      { "aria-label": "Workspace" },
+      ...app.orgs.map((o) => h("option", { value: o.id, selected: o.id === app.org?.id }, `${o.name} · ${o.role}`)),
+    );
+    select.addEventListener("change", () => {
+      chooseOrg(select.value);
+      renderUserMenu();
+      void route();
+    });
+    body.push(h("label", { class: "field" }, h("span", { class: "field__label" }, "Workspace"), select));
+  }
+  userBox.replaceChildren(
+    userMenu({
+      email: app.user?.email ?? "",
+      subtitle: app.org ? app.org.name : undefined,
+      body,
+      links: [{ label: "Open the Studio", href: "/studio" }, { label: "Sign out", onClick: () => void signOut() }],
+    }),
+  );
+}
 
 async function boot(): Promise<void> {
   // Sign-in links come back with ?code=…; supabase-js exchanges it, then we tidy the URL.
@@ -67,21 +85,22 @@ async function boot(): Promise<void> {
   const next = takeNext();
   if (next) return location.replace(next);
 
-  document.querySelector("[data-email]")!.textContent = app.user.email ?? "";
   try {
     await loadOrgs();
   } catch (e) {
     view.replaceChildren(h("p", { class: "empty" }, `Couldn't load your workspaces: ${(e as Error).message}`));
     return;
   }
-  orgSelect.hidden = !app.org;
+  renderUserMenu();
   if (!app.org) {
     tabs.hidden = true;
     return createOrgView(view, () => void boot());
   }
-  orgSelect.replaceChildren(...app.orgs.map((o) => h("option", { value: o.id, selected: o.id === app.org!.id }, `${o.name} · ${o.role}`)));
   await route();
 }
+
+/** Tidies up the screen being left (live channels, frame hooks). */
+let leaveScreen: (() => void) | null = null;
 
 async function route(): Promise<void> {
   if (!app.user || !app.org) return;
@@ -90,17 +109,29 @@ async function route(): Promise<void> {
     if (a.dataset.tab === page) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
-  leaveProgram();
-  leaveApprovals();
+  leaveScreen?.();
+  leaveScreen = null;
+  void refreshApprovalCount();
+  // A placeholder in the shape of what's coming while the screen loads its data.
+  const withCell = page === "program" || page === "approvals" || (page === "cells" && arg !== undefined);
+  view.replaceChildren(skeleton(withCell ? "workspace" : "page"));
   try {
-    if (page === "approvals") await approvalsView(view, arg);
-    else if (page === "robots") await robotsView(view);
-    else if (page === "cells") await cellsView(view, arg);
+    // Screens with a 3D cell load three.js with them, so Runs and Team open without it.
+    if (page === "approvals") {
+      const m = await import("./views/approvals.ts");
+      leaveScreen = m.leaveApprovals;
+      await m.approvalsView(view, arg);
+    } else if (page === "robots") await robotsView(view);
+    else if (page === "cells") await (await import("./views/cells.ts")).cellsView(view, arg);
     else if (page === "runs") await runsView(view);
     else if (page === "team") await teamView(view);
-    else await programView(view);
+    else {
+      const m = await import("./views/program.ts");
+      leaveScreen = m.leaveProgram;
+      await m.programView(view);
+    }
   } catch (e) {
-    toast((e as Error).message || "Something went wrong", "bad");
+    view.replaceChildren(errorState((e as Error).message || "Something went wrong.", () => void route()));
   }
 }
 

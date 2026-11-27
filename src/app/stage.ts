@@ -5,11 +5,13 @@ import "../styles/studio.css";
 import { CellState, DEFAULT_CELL, type CellDefinition } from "../studio/cell.ts";
 import { HOME_JOINTS } from "../studio/motion.ts";
 import { CellScene, type CameraView } from "../studio/scene.ts";
+import { frame } from "./frame.ts";
+
+export { animate } from "./frame.ts";
 
 let scene: CellScene | null = null;
 const host = document.createElement("div");
 host.className = "canvas stage";
-let onFrame: ((dt: number) => void) | null = null;
 let shownCell: CellDefinition | null = null;
 
 export function stage(container: HTMLElement): CellScene {
@@ -20,21 +22,17 @@ export function stage(container: HTMLElement): CellScene {
     scene.setRobot(HOME_JOINTS, 0.24);
     showCell(DEFAULT_CELL);
     let last = performance.now();
-    requestAnimationFrame(function frame(now: number) {
+    requestAnimationFrame(function loop(now: number) {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      onFrame?.(dt);
+      frame(dt);
       scene!.render(dt);
-      requestAnimationFrame(frame);
+      requestAnimationFrame(loop);
     });
   }
   return scene;
 }
 
-/** What runs every frame: a simulation player, the live twin, or nothing. */
-export function animate(fn: ((dt: number) => void) | null): void {
-  onFrame = fn;
-}
 
 /** Shows a cell in its starting layout (and makes it the cell the planner uses). */
 export function showCell(def: CellDefinition): CellState {
