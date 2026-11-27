@@ -7,6 +7,7 @@ import { app, chooseOrg, loadOrgs } from "./state.ts";
 import { db } from "./supabase.ts";
 import { hasAccess, rememberConsent, takeConsent, takeNext } from "./access.ts";
 import { createOrgView, noAccessView, setPasswordView, signInView } from "./views/auth.ts";
+import { approvalsView, leaveApprovals } from "./views/approvals.ts";
 import { cellsView } from "./views/cells.ts";
 import { consentView } from "./views/consent.ts";
 import { leaveProgram, programView } from "./views/program.ts";
@@ -90,8 +91,10 @@ async function route(): Promise<void> {
     else a.removeAttribute("aria-current");
   }
   leaveProgram();
+  leaveApprovals();
   try {
-    if (page === "robots") await robotsView(view);
+    if (page === "approvals") await approvalsView(view, arg);
+    else if (page === "robots") await robotsView(view);
     else if (page === "cells") await cellsView(view, arg);
     else if (page === "runs") await runsView(view);
     else if (page === "team") await teamView(view);

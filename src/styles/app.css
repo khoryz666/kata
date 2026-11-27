@@ -1257,3 +1257,228 @@ body.app {
     display: none;
   }
 }
+
+/* ---------- Approvals: queue, simulation, review ---------- */
+
+.approvals {
+  flex: none;
+  display: flex;
+  min-height: 0;
+  height: calc(100dvh - 48px);
+}
+
+.queue {
+  width: 280px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--i-line);
+  background: var(--i-surface);
+}
+
+.queue h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--i-line);
+  font-size: var(--i-t-panel);
+}
+
+.queue__count {
+  font-family: var(--i-mono);
+  font-size: var(--i-t-small);
+  font-weight: 500;
+  color: var(--i-muted);
+}
+
+.queue__empty {
+  padding: 12px 16px;
+}
+
+.queue__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--i-line);
+  color: var(--i-ink) !important;
+  text-decoration: none;
+}
+
+.queue__item:hover {
+  background: var(--i-ground);
+}
+
+.queue__item[aria-current="true"] {
+  background: var(--i-sunken);
+  box-shadow: inset 2px 0 0 var(--i-ink);
+}
+
+.queue__title {
+  font-weight: 500;
+}
+
+.approvals__empty {
+  flex: 1;
+  padding: 32px;
+  max-width: 640px;
+}
+
+.approvals__empty h1 {
+  font-size: var(--i-t-page);
+}
+
+.approvals__empty p {
+  margin-top: 8px;
+  color: var(--i-text);
+  font-size: 14px;
+}
+
+.review {
+  overflow-y: auto;
+}
+
+.review__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--i-line);
+}
+
+.review__head h1 {
+  font-size: var(--i-t-section);
+}
+
+.review__meta {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border: 1px solid var(--i-line-strong);
+  border-radius: var(--i-r-tag);
+  font-family: var(--i-mono);
+  font-size: var(--i-t-small);
+}
+
+.review__section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--i-line);
+}
+
+.review__section h2 {
+  font-size: var(--i-t-panel);
+}
+
+.review__section--steps {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.review__section--steps h2 {
+  padding: 0 16px;
+}
+
+.review__steps {
+  flex: none;
+  max-height: 300px;
+}
+
+.diff {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--i-mono);
+  font-size: var(--i-t-small);
+  line-height: 1.6;
+}
+
+.diff li {
+  display: flex;
+  gap: 8px;
+}
+
+.diff__add {
+  color: var(--i-clear-text);
+}
+
+.diff__del {
+  color: var(--i-fault);
+}
+
+/* The approval: framed in ink, the one orange button inside it */
+.approve-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 16px;
+  padding: 14px;
+  border: 1px solid var(--i-ink);
+  background: var(--i-surface);
+}
+
+.approve-box h2 {
+  font-size: var(--i-t-panel);
+}
+
+.approve-box p {
+  line-height: 1.5;
+  color: var(--i-text);
+}
+
+.approve-box__check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.approve-box__check input {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.approve-box .btn-signal {
+  height: 40px;
+}
+
+@media (max-width: 1100px) {
+  .queue {
+    width: 220px;
+  }
+}
+
+@media (max-width: 900px) {
+  .approvals {
+    height: auto;
+    flex-direction: column;
+  }
+
+  .queue {
+    width: 100%;
+    max-height: 40vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--i-line);
+  }
+
+  .approvals .viewport {
+    flex: none;
+    border-right: 0;
+  }
+
+  .approvals .stage {
+    flex: none;
+    height: 52vh;
+    min-height: 320px;
+  }
+
+  .approvals .review {
+    width: 100%;
+  }
+}

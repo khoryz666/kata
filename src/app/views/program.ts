@@ -16,7 +16,7 @@ import { Player } from "../../studio/player.ts";
 import { toURScript } from "../../studio/urscript.ts";
 import type { Joints } from "../../studio/kinematics.ts";
 import { busy, errorText, h, toast, when } from "../dom.ts";
-import { fresh, listen, live, sendRun, sendStop, watch, type RunEvent } from "../live.ts";
+import { fresh, listen, live, sendStop, watch, type RunEvent } from "../live.ts";
 import { app, canOperate, loadCells, loadRobots, online } from "../state.ts";
 import { api, db } from "../supabase.ts";
 import { animate, showCell, stage, viewBar } from "../stage.ts";
@@ -486,34 +486,8 @@ export async function programView(root: HTMLElement): Promise<void> {
     });
   }
 
-  /** Whether the bridge has said anything about the active run yet. */
-  let answered = false;
-
-  async function approveAndRun(button: HTMLButtonElement) {
-    const r = app.robots.find((x) => x.id === robotId);
-    if (!saved || !r) return;
-    const ok = confirm(
-      `Run "${saved.instruction}" on ${r.name}?\n\nYou are approving this exact program, as simulated. It starts only when someone at the bridge PC, at the cell, confirms it there.`,
-    );
-    if (!ok) return;
-    await busy(button, "Approving…", async () => {
-      const { run } = await api<{ run: { id: string } }>("approve", { programId: saved!.id, robotId });
-      activeRun = run.id;
-      answered = false;
-      await sendRun(run.id);
-      setView("live");
-      toast("Approved. Confirm the start at the bridge PC.");
-      renderResult("Waiting for the bridge…");
-      // If the bridge never answers (not even to say it's waiting for confirmation), say so.
-      setTimeout(() => {
-        if (activeRun === run.id && !answered && !live.state?.playing) renderResult("The bridge hasn't answered. Is it online? The approval expires after 5 minutes.");
-      }, 12_000);
-    });
-  }
-
   function onRunEvent(e: RunEvent) {
     if (e.runId !== activeRun) return;
-    answered = true;
     const text: Record<RunEvent["status"], string> = {
       waiting: "Approved. Waiting for someone at the bridge PC to check the cell and confirm the start.",
       running: "Running on the robot…",
@@ -619,15 +593,12 @@ export async function programView(root: HTMLElement): Promise<void> {
       buttons.push(saveBtn);
       hintText = "Saved programs need a named person's approval before they run.";
     } else {
-      const r = app.robots.find((x) => x.id === robotId);
-      const cellArm = cellDef().arm ?? "UR10e";
-      const wrongArm = Boolean(r && r.model !== cellArm);
-      const run = h("button", { type: "button", class: "btn btn-signal" }, r ? `Approve and run on ${r.name}` : "Add a robot to run this");
-      run.disabled = Boolean(!r || !r.bridge_user || saved.issues.length || activeRun || wrongArm);
-      run.addEventListener("click", () => void approveAndRun(run));
-      buttons.push(run);
-      if (wrongArm) hintText = `This cell is laid out for a ${cellArm}; ${r!.name} is a ${r!.model}.`;
-      else if (r && !r.bridge_user) hintText = "Pair a bridge with this robot first.";
+      // Approving happens on its own screen: the whole simulation watched, then one signed run.
+      if (saved.issues.length) hintText = "The server's simulation found problems, so this can't be approved.";
+      else {
+        buttons.push(h("a", { class: "btn btn-signal", href: `#/approvals/${saved.id}` }, "Review and approve"));
+        hintText = "Saved. A named owner or operator reviews it and approves one run.";
+      }
     }
     actions.replaceChildren(...buttons);
     hint.textContent = hintText;
