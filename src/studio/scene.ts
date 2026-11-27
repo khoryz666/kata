@@ -688,9 +688,9 @@ export class CellScene {
     } else if (st.kind === "pallet") {
       this.fixtures.add(euroPallet(cx, cz, w, d, top, FLOOR_Y));
     } else if (st.kind === "bin") {
-      // Shallow bins are stacking crates; deep ones are storage containers.
+      // Shallow bins are stacking crates; deep ones are open industrial containers.
       const wallTop = stationWallTop(st);
-      this.addBin(wallTop - FLOOR_Y < 0.3 ? "tote" : "container", cx, cz, w, d, rise, wallTop);
+      this.addBin(wallTop - FLOOR_Y < 0.3 ? "tote" : "bin", cx, cz, w, d, rise, wallTop);
     } else if (st.kind === "table") {
       this.fixtures.add(fixtureTable(cx, cz, w, d, top, FLOOR_Y));
     } else if (st.kind === "machine") {
@@ -724,7 +724,7 @@ export class CellScene {
    * A bin from a downloaded model, fitted to the station's footprint and wall height. Plain
    * walls stand in until the model has loaded (or if it can't be).
    */
-  private addBin(name: "bin" | "tote" | "container", cx: number, cz: number, w: number, d: number, floorRise: number, wallTop: number): void {
+  private addBin(name: "bin" | "tote", cx: number, cz: number, w: number, d: number, floorRise: number, wallTop: number): void {
     const wallH = wallTop - FLOOR_Y;
     const holder = new THREE.Group();
     const stand = new THREE.Group();
