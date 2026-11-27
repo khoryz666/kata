@@ -28,7 +28,7 @@ import {
   type ObjectState,
   type StationDef,
 } from "./cell.ts";
-import { REACH, currentArm, type Joints } from "./kinematics.ts";
+import { currentArm, type Joints } from "./kinematics.ts";
 import { RobotModel } from "./robot.ts";
 import { separation, type Separation } from "./safety.ts";
 
@@ -38,6 +38,16 @@ const BOX_COLORS: Record<Color, number> = {
   yellow: 0xe8b53a,
   green: 0x2eaf6b,
 };
+
+/** The twin's own marks (path, slots, reach): one cool colour. Orange is kept for safety. */
+const TWIN = 0x7cc4ff;
+/** Shop floor and background: one graphite, a step apart, so machines stand out. */
+const BACKDROP = 0x1e2125;
+const SHOP_FLOOR = 0x24272c;
+const CELL_PLATE = 0x2c3036;
+
+/** Standard camera views for the toolbar. */
+export type CameraView = "iso" | "top" | "front" | "side";
 
 const RAW = new THREE.MeshStandardMaterial({ color: 0x8e959e, roughness: 0.62, metalness: 0.55 });
 const MACHINED = new THREE.MeshStandardMaterial({ color: 0xdfe3e8, roughness: 0.18, metalness: 0.95 });
@@ -77,8 +87,16 @@ export class CellScene {
   private key?: THREE.DirectionalLight;
   private rim?: THREE.DirectionalLight;
   private floorMesh?: THREE.Mesh;
-  private grid?: THREE.GridHelper;
-  private ring?: THREE.Line;
+  private grid?: THREE.Mesh;
+  /** The arm's reach on the floor: a faint area, its edge, and the distance. */
+  private readonly reach = new THREE.Group();
+  private showReach = true;
+  /** Where the camera rests for this arm (Iso), and a move in progress to a standard view. */
+  private home = { pos: new THREE.Vector3(2.6, 2.45, 3.2), target: new THREE.Vector3(0, 0.4, 0) };
+  private flight: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  /** Corner axes: the controller's base frame, turning with the view. */
+  private readonly gizmoScene = new THREE.Scene();
+  private readonly gizmoCamera = new THREE.OrthographicCamera(-1.7, 1.7, 1.7, -1.7, 0.1, 10);
   /** Resolves when the robot, boxes and lighting have loaded. */
   readonly assets: Promise<void>;
   private readonly controls: OrbitControls;
@@ -175,8 +193,8 @@ export class CellScene {
     this.labels.domElement.className = "cell-labels";
     host.append(this.labels.domElement);
 
-    this.scene.background = new THREE.Color(0x15171a);
-    this.scene.fog = new THREE.Fog(0x15171a, 7, 16);
+    this.scene.background = new THREE.Color(BACKDROP);
+    this.scene.fog = new THREE.Fog(BACKDROP, 9, 22);
     this.world.position.y = PEDESTAL_HEIGHT;
     this.scene.add(this.world);
 
@@ -187,17 +205,20 @@ export class CellScene {
     this.controls.minDistance = 1.8;
     this.controls.maxDistance = 7;
     this.controls.maxPolarAngle = Math.PI * 0.47;
-    this.controls.autoRotate = true;
-    this.controls.autoRotateSpeed = 0.35;
+    // A workspace, not a showroom: the view holds still until someone moves it.
+    this.controls.autoRotate = false;
     this.controls.update();
-    // Hands on the camera: stop the idle orbit and the follow cam.
+    // Hands on the camera: stop the follow cam and any move to a standard view.
     this.controls.addEventListener("start", () => {
       this.controls.autoRotate = false;
       this.following = false;
+      this.flight = null;
     });
 
     this.addLights();
     this.addFloor();
+    this.layReach();
+    this.buildGizmo();
     this.world.add(this.fixtures);
     this.buildCell(DEFAULT_CELL);
     this.addPerson();
@@ -230,31 +251,165 @@ export class CellScene {
   private addFloor(): void {
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(40, 40),
-      new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ color: SHOP_FLOOR, roughness: 0.92 }),
     );
     this.floorMesh = floor;
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    const grid = new THREE.GridHelper(10, 40, 0x2e3238, 0x23262b);
+    const grid = engineeringGrid();
     grid.position.y = 0.002;
     this.scene.add(grid);
     this.grid = grid;
 
-    // Reach envelope on the floor, in the digital-twin colour.
-    const ring = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(
-        Array.from({ length: 129 }, (_, i) => {
-          const a = (i / 128) * Math.PI * 2;
-          return new THREE.Vector3(Math.cos(a) * REACH, 0.004, Math.sin(a) * REACH);
-        }),
-      ),
-      new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 0.06, gapSize: 0.05, transparent: true, opacity: 0.5 }),
+    this.reach.position.y = 0.004;
+    this.scene.add(this.reach);
+  }
+
+  /** The reach for the arm in use: a faint area, a thin edge, and the distance at the rim. */
+  private layReach(): void {
+    for (const child of [...this.reach.children]) {
+      this.reach.remove(child);
+      if (child instanceof CSS2DObject) child.element.remove();
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        (child.material as THREE.Material).dispose();
+      }
+    }
+    const r = currentArm().reach;
+    const area = new THREE.Mesh(
+      new THREE.CircleGeometry(r, 128),
+      new THREE.MeshBasicMaterial({ color: TWIN, transparent: true, opacity: 0.05, depthWrite: false }),
     );
-    ring.computeLineDistances();
-    this.scene.add(ring);
-    this.ring = ring;
+    const edge = new THREE.Mesh(
+      new THREE.RingGeometry(r - 0.004, r + 0.004, 192),
+      new THREE.MeshBasicMaterial({ color: TWIN, transparent: true, opacity: 0.6, depthWrite: false }),
+    );
+    for (const m of [area, edge]) {
+      m.rotation.x = -Math.PI / 2;
+      this.reach.add(m);
+    }
+    const el = document.createElement("div");
+    el.className = "cell-measure";
+    el.textContent = `Reach ${Math.round(r * 1000)} mm`;
+    const label = new CSS2DObject(el);
+    const a = (-20 * Math.PI) / 180;
+    label.position.set(Math.cos(a) * r, 0.01, Math.sin(a) * r);
+    this.reach.add(label);
+    this.reach.visible = this.showReach;
+  }
+
+  /** Reach area on or off (the toolbar's Reach button). */
+  setReach(on: boolean): void {
+    this.showReach = on;
+    this.reach.visible = on;
+  }
+
+  /**
+   * The cell's floor: a lighter plate over its stations and the arm's reach, edged with
+   * yellow and black floor tape, so it reads as a cell on a shop floor.
+   */
+  private layFloorPlate(def: CellDefinition): void {
+    const r = currentArm().reach;
+    let minX = -r, maxX = r, minZ = -r, maxZ = r;
+    for (const st of def.stations) {
+      minX = Math.min(minX, st.center[0] - st.size[0] / 2);
+      maxX = Math.max(maxX, st.center[0] + st.size[0] / 2);
+      minZ = Math.min(minZ, st.center[1] - st.size[1] / 2);
+      maxZ = Math.max(maxZ, st.center[1] + st.size[1] / 2);
+    }
+    const m = Math.max(0.2, r * 0.25);
+    minX -= m;
+    maxX += m;
+    minZ -= m;
+    maxZ += m;
+    const w = maxX - minX, d = maxZ - minZ, cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ color: CELL_PLATE, roughness: 0.85 }));
+    plate.rotation.x = -Math.PI / 2;
+    plate.position.set(cx, FLOOR_Y + 0.001, cz);
+    plate.receiveShadow = true;
+    this.fixtures.add(plate);
+
+    const tape = 0.05;
+    const strip = (length: number, x: number, z: number, alongZ: boolean) => {
+      const map = hazardTexture().clone();
+      map.repeat.set(length / 0.1, 1);
+      map.needsUpdate = true;
+      const material = new THREE.MeshStandardMaterial({ map, roughness: 0.7 });
+      material.userData.ownMap = true;
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(length, tape), material);
+      mesh.rotation.set(-Math.PI / 2, 0, alongZ ? Math.PI / 2 : 0);
+      mesh.position.set(x, FLOOR_Y + 0.003, z);
+      mesh.receiveShadow = true;
+      this.fixtures.add(mesh);
+    };
+    strip(w + tape, cx, minZ, false);
+    strip(w + tape, cx, maxZ, false);
+    strip(d - tape, minX, cz, true);
+    strip(d - tape, maxX, cz, true);
+  }
+
+  // Camera views ------------------------------------------------------------
+
+  /** Moves the camera to a standard view: Iso is this arm's own framing. */
+  view(name: CameraView): void {
+    const { pos: home, target } = this.home;
+    const dist = home.distanceTo(target);
+    const t = target.clone();
+    const pos =
+      name === "iso"
+        ? home.clone()
+        : name === "top"
+          ? t.clone().add(new THREE.Vector3(0, dist * 1.1, 0.001))
+          : name === "front"
+            ? t.clone().add(new THREE.Vector3(0, dist * 0.3, dist))
+            : t.clone().add(new THREE.Vector3(dist, dist * 0.3, 0));
+    this.following = false;
+    this.flight = { pos, target: t };
+  }
+
+  /** The corner axes: X red, Y green, Z blue, in the controller's base frame. */
+  private buildGizmo(): void {
+    // Studio (x, y up, z) to base frame: X = -x, Y = z, Z = y (urscript.ts toBase).
+    const axes: [THREE.Vector3, number, string][] = [
+      [new THREE.Vector3(-1, 0, 0), 0xe5484d, "X"],
+      [new THREE.Vector3(0, 0, 1), 0x46a758, "Y"],
+      [new THREE.Vector3(0, 1, 0), 0x3e8ee9, "Z"],
+    ];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const [dir, colour, name] of axes) {
+      const material = new THREE.MeshBasicMaterial({ color: colour, depthTest: false });
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1, 12), material);
+      shaft.quaternion.setFromUnitVectors(up, dir);
+      shaft.position.copy(dir).multiplyScalar(0.5);
+      this.gizmoScene.add(shaft);
+      const letter = new THREE.Sprite(new THREE.SpriteMaterial({ map: letterTexture(name, colour), depthTest: false }));
+      letter.position.copy(dir).multiplyScalar(1.35);
+      letter.scale.setScalar(0.55);
+      this.gizmoScene.add(letter);
+    }
+  }
+
+  /** Draws the corner axes over the top-right of the view, turning with the camera. */
+  private renderGizmo(): void {
+    const size = 84;
+    const margin = 12;
+    const { clientWidth: W, clientHeight: H } = this.host;
+    if (W < 360) return;
+    this.gizmoCamera.position.copy(this.camera.position).sub(this.controls.target).setLength(4);
+    this.gizmoCamera.up.copy(this.camera.up);
+    this.gizmoCamera.lookAt(0, 0, 0);
+    this.renderer.autoClear = false;
+    this.renderer.setScissorTest(true);
+    this.renderer.setScissor(W - size - margin, H - size - margin, size, size);
+    this.renderer.setViewport(W - size - margin, H - size - margin, size, size);
+    this.renderer.clearDepth();
+    this.renderer.render(this.gizmoScene, this.gizmoCamera);
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, W, H);
+    this.renderer.autoClear = true;
   }
 
   private add(mesh: THREE.Mesh, x: number, y: number, z: number): THREE.Mesh {
@@ -271,6 +426,7 @@ export class CellScene {
     // The gripper can differ per cell on the same arm, and it is part of the robot's model.
     if (currentArm().model !== this.robot.arm.model || this.robot.arm.gripper.kind !== currentArm().gripper.kind) this.swapArm();
     this.buildCell(def);
+    this.layReach();
     this.layZones();
     this.syncObjects(state);
   }
@@ -301,8 +457,13 @@ export class CellScene {
     const t = (currentArm().reach - 0.5) / 0.8;
     const lerp = (a: number, b: number) => a + (b - a) * t;
     this.controls.minDistance = lerp(0.7, 1.8);
-    this.controls.target.set(0, lerp(0.45, 0.4), 0);
-    this.camera.position.set(lerp(1.05, 2.6), lerp(1.15, 2.45), lerp(1.3, 3.2));
+    this.home = {
+      pos: new THREE.Vector3(lerp(1.05, 2.6), lerp(1.15, 2.45), lerp(1.3, 3.2)),
+      target: new THREE.Vector3(0, lerp(0.45, 0.4), 0),
+    };
+    this.flight = null;
+    this.controls.target.copy(this.home.target);
+    this.camera.position.copy(this.home.pos);
     this.controls.update();
   }
 
@@ -313,14 +474,18 @@ export class CellScene {
         if (m instanceof CSS2DObject) m.element.remove();
         if (m instanceof THREE.Mesh) {
           m.geometry.dispose();
-          for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose();
+          for (const mat of Array.isArray(m.material) ? m.material : [m.material]) {
+            if (mat.userData.ownMap) (mat as THREE.MeshStandardMaterial).map?.dispose();
+            mat.dispose();
+          }
         }
         if (m instanceof THREE.Light) m.dispose();
       });
     }
     this.machines.clear();
+    this.layFloorPlate(def);
     // Base pedestal, in every cell.
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x3a3e45, roughness: 0.55, metalness: 0.3 });
     const mount = currentArm().pedestal / 2;
     this.add(new THREE.Mesh(new THREE.CylinderGeometry(mount * 0.9, mount * 1.1, PEDESTAL_HEIGHT, 48), graphite), 0, -PEDESTAL_HEIGHT / 2, 0);
     if (def.demo) {
@@ -333,8 +498,8 @@ export class CellScene {
 
   /** Plain, readable versions of each station kind for custom cells. */
   private addStation(st: StationDef): void {
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
-    const rail = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.4, metalness: 0.6 });
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x3a3e45, roughness: 0.55, metalness: 0.3 });
+    const rail = new THREE.MeshStandardMaterial({ color: 0x5d636a, roughness: 0.4, metalness: 0.6 });
     const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
     const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
     const binMat = new THREE.MeshStandardMaterial({ color: 0x53575d, roughness: 0.5, metalness: 0.4 });
@@ -372,7 +537,7 @@ export class CellScene {
     }
 
     // Slot markers, so people can see where things will go.
-    const marker = new THREE.MeshBasicMaterial({ color: 0xf26a1b, transparent: true, opacity: 0.35 });
+    const marker = new THREE.MeshBasicMaterial({ color: TWIN, transparent: true, opacity: 0.35 });
     for (const [x, z] of stationSlots(st)) {
       const ring = new THREE.Mesh(new THREE.RingGeometry(0.035, 0.045, 32), marker);
       ring.rotation.x = -Math.PI / 2;
@@ -383,7 +548,7 @@ export class CellScene {
     el.className = "cell-label";
     el.textContent = st.label;
     const label = new CSS2DObject(el);
-    label.position.set(cx, Math.max(top, st.kind === "bin" || st.kind === "machine" ? stationWallTop(st) : top) + 0.12, cz + d / 2 + 0.05);
+    label.position.set(cx, Math.max(top, st.kind === "bin" || st.kind === "machine" ? stationWallTop(st) : top) + 0.005, cz + d / 2 - 0.02);
     this.fixtures.add(label);
     if (st.source) {
       // An endless supply: say what it keeps producing, next to the name.
@@ -398,8 +563,8 @@ export class CellScene {
   }
 
   private addFixtures(): void {
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.6, metalness: 0.3 });
-    const rail = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.4, metalness: 0.6 });
+    const graphite = new THREE.MeshStandardMaterial({ color: 0x3a3e45, roughness: 0.55, metalness: 0.3 });
+    const rail = new THREE.MeshStandardMaterial({ color: 0x5d636a, roughness: 0.4, metalness: 0.6 });
     const belt = new THREE.MeshStandardMaterial({ map: this.beltTexture, roughness: 0.85 });
     const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
     const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
@@ -435,7 +600,7 @@ export class CellScene {
     const camera = add(slab(0.12, 0.07, 0.09, graphite), 0, conveyorTop + 0.57, -0.93);
     const lens = new THREE.Mesh(
       new THREE.CylinderGeometry(0.022, 0.022, 0.02, 24),
-      new THREE.MeshStandardMaterial({ color: 0xf26a1b, emissive: 0xf26a1b, emissiveIntensity: 0.6 }),
+      new THREE.MeshStandardMaterial({ color: 0x1d2a35, emissive: 0x3e8ee9, emissiveIntensity: 0.35, roughness: 0.15, metalness: 0.4 }),
     );
     lens.position.set(0, -0.04, 0.02);
     camera.add(lens);
@@ -484,18 +649,18 @@ export class CellScene {
       const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
       const cz = (Math.min(...zs) + Math.max(...zs)) / 2;
       const at: Record<string, [number, number, number]> = {
-        conveyor: [cx, 0.62, cz - 0.3],
-        parts_table: [cx + 0.12, 0.02, cz],
+        conveyor: [cx, conveyorTop + 0.02, cz + 0.22],
+        parts_table: [cx + 0.12, loc.surface + 0.005, cz + 0.2],
         cnc: [cx - 0.12, 0.38, cz],
       };
-      label.position.set(...(at[loc.id] ?? [cx, 0.05, cz + 0.34]));
+      label.position.set(...(at[loc.id] ?? [cx, loc.surface + 0.005, cz + 0.3]));
       this.fixtures.add(label);
     }
   }
 
   private addMachine(id: string, at: { cx: number; cz: number; w: number; d: number; bed: number; wallTop: number }): void {
-    const body = new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.5, metalness: 0.4 });
-    const trim = new THREE.MeshStandardMaterial({ color: 0x43474d, roughness: 0.35, metalness: 0.6 });
+    const body = new THREE.MeshStandardMaterial({ color: 0x3d434b, roughness: 0.5, metalness: 0.4 });
+    const trim = new THREE.MeshStandardMaterial({ color: 0x5d636a, roughness: 0.35, metalness: 0.6 });
     const glass = new THREE.MeshStandardMaterial({
       color: 0x9fb4c8,
       roughness: 0.1,
@@ -627,7 +792,7 @@ export class CellScene {
         group.add(sticker);
         if (o.fragile || o.damaged) {
           const t = tag(o.fragile ? "Fragile" : "Damaged", o.fragile ? "warn" : "bad");
-          t.position.y = k.h / 2 + 0.06;
+          t.position.y = k.h / 2 + 0.005;
           group.add(t);
         }
         if (o.damaged) {
@@ -638,7 +803,7 @@ export class CellScene {
         }
       } else {
         const t = tag("14 kg", "info");
-        t.position.y = k.h / 2 + 0.06;
+        t.position.y = k.h / 2 + 0.005;
         group.add(t);
       }
       group.traverse((m) => {
@@ -665,7 +830,7 @@ export class CellScene {
       }
       if (o.fragile || o.damaged) {
         const t = tag(o.fragile ? "Fragile" : "Damaged", o.fragile ? "warn" : "bad");
-        t.position.y = k.h / 2 + 0.06;
+        t.position.y = k.h / 2 + 0.005;
         mesh.add(t);
       }
     } else if (o.kind === "crate") {
@@ -680,7 +845,7 @@ export class CellScene {
         mesh.add(s);
       }
       const t = tag("14 kg", "info");
-      t.position.y = k.h / 2 + 0.06;
+      t.position.y = k.h / 2 + 0.005;
       mesh.add(t);
     } else {
       mesh = new THREE.Mesh(
@@ -695,7 +860,7 @@ export class CellScene {
       mesh.add(tape);
       if (o.fragile || o.damaged) {
         const t = tag(o.fragile ? "Fragile" : "Damaged", o.fragile ? "warn" : "bad");
-        t.position.y = k.h / 2 + 0.06;
+        t.position.y = k.h / 2 + 0.005;
         mesh.add(t);
       }
       if (o.damaged) {
@@ -804,9 +969,8 @@ export class CellScene {
     const geometry = new THREE.BufferGeometry().setFromPoints(points.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
     this.path = new THREE.Line(
       geometry,
-      new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 0.04, gapSize: 0.03, transparent: true, opacity: 0.85 }),
+      new THREE.LineBasicMaterial({ color: TWIN, transparent: true, opacity: 0.5 }),
     );
-    this.path.computeLineDistances();
     this.world.add(this.path);
   }
 
@@ -823,7 +987,7 @@ export class CellScene {
     // Tension 0 keeps the corners of a traced rectangle square.
     const curve = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x, y + 0.004, z)), false, "catmullrom", 0);
     const geometry = new THREE.TubeGeometry(curve, Math.min(2048, points.length * 2), 0.003, 6, false);
-    this.trace = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0xf26a1b }));
+    this.trace = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: TWIN }));
     this.world.add(this.trace);
   }
 
@@ -1039,6 +1203,14 @@ export class CellScene {
     }
     this.updateSafety(dt);
 
+    // A move to a standard view eases in, then hands back to the orbit controls.
+    if (this.flight) {
+      const k = Math.min(1, dt * 6);
+      this.camera.position.lerp(this.flight.pos, k);
+      this.controls.target.lerp(this.flight.target, k);
+      if (this.camera.position.distanceTo(this.flight.pos) < 0.005) this.flight = null;
+    }
+
     // Ease the orbit target towards the gripper, keeping the whole cell in context.
     this.robot.tip.getWorldPosition(this.tipWorld);
     const goal = this.following ? this.tipWorld.clone().multiplyScalar(0.55).add(new THREE.Vector3(0, 0.25, 0)) : null;
@@ -1052,6 +1224,7 @@ export class CellScene {
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
+    this.renderGizmo();
     if (this.vision) this.renderVision();
   }
 
@@ -1066,10 +1239,7 @@ export class CellScene {
     this.scene.fog = new THREE.Fog(bg.getHex(), 6, 14);
     (this.floorMesh!.material as THREE.MeshStandardMaterial).color.set(light ? 0xe6e4df : 0x1a1c20);
     this.grid!.visible = false;
-    this.ring!.visible = false;
-    const ringMat = this.ring!.material as THREE.LineDashedMaterial;
-    ringMat.color.set(light ? 0x15171a : 0xffffff);
-    ringMat.opacity = light ? 0.55 : 0.5;
+    this.reach.visible = false;
     this.labels.domElement.style.display = "none";
     this.key!.intensity = light ? 2.1 : 2.6;
     this.rim!.intensity = light ? 0.35 : 0.9;
@@ -1089,7 +1259,7 @@ export class CellScene {
       this.setPerson(true);
       this.person.position.set(o.person[0], 0, o.person[1]);
     }
-    if (o.ring) this.ring!.visible = true;
+    if (o.ring) this.reach.visible = true;
   }
 
   private resize(): void {
@@ -1146,4 +1316,91 @@ function fit(model: THREE.Object3D, size: { w: number; h: number; d: number }, t
   outer.add(inner);
   inner.scale.set(size.w / dims.x, size.h / dims.y, size.d / dims.z);
   return outer;
+}
+
+/**
+ * The shop floor grid: 100 mm lines that fade out close in, 500 mm lines, and stronger 1 m
+ * lines, anti-aliased in the shader and fading with distance instead of ending at an edge.
+ */
+function engineeringGrid(): THREE.Mesh {
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+    uniforms: { uColor: { value: new THREE.Color(0xffffff) }, uFade: { value: 9 } },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorld;
+      void main() {
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz;
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uFade;
+      varying vec3 vWorld;
+      float lines(vec2 p, float size, float width) {
+        vec2 c = p / size;
+        vec2 g = abs(fract(c - 0.5) - 0.5) / fwidth(c);
+        return 1.0 - min(min(g.x, g.y) / width, 1.0);
+      }
+      void main() {
+        vec2 p = vWorld.xz;
+        float dist = length(p);
+        float minor = lines(p, 0.1, 1.0) * 0.045 * (1.0 - smoothstep(1.5, 3.5, dist));
+        float half_ = lines(p, 0.5, 1.0) * 0.08;
+        float major = lines(p, 1.0, 1.25) * 0.17;
+        float a = max(max(minor, half_), major) * (1.0 - smoothstep(uFade * 0.4, uFade, dist));
+        if (a < 0.002) discard;
+        gl_FragColor = vec4(uColor, a);
+      }`,
+  });
+  const grid = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), material);
+  grid.rotation.x = -Math.PI / 2;
+  grid.renderOrder = 1;
+  return grid;
+}
+
+let hazard: THREE.CanvasTexture | null = null;
+
+/** Yellow and black floor tape, one 100 mm repeat; strips clone it and set their own repeat. */
+function hazardTexture(): THREE.CanvasTexture {
+  if (hazard) return hazard;
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 32;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = "#16181b";
+  g.fillRect(0, 0, 64, 32);
+  g.fillStyle = "#e2b13c";
+  for (const x0 of [-32, 0, 32, 64]) {
+    g.beginPath();
+    g.moveTo(x0, 32);
+    g.lineTo(x0 + 16, 32);
+    g.lineTo(x0 + 48, 0);
+    g.lineTo(x0 + 32, 0);
+    g.closePath();
+    g.fill();
+  }
+  hazard = new THREE.CanvasTexture(canvas);
+  hazard.colorSpace = THREE.SRGBColorSpace;
+  hazard.wrapS = THREE.RepeatWrapping;
+  hazard.anisotropy = 4;
+  return hazard;
+}
+
+/** A crisp axis letter for the corner axes. */
+function letterTexture(text: string, colour: number): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 64;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = `#${new THREE.Color(colour).lerp(new THREE.Color(0xffffff), 0.3).getHexString()}`;
+  g.font = "600 44px 'IBM Plex Mono', ui-monospace, monospace";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(text, 32, 34);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }

@@ -1,0 +1,215 @@
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+/* Instrument: the shared parts of Kata's product UI (Studio, app, admin).
+   Calm light chrome; the digital twin stays dark. Neutral until something
+   changes state; orange (--i-signal) only on the approval path and for safety
+   events. One shape per job, no pills. Tokens: tokens.css, --i-*.
+   Everything is scoped to body.studio / body.app so the website's own .btn
+   and headings (site.css) are untouched. */
+
+:is(.studio, .app) {
+  background: var(--i-ground);
+  color: var(--i-ink);
+  font-family: var(--i-font);
+  font-size: var(--i-t-body);
+  line-height: 1.5;
+}
+
+:is(.studio, .app) :is(h1, h2, h3) {
+  font-family: var(--i-font);
+  font-stretch: normal;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+
+:is(.studio, .app) :focus-visible {
+  outline: 2px solid var(--i-ink);
+  outline-offset: 2px;
+}
+
+:is(.studio, .app) :is(code, pre, .mono) {
+  font-family: var(--i-mono);
+}
+
+/* ---------- Buttons: one shape, four weights ----------
+   .btn is the outline default. Weights: .btn-quiet / .btn-ink / .btn-signal,
+   with the app's older names mapped onto them. */
+
+:is(.studio, .app) .btn {
+  min-height: 0;
+  height: 36px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--i-line-strong);
+  border-radius: var(--i-r-control);
+  background: var(--i-surface);
+  color: var(--i-ink);
+  font-family: var(--i-font);
+  font-size: var(--i-t-body);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+:is(.studio, .app) .btn:hover:not(:disabled) {
+  border-color: var(--i-faint);
+}
+
+:is(.studio, .app) :is(.btn-quiet, .btn--light) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--i-text);
+}
+
+:is(.studio, .app) :is(.btn-quiet, .btn--light):hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--i-sunken);
+}
+
+:is(.studio, .app) :is(.btn-ink, .btn--primary) {
+  border-color: var(--i-ink);
+  background: var(--i-ink);
+  color: #fff;
+}
+
+:is(.studio, .app) :is(.btn-ink, .btn--primary):hover:not(:disabled) {
+  border-color: #000;
+  background: #000;
+}
+
+:is(.studio, .app) :is(.btn-signal, .btn--signal) {
+  border-color: var(--i-signal);
+  background: var(--i-signal);
+  color: #fff;
+  font-weight: 600;
+}
+
+:is(.studio, .app) :is(.btn-signal, .btn--signal):hover:not(:disabled) {
+  border-color: var(--i-signal-hover);
+  background: var(--i-signal-hover);
+}
+
+:is(.studio, .app) .btn--small {
+  height: 30px;
+  padding: 0 10px;
+  font-size: var(--i-t-small);
+}
+
+:is(.studio, .app) .btn--block {
+  width: 100%;
+}
+
+:is(.studio, .app) :is(.btn, button):disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+:is(.studio, .app) .linklike {
+  color: var(--i-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--i-line-strong);
+  text-underline-offset: 3px;
+}
+
+:is(.studio, .app) .linklike:hover {
+  text-decoration-color: currentColor;
+}
+
+/* ---------- Status: a square mark and a word, never colour alone ---------- */
+
+:is(.studio, .app) .status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font-size: var(--i-t-small);
+  font-weight: 500;
+  color: var(--i-text);
+  white-space: nowrap;
+}
+
+:is(.studio, .app) .status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: var(--i-faint);
+}
+
+/* Clear: finished runs, a healthy twin, the planner online */
+:is(.studio, .app) :is(.status--finished, .status--twin, .chip-twin)::before,
+.studio .status--safety[data-zone="clear"]::before {
+  background: var(--i-clear);
+}
+
+/* In progress or waiting to run */
+:is(.studio, .app) :is(.status--running, .status--approved)::before {
+  background: var(--i-ink);
+}
+
+:is(.studio, .app) :is(.status--running, .status--approved) {
+  color: var(--i-ink);
+}
+
+/* Note: degraded but not failed */
+:is(.studio, .app) :is(.chip-down, .status--safety[data-zone="slow"]) {
+  color: var(--i-note-text);
+}
+
+:is(.studio, .app) :is(.chip-down, .status--safety[data-zone="slow"])::before {
+  background: var(--i-note);
+}
+
+/* Fault */
+:is(.studio, .app) :is(.status--faulted, .status--refused) {
+  color: var(--i-fault);
+}
+
+:is(.studio, .app) :is(.status--faulted, .status--refused)::before {
+  background: var(--i-fault);
+}
+
+/* Expired approvals fade back */
+:is(.studio, .app) .status--expired {
+  color: var(--i-muted);
+}
+
+/* Safety event: the one place a status is filled orange */
+:is(.studio, .app) .status--safety[data-zone="stop"] {
+  padding: 2px 8px;
+  border-radius: var(--i-r-tag);
+  background: var(--i-signal);
+  color: #fff;
+  font-weight: 600;
+}
+
+:is(.studio, .app) .status--safety[data-zone="stop"]::before {
+  background: #fff;
+}
+
+:is(.studio, .app) .status[hidden] {
+  display: none;
+}
+
+/* "Planning…" indicator: neutral marks, legible on light panels */
+:is(.studio, .app) .orb-dots span,
+:is(.studio, .app) .orb-dots span:nth-child(2),
+:is(.studio, .app) .orb-dots span:nth-child(3) {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--i-muted);
+}

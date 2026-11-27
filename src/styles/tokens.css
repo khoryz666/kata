@@ -54,6 +54,50 @@
   --max: 1240px;
 }
 
+/* Instrument: the product UI (Studio first, then the app).
+   Calm light chrome around a dark twin. Neutral until something changes state;
+   orange only on the approval path and for safety events. No pills. */
+:root {
+  --i-ground: #fbfbfa;
+  --i-surface: #ffffff;
+  --i-sunken: #f1f1ee;
+  --i-line: #e3e3df;
+  --i-line-strong: #d4d4cf;
+  --i-ink: #16181b;
+  --i-text: #3e434a;
+  --i-muted: #5b6068;
+  --i-faint: #8a9099;
+  --i-twin: #1e2125;
+
+  --i-clear: #2f8f5b;
+  --i-clear-text: #1f6b43;
+  --i-note: #b7791f;
+  --i-note-text: #7a5312;
+  --i-note-bg: #fdf7ea;
+  --i-fault: #b42318;
+  --i-fault-bg: #fdf0ee;
+  --i-signal: #c2410c;
+  --i-signal-hover: #a8380a;
+
+  --i-font: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --i-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* Type: six sizes */
+  --i-t-page: 28px;
+  --i-t-section: 20px;
+  --i-t-panel: 15px;
+  --i-t-body: 13px;
+  --i-t-small: 12px;
+  --i-t-readout: 18px;
+
+  /* Shape: one per job */
+  --i-r-control: 4px;
+  --i-r-tag: 3px;
+  --i-row: 32px;
+  --i-touch: 44px;
+  --i-shadow-pop: 0 2px 4px rgba(22, 24, 27, 0.06), 0 12px 32px rgba(22, 24, 27, 0.14);
+}
+
 @media (max-width: 1024px) {
   :root {
     --section: 80px;

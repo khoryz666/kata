@@ -4,13 +4,9 @@
 export const SPEECH_LANG = "en-MY";
 
 export const EXAMPLES: string[] = [
-  "Run production.",
-  "Throw a box like a baseball.",
-  "Juggle the red box.",
-  "Build a tower on pallet A.",
-  "Launch them into the air!",
   "Stack the red boxes on pallet A, three high.",
   "Tend the CNC: machine all the billets.",
+  "Run production.",
   "Sort the boxes by colour.",
   "Reject the damaged boxes.",
   "Can you lift the crate?",

@@ -15,7 +15,7 @@ import { planRows, programNotes } from "./plantext.ts";
 import { initPhysics } from "./physics.ts";
 import { Player } from "./player.ts";
 import { BELT_SPEED, Tally, endlessLoop, feedSources } from "./production.ts";
-import { CellScene } from "./scene.ts";
+import { CellScene, type CameraView } from "./scene.ts";
 import { listen, speechSupported } from "./speech.ts";
 import { UNDO, planUndo } from "./undo.ts";
 import { toURScript } from "./urscript.ts";
@@ -319,15 +319,15 @@ function renderProgram(): void {
   );
 
   const reachOk = !program.issues.some((i) => i.kind === "reach");
-  setStat(els.stats.reach, reachOk ? "OK" : "FAIL", reachOk);
+  setStat(els.stats.reach, reachOk ? "All in reach" : "Out of reach", reachOk);
   setStat(els.stats.collisions, String(program.collisions), program.collisions === 0);
   setStat(els.stats.speed, `${program.speed} mm/s`);
   setStat(els.stats.cycle, `${program.cycleTime.toFixed(1)} s`);
 }
 
-function setStat(el: HTMLElement, text: string, ok?: boolean): void {
+function setStat(el: HTMLElement, text: string, ok?: boolean, idle = false): void {
   el.textContent = text;
-  el.className = ok === undefined ? "" : ok ? "ok" : "bad";
+  el.className = idle ? "idle" : ok === undefined ? "" : ok ? "ok" : "bad";
 }
 
 function highlightStep(step: number | null): void {
@@ -450,7 +450,7 @@ els.reset.addEventListener("click", () => {
   scene.showPath(null);
   els.program.hidden = true;
   setPlayable(false);
-  for (const el of Object.values(els.stats)) setStat(el, "–");
+  for (const el of Object.values(els.stats)) setStat(el, "Not run", undefined, true);
   history.length = 0;
   scene.showTrace(null);
   addBot(UI[onBench() ? "benchReset" : cellKey === "custom" ? "customReset" : "reset"]);
@@ -504,7 +504,7 @@ function useCell(def: CellDefinition, contents: CellState, key: string): void {
   els.program.hidden = true;
   setPlayable(false);
   renderChrome();
-  document.querySelector("#arm-chip")!.textContent = `Digital twin · ${def.arm ?? "UR10e"}`;
+  document.querySelector("#arm-chip")!.textContent = `Digital twin · ${def.arm ?? "UR10e"} · simulated`;
   const url = new URL(location.href);
   if (key === "demo") url.searchParams.delete("cell");
   else url.searchParams.set("cell", key);
@@ -550,7 +550,7 @@ function updateForce(): void {
   g.moveTo(0, h - 1);
   g.lineTo(w, h - 1);
   g.stroke();
-  g.strokeStyle = "#f26a1b";
+  g.strokeStyle = "#e6e7e9";
   g.lineWidth = 1.5;
   g.beginPath();
   samples.forEach((f, i) => {
@@ -670,7 +670,7 @@ function finishLive(): void {
 
 function updateKpis(): void {
   if (!live) return;
-  els.kpi.rate.textContent = live.tally.perHour ? String(live.tally.perHour) : "–";
+  els.kpi.rate.textContent = live.tally.perHour ? String(live.tally.perHour) : "0";
   els.kpi.done.textContent = String(live.tally.placed);
   els.kpi.rejected.textContent = String(live.tally.rejected);
   els.kpi.pallets.textContent = String(live.tally.swaps);
@@ -719,6 +719,16 @@ toggle(els.follow, (on) => {
   else if (!on) scene.stopFollow();
 });
 toggle(els.vision, (on) => scene.setVision(on));
+toggle($<HTMLButtonElement>("tool-reach"), (on) => scene.setReach(on));
+
+// Standard camera views: Iso, Top, Front, Side.
+const viewButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-view]")];
+for (const button of viewButtons) {
+  button.addEventListener("click", () => {
+    scene.view(button.dataset.view as CameraView);
+    for (const b of viewButtons) b.setAttribute("aria-pressed", String(b === button));
+  });
+}
 
 // Station names on or off, remembered in this browser; status tags always show.
 const LABELS_KEY = "kata.labels";
@@ -765,7 +775,7 @@ setPlayable(false);
 
 void modeReady.then((m) => {
   els.mode.textContent = m === "ai" ? "AI planner online" : "AI planner unavailable";
-  els.mode.className = `chip ${m === "ai" ? "chip-twin" : "chip-down"}`;
+  els.mode.className = `status ${m === "ai" ? "chip-twin" : "chip-down"}`;
   if (m !== "ai") addBot(isDemo ? UI.demoNoPlanner : UI.noPlanner, { warn: true });
   const q = new URLSearchParams(location.search).get("q");
   if (q) send(q.slice(0, 2000));
