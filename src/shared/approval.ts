@@ -3,6 +3,9 @@
 // it is about to send hashes to the approved value, and the approval hasn't expired.
 
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
+import { APPROVAL_TTL_MS } from "./approval-window.ts";
+
+export { APPROVAL_TTL_MS };
 
 export interface Approval {
   runId: string;
@@ -13,8 +16,6 @@ export interface Approval {
   expiresAt: string;
 }
 
-/** How long an operator's approval stays valid if the run doesn't start. */
-export const APPROVAL_TTL_MS = 5 * 60_000;
 
 export function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");

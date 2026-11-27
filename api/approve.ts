@@ -87,5 +87,13 @@ export async function POST(req: Request): Promise<Response> {
     .select("id, status, approved_at, expires_at")
     .single();
   if (error) return json({ error: "save_failed" }, 500);
+  // Approved: the request (migration 0018) is done. The run is what counts; a failure here
+  // only leaves the program in the queue.
+  const { error: reviewError } = await db
+    .from("programs")
+    .update({ review_status: null, reviewed_by: user.id, reviewed_at: new Date().toISOString() })
+    .eq("id", programId)
+    .eq("review_status", "requested");
+  if (reviewError) console.error(`approve: couldn't clear the review request on ${programId}: ${reviewError.message}`);
   return json({ run }, 201);
 }

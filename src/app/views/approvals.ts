@@ -5,7 +5,7 @@
 // bridge refuses it if the program changed, if it was used before, or after five minutes.
 
 import type { Plan } from "../../shared/plan.ts";
-import { APPROVAL_TTL_MS } from "../../shared/approval.ts";
+import { APPROVAL_TTL_MS } from "../../shared/approval-window.ts";
 import { CellState, DEFAULT_CELL, type CellDefinition, type ObjectState } from "../../studio/cell.ts";
 import { buildProgram, describeIssue, stepEnd, type Program } from "../../studio/motion.ts";
 import { planRows, programNotes } from "../../studio/plantext.ts";
@@ -14,9 +14,10 @@ import { busy, errorText, h, toast, when } from "../dom.ts";
 import { listen, sendRun, watch, type RunEvent } from "../live.ts";
 import { app, canOperate, emailOf, loadCells, loadMembers, loadRobots, online } from "../state.ts";
 import { api, db } from "../supabase.ts";
+import { refreshApprovalCount, returnProgram, reviewsAvailable, withReview, type Review } from "../reviews.ts";
 import { animate, showCell, stage, viewBar } from "../stage.ts";
 
-interface ProgramRow {
+interface ProgramRow extends Review {
   id: string;
   instruction: string;
   plan: Plan;
@@ -85,28 +86,37 @@ export async function approvalsView(root: HTMLElement, selectedId?: string): Pro
   leaveApprovals();
   await Promise.all([loadCells(), loadRobots(), loadMembers()]);
 
-  const [{ data: programRows }, { data: runRows }] = await Promise.all([
-    db
-      .from("programs")
-      .select("id, instruction, plan, issues, cycle_seconds, created_at, created_by, cell_id, start_objects")
-      .eq("org_id", app.org!.id)
-      .order("created_at", { ascending: false })
-      .limit(60),
+  const [programs, { data: runRows }] = await Promise.all([
+    withReview<ProgramRow>("id, instruction, plan, issues, cycle_seconds, created_at, created_by, cell_id, start_objects", (columns) =>
+      db.from("programs").select(columns).eq("org_id", app.org!.id).order("created_at", { ascending: false }).limit(60),
+    ),
     db.from("runs").select("program_id, status, approved_at, approved_by").eq("org_id", app.org!.id).order("approved_at", { ascending: false }).limit(300),
   ]);
-  const programs = (programRows ?? []) as ProgramRow[];
   const runs = (runRows ?? []) as RunRow[];
   const runsOf = (id: string) => runs.filter((r) => r.program_id === id);
-  const waiting = programs.filter((p) => !p.issues.length && !runsOf(p.id).length);
-  const ranBefore = programs.filter((p) => runsOf(p.id).length);
+  const clean = (p: ProgramRow) => !p.issues.length;
+  // Before migration 0018 nothing is requested: every clean program that never ran waits.
+  const waiting = programs.filter((p) => clean(p) && (reviewsAvailable ? p.review_status === "requested" : !runsOf(p.id).length));
+  const returned = programs.filter((p) => p.review_status === "returned");
+  const unrequested = reviewsAvailable ? programs.filter((p) => clean(p) && !p.review_status && !runsOf(p.id).length) : [];
+  const ranBefore = programs.filter((p) => runsOf(p.id).length && !waiting.includes(p) && !returned.includes(p));
   const cellOf = (p: ProgramRow): CellDefinition => app.cells.find((c) => c.id === p.cell_id)?.definition ?? DEFAULT_CELL;
   const cellName = (p: ProgramRow) => app.cells.find((c) => c.id === p.cell_id)?.name ?? "Demo cell";
 
   // ---- Queue ------------------------------------------------------------------------
   const item = (p: ProgramRow) => {
     const last = runsOf(p.id)[0];
-    const tone = p.issues.length ? "status--faulted" : last ? "" : "status--finished";
-    const state = p.issues.length ? "Has problems" : last ? `Last run ${when(last.approved_at)}` : "All clear";
+    const [tone, state] = p.issues.length
+      ? ["status--faulted", "Has problems"]
+      : p.review_status === "returned"
+        ? ["status--note", `Sent back by ${emailOf(p.reviewed_by ?? null)}`]
+        : p.review_status === "requested"
+          ? ["status--finished", `Requested by ${emailOf(p.requested_by ?? null)}${p.requested_at ? ` · ${when(p.requested_at)}` : ""}`]
+          : last
+            ? ["", `Last run ${when(last.approved_at)}`]
+            : reviewsAvailable
+              ? ["", "Saved, not requested"]
+              : ["status--finished", "All clear"];
     const a = h(
       "a",
       { class: "queue__item", href: `#/approvals/${p.id}` },
@@ -121,7 +131,13 @@ export async function approvalsView(root: HTMLElement, selectedId?: string): Pro
     "aside",
     { class: "queue", "aria-label": "Programs to approve" },
     h("h2", {}, "Waiting for approval", h("span", { class: "queue__count" }, String(waiting.length))),
-    ...(waiting.length ? waiting.map(item) : [h("p", { class: "muted queue__empty" }, "Nothing waiting. Saved programs with a clean simulation appear here.")]),
+    ...(waiting.length
+      ? waiting.map(item)
+      : [h("p", { class: "muted queue__empty" }, reviewsAvailable ? "Nothing waiting. Programs appear here when someone requests approval from the Program screen." : "Nothing waiting. Saved programs with a clean simulation appear here.")]),
+    returned.length ? h("h2", {}, "Sent back") : null,
+    ...returned.slice(0, 20).map(item),
+    unrequested.length ? h("h2", {}, "Saved, not requested") : null,
+    ...unrequested.slice(0, 20).map(item),
     ranBefore.length ? h("h2", {}, "Run before") : null,
     ...ranBefore.slice(0, 20).map(item),
   );
@@ -300,6 +316,35 @@ export async function approvalsView(root: HTMLElement, selectedId?: string): Pro
     runStatus,
   );
 
+  // Sending it back: a reason the author sees on the Program screen, and it leaves the queue.
+  if (canOperate() && reviewsAvailable && chosen.review_status !== "returned") {
+    const note = h("textarea", { rows: 3, maxlength: 1000, placeholder: "What needs changing, e.g. keep 60 mm from the guard", "aria-label": "Why it's going back" });
+    const send = h("button", { type: "button", class: "btn" }, "Send back");
+    const form = h("div", { class: "send-back", hidden: true }, note, send);
+    const open = h("button", { type: "button", class: "btn btn-quiet" }, "Send back with a note…");
+    open.addEventListener("click", () => {
+      open.hidden = true;
+      form.hidden = false;
+      note.focus();
+    });
+    send.addEventListener("click", () => {
+      if (note.value.trim().length < 3) {
+        note.focus();
+        return toast("Say what needs changing.", "bad");
+      }
+      void busy(send, "Sending…", async () => {
+        try {
+          await returnProgram(chosen.id, note.value.trim());
+          toast(`Sent back. ${emailOf(chosen.requested_by ?? chosen.created_by)} sees your note with the program.`);
+          await approvalsView(root, chosen.id);
+        } catch (e) {
+          toast(errorText(e), "bad");
+        }
+      });
+    });
+    approveBox.append(open, form);
+  }
+
   approveBtn.addEventListener("click", () => {
     const robotId = robotSelect.value;
     if (!robotId) return;
@@ -309,6 +354,7 @@ export async function approvalsView(root: HTMLElement, selectedId?: string): Pro
         const { run } = await api<{ run: { id: string } }>("approve", { programId: chosen.id, robotId });
         activeRun = run.id;
         await sendRun(run.id);
+        void refreshApprovalCount();
         runStatus.hidden = false;
         runStatus.textContent = "Approved and sent. Waiting for someone at the bridge PC to check the cell and confirm the start.";
         toast("Approved. Confirm the start at the bridge PC.");
@@ -346,6 +392,12 @@ export async function approvalsView(root: HTMLElement, selectedId?: string): Pro
       h("span", { class: "muted" }, `${cellInfo?.name ?? "Demo cell"} · ${arm} · saved by ${emailOf(chosen.created_by)} ${when(chosen.created_at)}`),
       h("h1", {}, chosen.instruction),
       h("span", { class: "review__meta" }, `${chosen.plan.steps.length} steps · ${program.cycleTime.toFixed(1)} s`),
+      chosen.review_status === "requested"
+        ? h("p", { class: "muted" }, `Approval requested by ${emailOf(chosen.requested_by ?? null)}${chosen.requested_at ? ` ${when(chosen.requested_at)}` : ""}.`)
+        : null,
+      chosen.review_status === "returned"
+        ? h("div", { class: "warn" }, h("strong", {}, `Sent back by ${emailOf(chosen.reviewed_by ?? null)}${chosen.reviewed_at ? ` ${when(chosen.reviewed_at)}` : ""}: `), chosen.review_note ?? "")
+        : null,
     ),
     h("section", { class: "review__section" }, h("h2", {}, "Checks"), ...checks),
     h("section", { class: "review__section" }, h("h2", {}, "Changes"), changes),
