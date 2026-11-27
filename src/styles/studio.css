@@ -44,8 +44,101 @@ body.studio {
   color: var(--i-faint);
 }
 
-.bar-title {
+/* The product's screens beside the brand: Studio here, the app's screens as links, or
+   greyed with a lock in the demo */
+.bar-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bar-nav__item {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--i-r-control);
+  background: none;
   color: var(--i-muted);
+  font-size: var(--i-t-body);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bar-nav__item:hover:not([aria-current="page"]) {
+  color: var(--i-ink);
+}
+
+.bar-nav__item[aria-current="page"] {
+  background: var(--i-sunken);
+  color: var(--i-ink);
+  cursor: default;
+}
+
+/* Not in the demo: greyed, with a lock; a click explains it */
+.locked,
+.bar-nav__item.locked:hover {
+  color: var(--i-faint);
+  cursor: help;
+}
+
+.btn.locked,
+.btn.locked:hover {
+  border-color: var(--i-line);
+  background: var(--i-sunken);
+  color: var(--i-faint);
+}
+
+.view.locked:hover {
+  background: var(--i-surface);
+}
+
+.lock {
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.actions--locked {
+  padding-top: 0;
+}
+
+.lock-note {
+  position: fixed;
+  z-index: 100;
+  width: min(300px, calc(100vw - 16px));
+  padding: 12px 14px;
+  border-radius: var(--i-r-control);
+  background: var(--i-ink);
+  color: #e6e7e9;
+  box-shadow: var(--i-shadow-pop);
+  font-family: var(--i-font);
+  font-size: var(--i-t-body);
+  line-height: 1.5;
+}
+
+.lock-note[hidden] {
+  display: none;
+}
+
+.lock-note strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #fff;
+  font-weight: 600;
+}
+
+.lock-note p {
+  margin: 0 0 8px;
+}
+
+.lock-note a {
+  color: #fff;
+  font-weight: 600;
+  text-underline-offset: 3px;
 }
 
 select.bar-cell {
@@ -961,8 +1054,7 @@ select.bar-cell:hover {
 /* ---------- Narrow screens: cell on top, program and conversation below ---------- */
 
 @media (max-width: 1100px) {
-  .bar-title,
-  .bar-title + .bar-sep {
+  .bar-nav__item:not([aria-current="page"]) {
     display: none;
   }
 

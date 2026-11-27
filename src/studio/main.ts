@@ -6,7 +6,7 @@ import { orbDots } from "../shared/orb.ts";
 import { initConsent } from "../site/consent.ts";
 import type { Plan } from "../shared/plan.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition } from "./cell.ts";
-import { isDemo } from "./demo.ts";
+import { APP_SCREENS, LOCKED, isDemo, type LockedFeature } from "./demo.ts";
 import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
 import type { Joints, Pose } from "./kinematics.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, endOf, stepEnd, type Program } from "./motion.ts";
@@ -164,6 +164,113 @@ function renderChrome(): void {
 }
 
 // Public demo: a slim banner pointing to sign-in.
+// Everything the product does, in the Studio. Signed in, the app's screens are links; in the
+// demo they, the live robot, saving and approving are shown greyed with a lock, and a click
+// says what each does.
+const lockNote = document.createElement("div");
+lockNote.className = "lock-note";
+lockNote.setAttribute("role", "dialog");
+lockNote.hidden = true;
+document.body.append(lockNote);
+let lockAnchor: HTMLElement | null = null;
+
+const LOCK_ICON =
+  '<svg class="lock" width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="8" rx="1.5" fill="currentColor"/><path d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
+
+function explain(feature: LockedFeature, anchor: HTMLElement): void {
+  if (!lockNote.hidden && lockAnchor === anchor) return closeNote();
+  const { title, text } = LOCKED[feature];
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  const body = document.createElement("p");
+  body.textContent = text;
+  const link = document.createElement("a");
+  link.href = "/app";
+  link.textContent = "Sign in to use it";
+  lockNote.replaceChildren(heading, body, link);
+  lockNote.setAttribute("aria-label", title);
+  lockNote.hidden = false;
+  lockAnchor = anchor;
+  // Under the control, or above it when there's no room (the footer buttons).
+  const r = anchor.getBoundingClientRect();
+  const w = lockNote.offsetWidth;
+  const hgt = lockNote.offsetHeight;
+  const left = Math.max(8, Math.min(r.left, innerWidth - w - 8));
+  const top = r.bottom + 8 + hgt < innerHeight ? r.bottom + 8 : Math.max(8, r.top - hgt - 8);
+  Object.assign(lockNote.style, { left: `${left}px`, top: `${top}px` });
+}
+
+function closeNote(): void {
+  lockNote.hidden = true;
+  lockAnchor = null;
+}
+document.addEventListener("click", (e) => {
+  if (!lockNote.hidden && !lockNote.contains(e.target as Node) && !(e.target as HTMLElement).closest(".locked")) closeNote();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !lockNote.hidden) {
+    lockAnchor?.focus();
+    closeNote();
+  }
+});
+addEventListener("resize", closeNote);
+
+/** Marks a control as not in the demo: greyed, a lock, and a note on click. */
+function lock(el: HTMLElement, feature: LockedFeature): HTMLElement {
+  el.classList.add("locked");
+  el.setAttribute("aria-disabled", "true");
+  el.title = `${LOCKED[feature].title}: sign in to use it`;
+  el.insertAdjacentHTML("beforeend", LOCK_ICON);
+  el.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    explain(feature, el);
+  });
+  return el;
+}
+
+function button(text: string, className: string): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = className;
+  b.textContent = text;
+  return b;
+}
+
+function renderFeatures(): void {
+  const nav = $("bar-nav");
+  for (const screen of APP_SCREENS) {
+    if (isDemo) nav.append(lock(button(LOCKED[screen.id].title, "bar-nav__item"), screen.id));
+    else {
+      const a = document.createElement("a");
+      a.className = "bar-nav__item";
+      a.href = screen.href;
+      a.textContent = LOCKED[screen.id].title;
+      nav.append(a);
+    }
+  }
+  if (!isDemo) return;
+
+  // Simulation is what the demo has; the live robot is for your own arm.
+  const show = $("show-group");
+  const sim = button("Simulation", "view");
+  sim.setAttribute("aria-pressed", "true");
+  show.append(sim, lock(button("Live robot", "view"), "live"));
+  show.hidden = false;
+
+  const own = document.createElement("option");
+  own.disabled = true;
+  own.textContent = "Your own cells · sign in";
+  cellPick.append(own);
+
+  // The demo downloads the script; saving and approving a run are for a workspace.
+  els.approve.textContent = "Download URScript";
+  els.approve.classList.remove("btn-signal");
+  const lockedActions = $("locked-actions");
+  lockedActions.append(lock(button("Save program", "btn"), "save"), lock(button("Approve and run", "btn"), "approve"));
+  lockedActions.hidden = false;
+}
+
 function renderDemoBanner(): void {
   const banner = $("demo-banner");
   banner.hidden = false;
@@ -291,7 +398,7 @@ function startPlayer(): void {
   setPlayable(true);
   els.approve.disabled = true;
   // Approval waits for the whole run; say so instead of leaving a greyed-out button.
-  els.approveHint.textContent = UI.watchToApprove;
+  els.approveHint.textContent = isDemo ? "Watch the full run to download its URScript." : UI.watchToApprove;
   els.approveHint.hidden = Boolean(current.plan.playground);
   player.play();
 }
@@ -820,6 +927,7 @@ initConsent();
 // Real rigid-body physics for throws; plans fall back to ideal arcs until it has loaded.
 void initPhysics();
 renderChrome();
+renderFeatures();
 addBot(greeting());
 setPlayable(false);
 

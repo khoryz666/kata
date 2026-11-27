@@ -21,7 +21,9 @@
         <span class="kata-name">Kata</span>
       </a>
       <span class="bar-sep" aria-hidden="true">/</span>
-      <span class="bar-title">Studio</span>
+      <nav class="bar-nav" id="bar-nav" aria-label="Kata">
+        <span class="bar-nav__item" aria-current="page">Studio</span>
+      </nav>
       <span class="bar-sep" aria-hidden="true">/</span>
       <label class="visually-hidden" for="cell-pick">Cell and arm</label>
       <select class="bar-cell" id="cell-pick">
@@ -42,6 +44,7 @@
     <main class="layout">
       <section class="viewport" aria-label="Simulated robot cell">
         <div class="viewbar">
+          <div class="views" id="show-group" role="group" aria-label="Show" hidden></div>
           <div class="views" role="group" aria-label="Camera">
             <button type="button" class="view" data-view="iso" aria-pressed="true">Iso</button>
             <button type="button" class="view" data-view="top" aria-pressed="false">Top</button>
@@ -130,6 +133,7 @@
             <button type="button" class="btn" id="run">Run again</button>
             <button type="button" class="btn btn-signal" id="approve" disabled>Approve &amp; export</button>
           </div>
+          <div class="actions actions--locked" id="locked-actions" hidden></div>
           <p class="actions__hint" id="approve-hint" hidden></p>
         </div>
       </aside>
