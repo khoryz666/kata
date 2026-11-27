@@ -15,7 +15,7 @@ import { busy, errorText, h, toast, when } from "../dom.ts";
 import { fresh, listen, live, sendRun, sendStop, watch, type RunEvent } from "../live.ts";
 import { app, canOperate, loadCells, loadRobots, online } from "../state.ts";
 import { api, db } from "../supabase.ts";
-import { animate, showCell, stage } from "../stage.ts";
+import { animate, effectsChip, showCell, stage } from "../stage.ts";
 
 interface SavedProgram {
   id: string;
@@ -72,7 +72,7 @@ export async function programView(root: HTMLElement): Promise<void> {
     h("span", { class: "stop__label" }, "Stop program"),
     h("span", { class: "stop__note" }, "Not an emergency stop"),
   );
-  canvasBox.append(h("div", { class: "workspace__overlay" }, chip, viewToggle), stopBtn);
+  canvasBox.append(h("div", { class: "workspace__overlay" }, chip, viewToggle, effectsChip()), stopBtn);
 
   const cellSelect = h("select", { "aria-label": "Cell" });
   const robotSelect = h("select", { "aria-label": "Robot" });

@@ -50,3 +50,21 @@ export function showCell(def: CellDefinition): CellState {
 export function currentStageCell(): CellDefinition | null {
   return shownCell;
 }
+
+/** A chip over the cell that turns the 3D effects on or off; the choice is shared with the Studio. */
+export function effectsChip(): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "chip chip--button";
+  button.title = "Ambient occlusion, soft shadows and the shaded grid. Turn off on slow computers.";
+  const show = () => {
+    button.textContent = scene!.effects ? "Effects on" : "Effects off";
+    button.setAttribute("aria-pressed", String(scene!.effects));
+  };
+  button.addEventListener("click", () => {
+    scene!.setEffects(!scene!.effects);
+    show();
+  });
+  show();
+  return button;
+}

@@ -14,7 +14,7 @@ import { busy, field, h, toast, when } from "../dom.ts";
 import { fresh, live, watch } from "../live.ts";
 import { app, canOperate, isOwner, loadCells, loadRobots, online, type CellRow } from "../state.ts";
 import { api, db } from "../supabase.ts";
-import { animate, showCell, stage } from "../stage.ts";
+import { animate, effectsChip, showCell, stage } from "../stage.ts";
 
 const KIND_LABELS: Record<StationKind, string> = { conveyor: "Conveyor", pallet: "Pallet", bin: "Bin", table: "Table", machine: "Machine (CNC)" };
 const DEFAULTS: Record<StationKind, Omit<StationDef, "id" | "label" | "center">> = {
@@ -210,6 +210,7 @@ async function editor(root: HTMLElement, id: string | null, draft?: CellDefiniti
 
   const canvasBox = h("div", { class: "editor__stage" });
   const scene = stage(canvasBox);
+  canvasBox.append(h("div", { class: "workspace__overlay" }, effectsChip()));
   const errorsBox = h("div", { class: "issues", hidden: true });
   const warnBox = h("div", { class: "warn", hidden: true });
   const stationsBox = h("div", { class: "stations" });

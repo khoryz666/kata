@@ -29,3 +29,7 @@ POSSIBILITY OF SUCH DAMAGE.
 The UR20 and UR30 meshes in ur20.glb and ur30.glb are derived from the same repository's meshes/ur20 and meshes/ur30 (thinned, and their texture reduced to 1024 px). They are © 2023 Universal Robots A/S, and their use is subject to Universal Robots A/S' Terms and Conditions for Use of Graphical Documentation, copied in full in UR_GRAPHICAL_DOCUMENTATION_TERMS.txt. The latest version is at https://www.universal-robots.com/legal/terms-and-conditions/terms_and_conditions_for_use_of_graphical_documentation.txt
 
 box.glb, crate.glb and shop.hdr are from Poly Haven (https://polyhaven.com), CC0 1.0 public domain.
+
+bin.glb, tote.glb and container.glb are Poly Haven's "Industrial Plastic Container" (industrial_pastic_container), "Plastic Crate 02" (plastic_crate_02) and "Plastic Container" (plastic_container), from https://polyhaven.com, CC0 1.0 public domain. Packed into single GLB files with their textures reduced to 512 px.
+
+pallet-planks.jpg and pallet-planks-nrm.jpg are the plank colour and normal textures from "EUR_pallet" by groemk on OpenGameArt (https://opengameart.org/content/eurpallet), CC0 1.0 public domain, resized to 1024 × 512 px. The pallet geometry itself is built in code (scene.ts) to the EPAL board-and-block layout.

@@ -8,7 +8,7 @@ import type { Plan } from "../shared/plan.ts";
 import { BENCH_CELL, CellState, DEFAULT_CELL, LOCATION_BY_ID, validateCell, type CellDefinition } from "./cell.ts";
 import { isDemo } from "./demo.ts";
 import { BENCH_EXAMPLES, EXAMPLES, SPEECH_LANG, UI } from "./i18n.ts";
-import type { Joints, Pose } from "./kinematics.ts";
+import { forward, type Joints, type Pose } from "./kinematics.ts";
 import { HOME_JOINTS, buildProgram, describeIssue, endOf, type Program } from "./motion.ts";
 import { planChecked, plannerMode, type Checked, type PlannerMode } from "./planner.ts";
 import { planRows, programNotes } from "./plantext.ts";
@@ -95,6 +95,7 @@ requestAnimationFrame(function frame(now: number) {
   updateTimeline();
   updateForce();
   scene.render(dt);
+  updateTcp();
   updateSafety();
   updateSignal();
   requestAnimationFrame(frame);
@@ -245,6 +246,7 @@ async function send(instruction: string): Promise<void> {
     addBot(`${UI.blocked} ${program.issues.map((i) => describeIssue(i)).join(" ")}`, { warn: true });
     player = null;
     scene.showPath(null);
+    clearTarget();
     setPlayable(false);
     return done();
   }
@@ -307,6 +309,15 @@ function renderProgram(): void {
       if (r.depth) li.style.paddingLeft = `${r.depth * 1.1}rem`;
       li.innerHTML = `<span class="n">${r.numbered ? String(r.step + 1).padStart(2, "0") : ""}</span><span class="op">${r.op}</span><span></span>`;
       li.lastElementChild!.textContent = r.detail;
+      // Pick a step to see where it ends in the cell.
+      li.tabIndex = 0;
+      li.addEventListener("click", () => highlightStep(r.step));
+      li.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          highlightStep(r.step);
+        }
+      });
       return li;
     }),
   );
@@ -331,11 +342,52 @@ function setStat(el: HTMLElement, text: string, ok?: boolean, idle = false): voi
 }
 
 function highlightStep(step: number | null): void {
+  let label = "";
   els.steps.querySelectorAll("li").forEach((li) => {
     const active = step !== null && li.dataset.step === String(step);
     li.classList.toggle("active", active);
-    if (active) revealInList(li);
+    if (active) {
+      revealInList(li);
+      const n = li.querySelector(".n")?.textContent?.trim();
+      const op = li.querySelector(".op")?.textContent?.trim();
+      label = [n ? `Step ${Number(n)}` : "", op ?? ""].filter(Boolean).join(" · ");
+    }
   });
+  const at = step === null ? null : stepTarget(step);
+  scene.showTarget(at, label);
+  stepLabel = at ? label : "";
+}
+
+/** Where a step leaves the tool, in the robot base frame: its last move's end. */
+function stepTarget(step: number): [number, number, number] | null {
+  if (!current) return null;
+  const segments = current.program.segments.filter((s) => s.step === step);
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const s = segments[i];
+    if (s.kind === "movel" || s.kind === "movec" || s.kind === "touchdown") return [s.to.x, s.to.y, s.to.z];
+    if (s.kind === "movej") {
+      const p = forward(s.to);
+      return [p.x, p.y, p.z];
+    }
+  }
+  return null;
+}
+
+function clearTarget(): void {
+  scene.showTarget(null);
+  stepLabel = "";
+}
+
+// The tool tip's position in the base frame, and the step it is on, under the twin.
+let stepLabel = "";
+let shownTcp = "";
+const tcpEl = $("tcp");
+function updateTcp(): void {
+  const [x, y, z] = scene.tcpBase();
+  const text = `TCP  X ${x.toFixed(1)}  Y ${y.toFixed(1)}  Z ${z.toFixed(1)} mm${stepLabel ? `\n${stepLabel}` : ""}`;
+  if (text === shownTcp) return;
+  shownTcp = text;
+  tcpEl.textContent = text;
 }
 
 // Keep the active step visible inside the list without ever scrolling the page.
@@ -448,6 +500,7 @@ els.reset.addEventListener("click", () => {
   scene.setMachine(1, 0, 0);
   scene.setRobot(HOME_JOINTS, 0.24);
   scene.showPath(null);
+  clearTarget();
   els.program.hidden = true;
   setPlayable(false);
   for (const el of Object.values(els.stats)) setStat(el, "Not run", undefined, true);
@@ -498,6 +551,7 @@ function useCell(def: CellDefinition, contents: CellState, key: string): void {
   scene.setCell(def, state);
   scene.setRobot(HOME_JOINTS, 0.24);
   scene.showPath(null);
+  clearTarget();
   scene.showTrace(null);
   player = null;
   current = null;
@@ -720,6 +774,12 @@ toggle(els.follow, (on) => {
 });
 toggle(els.vision, (on) => scene.setVision(on));
 toggle($<HTMLButtonElement>("tool-reach"), (on) => scene.setReach(on));
+
+// Effects (ambient occlusion, soft shadows, shaded grid): on by default unless the browser
+// draws in software; the choice is kept in this browser.
+const effectsButton = $<HTMLButtonElement>("tool-effects");
+effectsButton.setAttribute("aria-pressed", String(scene.effects));
+toggle(effectsButton, (on) => scene.setEffects(on));
 
 // Standard camera views: Iso, Top, Front, Side.
 const viewButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-view]")];

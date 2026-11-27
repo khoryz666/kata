@@ -3,6 +3,10 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import type { Color } from "../shared/plan.ts";
 import {
@@ -29,6 +33,7 @@ import {
   type StationDef,
 } from "./cell.ts";
 import { currentArm, type Joints } from "./kinematics.ts";
+import { boxLabel, conveyor, euroPallet, fixtureTable, kit, rbox } from "./props.ts";
 import { RobotModel } from "./robot.ts";
 import { separation, type Separation } from "./safety.ts";
 
@@ -45,6 +50,31 @@ const TWIN = 0x7cc4ff;
 const BACKDROP = 0x1e2125;
 const SHOP_FLOOR = 0x24272c;
 const CELL_PLATE = 0x2c3036;
+
+/** Where the effects choice is kept, shared by the Studio and the app. */
+const EFFECTS_KEY = "kata.effects";
+
+/**
+ * Effects (ambient occlusion, soft shadows, the shaded grid, full pixel density) unless the
+ * person turned them off, or the browser is drawing in software, where they would load the CPU.
+ */
+function effectsWanted(renderer: THREE.WebGLRenderer): boolean {
+  try {
+    const kept = localStorage.getItem(EFFECTS_KEY);
+    if (kept === "on" || kept === "off") return kept === "on";
+  } catch {
+    // Storage blocked: decide from the renderer.
+  }
+  return !softwareRendering(renderer);
+}
+
+/** SwiftShader, llvmpipe and friends: WebGL running on the CPU. */
+function softwareRendering(renderer: THREE.WebGLRenderer): boolean {
+  const gl = renderer.getContext();
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  const name = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+}
 
 /** Standard camera views for the toolbar. */
 export type CameraView = "iso" | "top" | "front" | "side";
@@ -88,6 +118,15 @@ export class CellScene {
   private rim?: THREE.DirectionalLight;
   private floorMesh?: THREE.Mesh;
   private grid?: THREE.Mesh;
+  /** Plain 1 m lines, shown instead of the shaded grid when effects are off. */
+  private simpleGrid?: THREE.LineSegments;
+  /** Ambient occlusion, soft shadows, the shaded grid and full pixel density; see setEffects. */
+  effects = true;
+  private composer: EffectComposer | null = null;
+  /** The tool frame at the tip while a program is loaded: X red, Y green, Z blue. */
+  private readonly tcpAxes = new THREE.Group();
+  /** The selected or running step's target: a ring, a point and its step. */
+  private target: THREE.Group | null = null;
   /** The arm's reach on the floor: a faint area, its edge, and the distance. */
   private readonly reach = new THREE.Group();
   private showReach = true;
@@ -127,6 +166,8 @@ export class CellScene {
   // Poly Haven models (CC0): cardboard box and crate templates
   private readonly templates: { box?: THREE.Object3D; crate?: THREE.Object3D } = {};
   private pmrem!: THREE.PMREMGenerator;
+  /** Poly Haven bins and crates (CC0), loaded once and cloned per station. */
+  private readonly models = new Map<string, Promise<THREE.Object3D | null>>();
 
   // Camera behaviour: a slow orbit until someone touches it, then optional follow.
   follow = true;
@@ -160,7 +201,8 @@ export class CellScene {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // PCF with a blur radius: soft edges without the removed PCFSoftShadowMap.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -219,6 +261,9 @@ export class CellScene {
     this.addFloor();
     this.layReach();
     this.buildGizmo();
+    this.buildTcpAxes();
+    this.effects = effectsWanted(this.renderer);
+    this.applyEffects();
     this.world.add(this.fixtures);
     this.buildCell(DEFAULT_CELL);
     this.addPerson();
@@ -240,6 +285,8 @@ export class CellScene {
     key.shadow.mapSize.set(2048, 2048);
     Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 1, far: 15 });
     key.shadow.bias = -0.0004;
+    key.shadow.normalBias = 0.01;
+    key.shadow.radius = 5;
     this.scene.add(key);
     const rim = new THREE.DirectionalLight(0xfff1e6, 0.5);
     rim.position.set(-4, 2, -3);
@@ -262,6 +309,12 @@ export class CellScene {
     grid.position.y = 0.002;
     this.scene.add(grid);
     this.grid = grid;
+
+    const simple = simpleGrid();
+    simple.position.y = 0.002;
+    simple.visible = false;
+    this.scene.add(simple);
+    this.simpleGrid = simple;
 
     this.reach.position.y = 0.004;
     this.scene.add(this.reach);
@@ -349,6 +402,125 @@ export class CellScene {
     strip(w + tape, cx, maxZ, false);
     strip(d - tape, minX, cz, true);
     strip(d - tape, maxX, cz, true);
+  }
+
+  // Effects -----------------------------------------------------------------
+
+  /** Effects on or off, kept in this browser for the Studio and the app. */
+  setEffects(on: boolean): void {
+    this.effects = on;
+    try {
+      localStorage.setItem(EFFECTS_KEY, on ? "on" : "off");
+    } catch {
+      // Storage blocked: the choice lasts until the page reloads.
+    }
+    this.applyEffects();
+  }
+
+  /**
+   * Off: no post-processing, no shadows, plain grid lines and one pixel per CSS pixel, the
+   * least work a GPU (or a CPU drawing in software) can do for this scene.
+   */
+  private applyEffects(): void {
+    const on = this.effects;
+    this.renderer.setPixelRatio(on ? Math.min(window.devicePixelRatio, 2) : 1);
+    this.renderer.shadowMap.enabled = on;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.key!.castShadow = on;
+    // Materials compile with or without shadow code; make them recompile for the change.
+    this.scene.traverse((o) => {
+      if (o instanceof THREE.Mesh) for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.needsUpdate = true;
+    });
+    this.grid!.visible = on;
+    this.simpleGrid!.visible = !on;
+    if (on && !this.composer) this.composer = this.buildComposer();
+    this.resize();
+  }
+
+  /** Scene, then ground-truth ambient occlusion where things meet, then tone mapping. */
+  private buildComposer(): EffectComposer {
+    const w = Math.max(1, this.host.clientWidth);
+    const h = Math.max(1, this.host.clientHeight);
+    // Multisampled, so edges stay as smooth as the plain renderer's.
+    const target = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });
+    const composer = new EffectComposer(this.renderer, target);
+    composer.addPass(new RenderPass(this.scene, this.camera));
+    const ao = new GTAOPass(this.scene, this.camera, w, h);
+    ao.updateGtaoMaterial({ radius: 0.3, distanceExponent: 1.5, thickness: 1, scale: 1, samples: 16 });
+    ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+    ao.blendIntensity = 0.75;
+    composer.addPass(ao);
+    composer.addPass(new OutputPass());
+    return composer;
+  }
+
+  // Tool frame, step targets, tool position --------------------------------
+
+  private buildTcpAxes(): void {
+    const length = 0.08;
+    const axes: [number, (m: THREE.Mesh) => void][] = [
+      [0xe5484d, (m) => { m.rotation.z = -Math.PI / 2; m.position.x = length / 2; }],
+      [0x46a758, (m) => { m.position.y = length / 2; }],
+      [0x3e8ee9, (m) => { m.rotation.x = Math.PI / 2; m.position.z = length / 2; }],
+    ];
+    for (const [colour, place] of axes) {
+      const m = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0035, 0.0035, length, 8),
+        new THREE.MeshBasicMaterial({ color: colour, depthTest: false, transparent: true }),
+      );
+      m.renderOrder = 10;
+      place(m);
+      this.tcpAxes.add(m);
+    }
+    this.tcpAxes.visible = false;
+    this.scene.add(this.tcpAxes);
+  }
+
+  /**
+   * Marks where a step ends in the cell, in the robot base frame (null clears it): a ring
+   * on the spot, a point, and the step's name.
+   */
+  showTarget(at: [number, number, number] | null, label = ""): void {
+    if (this.target) {
+      this.world.remove(this.target);
+      this.target.traverse((m) => {
+        if (m instanceof CSS2DObject) m.element.remove();
+        if (m instanceof THREE.Mesh) {
+          m.geometry.dispose();
+          (m.material as THREE.Material).dispose();
+        }
+      });
+      this.target = null;
+    }
+    if (!at) return;
+    const group = new THREE.Group();
+    group.position.set(...at);
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.045, 0.055, 48),
+      new THREE.MeshBasicMaterial({ color: TWIN, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthTest: false }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.renderOrder = 9;
+    const point = new THREE.Mesh(
+      new THREE.SphereGeometry(0.008, 16, 12),
+      new THREE.MeshBasicMaterial({ color: TWIN, depthTest: false }),
+    );
+    point.renderOrder = 9;
+    group.add(ring, point);
+    if (label) {
+      const el = document.createElement("div");
+      el.className = "cell-label cell-label--target";
+      el.textContent = label;
+      group.add(new CSS2DObject(el));
+    }
+    this.target = group;
+    this.world.add(group);
+  }
+
+  /** The tool tip in the controller's base frame, mm (as urscript.ts writes poses). */
+  tcpBase(): [number, number, number] {
+    const p = this.world.worldToLocal(this.robot.tip.getWorldPosition(new THREE.Vector3()));
+    return [-p.x * 1000, p.z * 1000, p.y * 1000];
   }
 
   // Camera views ------------------------------------------------------------
@@ -472,10 +644,14 @@ export class CellScene {
       this.fixtures.remove(child);
       child.traverse((m) => {
         if (m instanceof CSS2DObject) m.element.remove();
-        if (m instanceof THREE.Mesh) {
+        // Meshes cloned from a loaded model share its geometry and materials: keep those.
+        if (m instanceof THREE.Mesh && !m.userData.shared) {
           m.geometry.dispose();
           for (const mat of Array.isArray(m.material) ? m.material : [m.material]) {
-            if (mat.userData.ownMap) (mat as THREE.MeshStandardMaterial).map?.dispose();
+            if (mat.userData.ownMap) {
+              (mat as THREE.MeshStandardMaterial).map?.dispose();
+              (mat as THREE.MeshStandardMaterial).normalMap?.dispose();
+            }
             mat.dispose();
           }
         }
@@ -498,12 +674,6 @@ export class CellScene {
 
   /** Plain, readable versions of each station kind for custom cells. */
   private addStation(st: StationDef): void {
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x3a3e45, roughness: 0.55, metalness: 0.3 });
-    const rail = new THREE.MeshStandardMaterial({ color: 0x5d636a, roughness: 0.4, metalness: 0.6 });
-    const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
-    const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
-    const binMat = new THREE.MeshStandardMaterial({ color: 0x53575d, roughness: 0.5, metalness: 0.4 });
-    const slab = (w: number, h: number, d: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
     const [cx, cz] = st.center;
     const [w, d] = st.size;
     const top = st.surface;
@@ -511,27 +681,15 @@ export class CellScene {
 
     if (st.kind === "conveyor") {
       const belt = new THREE.MeshStandardMaterial({ map: this.beltTexture, roughness: 0.85 });
-      add(this, slab(w, rise - 0.03, d - 0.04, graphite), cx, FLOOR_Y + (rise - 0.03) / 2, cz);
-      add(this, slab(w, 0.03, d - 0.06, belt), cx, top - 0.015, cz);
-      for (const side of [-1, 1]) add(this, slab(w + 0.04, 0.05, 0.03, rail), cx, top + 0.005, cz + side * (d / 2 - 0.005));
+      this.fixtures.add(conveyor({ x0: cx - w / 2, x1: cx + w / 2, cz, width: d, top, floorY: FLOOR_Y, belt, driveSide: cz >= 0 ? 1 : -1 }));
     } else if (st.kind === "pallet") {
-      add(this, slab(w, 0.025, d, wood), cx, top - 0.0125, cz);
-      const legH = Math.max(0.02, rise - 0.05);
-      for (const dz of [-d / 2 + 0.04, 0, d / 2 - 0.04]) add(this, slab(w, legH, 0.07, woodDark), cx, FLOOR_Y + 0.025 + legH / 2, cz + dz);
-      add(this, slab(w, 0.025, d, wood), cx, FLOOR_Y + 0.0125, cz);
+      this.fixtures.add(euroPallet(cx, cz, w, d, top, FLOOR_Y));
     } else if (st.kind === "bin") {
+      // Shallow bins are stacking crates; deep ones are storage containers.
       const wallTop = stationWallTop(st);
-      const wallH = wallTop - FLOOR_Y;
-      add(this, slab(w, rise, d, binMat), cx, FLOOR_Y + rise / 2, cz);
-      for (const side of [-1, 1]) {
-        add(this, slab(w, wallH, 0.03, binMat), cx, FLOOR_Y + wallH / 2, cz + side * (d / 2 - 0.015));
-        add(this, slab(0.03, wallH, d, binMat), cx + side * (w / 2 - 0.015), FLOOR_Y + wallH / 2, cz);
-      }
+      this.addBin(wallTop - FLOOR_Y < 0.3 ? "tote" : "container", cx, cz, w, d, rise, wallTop);
     } else if (st.kind === "table") {
-      add(this, slab(w, 0.04, d, rail), cx, top - 0.02, cz);
-      for (const [lx, lz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-        add(this, slab(0.035, rise - 0.04, 0.035, graphite), cx + lx * (w / 2 - 0.03), (top - 0.04 + FLOOR_Y) / 2, cz + lz * (d / 2 - 0.03));
-      }
+      this.fixtures.add(fixtureTable(cx, cz, w, d, top, FLOOR_Y));
     } else if (st.kind === "machine") {
       this.addMachine(st.id, { cx, cz, w, d, bed: top, wallTop: stationWallTop(st) });
     }
@@ -557,35 +715,87 @@ export class CellScene {
       this.fixtures.add(supply);
     }
 
-    function add(scene: CellScene, mesh: THREE.Mesh, x: number, y: number, z: number) {
-      return scene.add(mesh, x, y, z);
+  }
+
+  /**
+   * A bin from a downloaded model, fitted to the station's footprint and wall height. Plain
+   * walls stand in until the model has loaded (or if it can't be).
+   */
+  private addBin(name: "bin" | "tote" | "container", cx: number, cz: number, w: number, d: number, floorRise: number, wallTop: number): void {
+    const wallH = wallTop - FLOOR_Y;
+    const holder = new THREE.Group();
+    const stand = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color: 0x53575d, roughness: 0.5, metalness: 0.2 });
+    const slab = (sw: number, sh: number, sd: number) => new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), mat);
+    const place = (m: THREE.Mesh, x: number, y: number, z: number) => {
+      m.position.set(x, y, z);
+      m.castShadow = m.receiveShadow = true;
+      stand.add(m);
+    };
+    place(slab(w, floorRise, d), cx, FLOOR_Y + floorRise / 2, cz);
+    for (const side of [-1, 1]) {
+      place(slab(w, wallH, 0.03), cx, FLOOR_Y + wallH / 2, cz + side * (d / 2 - 0.015));
+      place(slab(0.03, wallH, d), cx + side * (w / 2 - 0.015), FLOOR_Y + wallH / 2, cz);
     }
+    holder.add(stand);
+    this.fixtures.add(holder);
+    void this.model(name).then((template) => {
+      // Gone already (the cell was rebuilt), or no model: keep the plain walls.
+      if (!template || !holder.parent) return;
+      // Each model's long side runs along one axis; turn it to lie along the station's.
+      const long = new THREE.Box3().setFromObject(template).getSize(new THREE.Vector3());
+      const alongX = long.x >= long.z;
+      const turn = alongX === w >= d ? 0 : Math.PI / 2;
+      const fitted = fit(template.clone(), { w, h: wallH, d }, turn);
+      fitted.position.set(cx, FLOOR_Y + wallH / 2, cz);
+      fitted.traverse((m) => {
+        if (m instanceof THREE.Mesh) {
+          m.userData.shared = true;
+          m.castShadow = m.receiveShadow = true;
+        }
+      });
+      holder.remove(stand);
+      stand.traverse((m) => {
+        if (m instanceof THREE.Mesh) m.geometry.dispose();
+      });
+      mat.dispose();
+      holder.add(fitted);
+    });
+  }
+
+  /** A model from public/models, loaded once. Lids are left off: these are open bins. */
+  private model(name: string): Promise<THREE.Object3D | null> {
+    let p = this.models.get(name);
+    if (!p) {
+      p = new GLTFLoader()
+        .loadAsync(`/models/${name}.glb`)
+        .then((g) => {
+          const lids: THREE.Object3D[] = [];
+          g.scene.traverse((o) => {
+            if (/lid/i.test(o.name)) lids.push(o);
+          });
+          for (const lid of lids) lid.removeFromParent();
+          return g.scene as THREE.Object3D;
+        })
+        .catch(() => null);
+      this.models.set(name, p);
+    }
+    return p;
   }
 
   private addFixtures(): void {
-    const graphite = new THREE.MeshStandardMaterial({ color: 0x3a3e45, roughness: 0.55, metalness: 0.3 });
-    const rail = new THREE.MeshStandardMaterial({ color: 0x5d636a, roughness: 0.4, metalness: 0.6 });
+    const finish = kit();
+    const graphite = finish.dark;
+    const rail = finish.alu;
     const belt = new THREE.MeshStandardMaterial({ map: this.beltTexture, roughness: 0.85 });
-    const wood = new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.85 });
-    const woodDark = new THREE.MeshStandardMaterial({ color: 0x6e5334, roughness: 0.9 });
-    const binMat = new THREE.MeshStandardMaterial({ color: 0x53575d, roughness: 0.5, metalness: 0.4 });
     const add = this.add.bind(this);
     const slab = (w: number, h: number, d: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
 
     // Conveyor: body, belt and side rails, with the vision camera on a gantry
     const conveyorTop = 0.15;
-    const bodyH = conveyorTop - FLOOR_Y - 0.03;
     const { x0, x1, z: cz, hood } = CONVEYOR;
-    const length = x1 - x0;
-    const mid = (x0 + x1) / 2;
-    add(slab(length, bodyH, 0.42, graphite), mid, FLOOR_Y + bodyH / 2, cz);
-    add(slab(length, 0.03, 0.4, belt), mid, conveyorTop - 0.015, cz);
-    for (const side of [-1, 1]) add(slab(length + 0.04, 0.05, 0.03, rail), mid, conveyorTop + 0.005, cz + side * 0.225);
-    // End rollers, and legs under the long run
-    for (const x of [x0, x1]) {
-      const roller = add(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.42, 24), rail), x, conveyorTop - 0.03, cz);
-      roller.rotation.x = Math.PI / 2;
-    }
+    // Drive on the far side, away from the arm
+    this.fixtures.add(conveyor({ x0, x1, cz, width: 0.46, top: conveyorTop, floorY: FLOOR_Y, belt, driveSide: -1 }));
     // Infeed hood with a strip curtain: new boxes come out of here.
     const hoodH = 0.37;
     for (const side of [-1, 1]) add(slab(hood, hoodH, 0.03, graphite), x1 - hood / 2, conveyorTop + hoodH / 2, cz + side * 0.245);
@@ -595,8 +805,8 @@ export class CellScene {
     for (let i = 0; i < 6; i++) add(slab(0.008, hoodH - 0.02, 0.075, curtain), x1 - hood, conveyorTop + hoodH / 2, cz - 0.19 + i * 0.076);
     const signal = new THREE.MeshStandardMaterial({ color: 0xf26a1b, roughness: 0.5 });
     add(slab(0.012, 0.04, 0.52, signal), x1 - hood - 0.006, conveyorTop + hoodH, cz);
-    for (const side of [-1, 1]) add(slab(0.03, 0.62, 0.03, rail), 1.02 * side, conveyorTop + 0.31, -0.93);
-    add(slab(2.07, 0.04, 0.04, rail), 0, conveyorTop + 0.62, -0.93);
+    for (const side of [-1, 1]) add(rbox(0.04, 0.62, 0.04, 0.004, rail), 1.02 * side, conveyorTop + 0.31, -0.93);
+    add(rbox(2.08, 0.04, 0.04, 0.004, rail), 0, conveyorTop + 0.62, -0.93);
     const camera = add(slab(0.12, 0.07, 0.09, graphite), 0, conveyorTop + 0.57, -0.93);
     const lens = new THREE.Mesh(
       new THREE.CylinderGeometry(0.022, 0.022, 0.02, 24),
@@ -605,32 +815,22 @@ export class CellScene {
     lens.position.set(0, -0.04, 0.02);
     camera.add(lens);
 
-    // Pallets
+    // Pallets: Euro pallets fitted to the stations, their tops at -0.45
     for (const x of [0.72, -0.72]) {
       const [w, d] = PALLET_SIZE;
-      add(slab(w, 0.025, d, wood), x, -0.4625, 0.36);
-      for (const dz of [-d / 2 + 0.04, 0, d / 2 - 0.04]) add(slab(w, 0.1, 0.07, woodDark), x, -0.525, 0.36 + dz);
-      add(slab(w, 0.025, d, wood), x, FLOOR_Y + 0.0125, 0.36);
+      this.fixtures.add(euroPallet(x, 0.36, w, d, -0.45, FLOOR_Y));
     }
 
-    // Reject bin
+    // Reject bin: an industrial plastic container
     const [bx, bz] = BIN.center;
     const [bw, bd] = BIN.size;
-    const wallH = BIN.wallTop - FLOOR_Y;
-    add(slab(bw, 0.07, bd, binMat), bx, FLOOR_Y + 0.035, bz);
-    for (const side of [-1, 1]) {
-      add(slab(bw, wallH, 0.03, binMat), bx, FLOOR_Y + wallH / 2, bz + side * (bd / 2 - 0.015));
-      add(slab(0.03, wallH, bd, binMat), bx + side * (bw / 2 - 0.015), FLOOR_Y + wallH / 2, bz);
-    }
+    this.addBin("bin", bx, bz, bw, bd, 0.07, BIN.wallTop);
 
     // Parts table with a nest for each billet
     const [tx, tz] = PARTS_TABLE.center;
     const [tw, td] = PARTS_TABLE.size;
     const tableTop = -0.15;
-    add(slab(tw, 0.04, td, rail), tx, tableTop - 0.02, tz);
-    for (const [lx, lz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      add(slab(0.035, tableTop - 0.04 - FLOOR_Y, 0.035, graphite), tx + lx * (tw / 2 - 0.03), (tableTop - 0.04 + FLOOR_Y) / 2, tz + lz * (td / 2 - 0.03));
-    }
+    this.fixtures.add(fixtureTable(tx, tz, tw, td, tableTop, FLOOR_Y));
     const nest = new THREE.MeshStandardMaterial({ color: 0x0e1116, roughness: 0.8 });
     for (const [x, z] of LOCATIONS.find((l) => l.id === "parts_table")!.slotXZ) {
       const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.006, 32), nest);
@@ -659,8 +859,11 @@ export class CellScene {
   }
 
   private addMachine(id: string, at: { cx: number; cz: number; w: number; d: number; bed: number; wallTop: number }): void {
-    const body = new THREE.MeshStandardMaterial({ color: 0x3d434b, roughness: 0.5, metalness: 0.4 });
-    const trim = new THREE.MeshStandardMaterial({ color: 0x5d636a, roughness: 0.35, metalness: 0.6 });
+    const finish = kit();
+    // Light grey body, anthracite frame and plinth, brushed steel for the table and spindle.
+    const body = finish.paint;
+    const trim = finish.steel;
+    const frame = finish.dark;
     const glass = new THREE.MeshStandardMaterial({
       color: 0x9fb4c8,
       roughness: 0.1,
@@ -675,9 +878,17 @@ export class CellScene {
     const add = this.add.bind(this);
     const slab = (sw: number, sh: number, sd: number, m: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), m);
 
-    // Cabinet and table
-    add(slab(w, bed - FLOOR_Y, d, body), cx, (bed + FLOOR_Y) / 2, cz);
+    // Plinth, cabinet with a front door and side vents, and a T-slot table
+    const plinth = 0.06;
+    add(rbox(w - 0.03, plinth, d - 0.03, 0.006, frame), cx, FLOOR_Y + plinth / 2, cz);
+    const cabH = bed - FLOOR_Y - plinth;
+    add(rbox(w, cabH, d, 0.012, body), cx, FLOOR_Y + plinth + cabH / 2, cz);
+    const front = cz + d / 2 + 0.0015;
+    for (const sx of [-0.4, 0.4]) add(slab(0.004, cabH * 0.78, 0.004, frame), cx + sx * w, FLOOR_Y + plinth + cabH / 2, front);
+    add(rbox(0.014, cabH * 0.35, 0.022, 0.005, trim), cx + 0.3 * w, FLOOR_Y + plinth + cabH * 0.55, front + 0.01);
+    for (let i = 0; i < 5; i++) add(slab(0.004, 0.008, d * 0.4, frame), cx + w / 2 + 0.0015, FLOOR_Y + plinth + cabH * 0.25 + i * 0.022, cz);
     add(slab(w - 0.06, 0.02, d - 0.06, trim), cx, bed - 0.01, cz);
+    for (const tz of [-0.12, 0, 0.12]) add(slab(w - 0.07, 0.004, 0.012, frame), cx, bed + 0.0005, cz + tz * (d - 0.06));
     // Vise: two jaws around the part
     for (const side of [-1, 1]) add(slab(0.16 * k, 0.05 * k, 0.03 * k, trim), cx, bed + 0.025 * k, cz + side * 0.07 * k);
 
@@ -690,7 +901,12 @@ export class CellScene {
       a.castShadow = b.castShadow = false;
     }
     for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      add(slab(0.025, wallH, 0.025, trim), cx + sx * (w / 2 - 0.012), wy, cz + sz * (d / 2 - 0.012));
+      add(rbox(0.026, wallH, 0.026, 0.004, frame), cx + sx * (w / 2 - 0.012), wy, cz + sz * (d / 2 - 0.012));
+    }
+    // Top frame around the opening the roof hatch slides over
+    for (const side of [-1, 1]) {
+      add(rbox(w, 0.02, 0.026, 0.004, frame), cx, wallTop - 0.01, cz + side * (d / 2 - 0.012));
+      add(rbox(0.026, 0.02, d, 0.004, frame), cx + side * (w / 2 - 0.012), wallTop - 0.01, cz);
     }
 
     // Column and spindle head at the back of the machine
@@ -699,12 +915,12 @@ export class CellScene {
     const size = (b: Aabb) => [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]] as const;
     const centre = (b: Aabb) => [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2] as const;
     const [colW, colH, colD] = size(parts.column);
-    add(slab(colW, colH, colD, body), ...centre(parts.column));
+    add(rbox(colW, colH, colD, 0.01, body), ...centre(parts.column));
     // Parked high and to the back so the gripper can drop straight into the vise. The head
     // shrinks with the machine but the gripper doesn't, so its front stays 70 mm behind the vise.
     const [headW, headH, headD] = size(parts.head);
     const headC = centre(parts.head);
-    const arm = add(slab(headW, headH, headD, body), ...headC);
+    const arm = add(rbox(headW, headH, headD, 0.01, body), ...headC);
     const [spW, spH] = size(parts.spindle);
     const spC = centre(parts.spindle);
     const spindle = new THREE.Mesh(new THREE.CylinderGeometry(spW / 2, (spW / 2) * (2 / 3), spH, 24), trim);
@@ -723,6 +939,21 @@ export class CellScene {
     add(new THREE.Mesh(new THREE.CylinderGeometry(0.02 * s, 0.022 * s, 0.02 * s, 20), trim), lx, lightBottom + 0.01 * s, lz);
     const beacon = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.8 });
     add(new THREE.Mesh(new THREE.CylinderGeometry(0.018 * s, 0.018 * s, 0.06 * s, 20), beacon), lx, lightBottom + 0.05 * s, lz);
+    // Control pendant on a swing arm, on the far side from the robot
+    const side = cx <= 0 ? -1 : 1;
+    const px = cx + side * (w / 2 + 0.05);
+    const py = bed + 0.12 * k + 0.05;
+    const pz = cz + d * 0.2;
+    add(rbox(0.03, 0.03, 0.12, 0.004, frame), cx + side * (w / 2 + 0.015), py, pz - 0.06);
+    const pendant = add(rbox(0.04, 0.16 * Math.max(0.7, k), 0.13 * Math.max(0.7, k), 0.008, frame), px, py, pz);
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.1 * Math.max(0.7, k), 0.07 * Math.max(0.7, k)),
+      new THREE.MeshStandardMaterial({ color: 0x0f1a24, emissive: 0x2a4a66, emissiveIntensity: 0.5, roughness: 0.2 }),
+    );
+    screen.rotation.y = side * Math.PI / 2;
+    screen.position.set(side * 0.021, 0.025 * Math.max(0.7, k), 0);
+    pendant.add(screen);
+
     const cutLight = new THREE.PointLight(0xffb27a, 0, 0.9, 2);
     cutLight.position.set(cx, bed + 0.12, cz);
     this.fixtures.add(cutLight);
@@ -784,12 +1015,25 @@ export class CellScene {
       const group = template.clone();
       group.userData.kind = o.kind;
       if (o.kind === "box") {
-        // Coloured strapping and a sticker keep each box's colour readable on cardboard.
-        const colour = new THREE.MeshStandardMaterial({ color: BOX_COLORS[o.color ?? "red"], roughness: 0.55 });
-        group.add(new THREE.Mesh(new THREE.BoxGeometry(k.w + 0.004, 0.035, k.d + 0.004), colour));
-        const sticker = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.003, 0.07), colour);
-        sticker.position.set(0.06, k.h / 2 + 0.001, 0);
-        group.add(sticker);
+        // Coloured packing tape over the lid and down both ends, and a printed label on each
+        // side, keep the box's colour readable the way a real line marks it.
+        const name = o.color ?? "red";
+        const tape = new THREE.MeshStandardMaterial({ color: BOX_COLORS[name], roughness: 0.32, metalness: 0.05 });
+        const lid = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.0015, k.d + 0.003), tape);
+        lid.position.y = k.h / 2 + 0.0008;
+        group.add(lid);
+        for (const end of [-1, 1]) {
+          const strip = new THREE.Mesh(new THREE.BoxGeometry(0.05, k.h * 0.32, 0.0015), tape);
+          strip.position.set(0, k.h / 2 - k.h * 0.16, end * (k.d / 2 + 0.0008));
+          group.add(strip);
+        }
+        const print = new THREE.MeshStandardMaterial({ map: boxLabel(name, BOX_COLORS[name]), roughness: 0.6 });
+        for (const end of [-1, 1]) {
+          const label = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.069), print);
+          label.position.set(end * (k.w / 2 + 0.0012), 0.0, end * 0.03);
+          label.rotation.y = end * Math.PI / 2;
+          group.add(label);
+        }
         if (o.fragile || o.damaged) {
           const t = tag(o.fragile ? "Fragile" : "Damaged", o.fragile ? "warn" : "bad");
           t.position.y = k.h / 2 + 0.005;
@@ -1222,7 +1466,14 @@ export class CellScene {
     }
 
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    // The tool frame rides the tip while there is a program to look at.
+    this.tcpAxes.visible = this.path !== null;
+    if (this.tcpAxes.visible) {
+      this.robot.tip.getWorldPosition(this.tcpAxes.position);
+      this.robot.tip.getWorldQuaternion(this.tcpAxes.quaternion);
+    }
+    if (this.effects && this.composer) this.composer.render(dt);
+    else this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
     this.renderGizmo();
     if (this.vision) this.renderVision();
@@ -1266,6 +1517,10 @@ export class CellScene {
     const { clientWidth: w, clientHeight: h } = this.host;
     if (!w || !h) return;
     this.renderer.setSize(w, h);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(w, h);
+    }
     this.labels.setSize(w, h);
     this.camera.aspect = w / h;
     // Pull back on narrow screens so the whole cell stays in view.
@@ -1403,4 +1658,17 @@ function letterTexture(text: string, colour: number): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
+}
+
+/** Plain 1 m and 500 mm floor lines for when effects are off: no custom shader. */
+function simpleGrid(): THREE.LineSegments {
+  const points: number[] = [];
+  const half = 5;
+  for (let i = -half * 2; i <= half * 2; i++) {
+    const v = i / 2;
+    points.push(v, 0, -half, v, 0, half, -half, 0, v, half, 0, v);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+  return new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.08, depthWrite: false }));
 }

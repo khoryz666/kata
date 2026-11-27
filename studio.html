@@ -52,6 +52,7 @@
             <button type="button" class="tool" id="tool-follow" aria-pressed="true">Follow tool</button>
             <button type="button" class="tool" id="tool-labels" aria-pressed="true">Labels</button>
             <button type="button" class="tool" id="tool-reach" aria-pressed="true">Reach</button>
+            <button type="button" class="tool" id="tool-effects" aria-pressed="true" title="Ambient occlusion, soft shadows and the shaded grid. Turn off on slow computers.">Effects</button>
             <button type="button" class="tool" id="tool-vision" aria-pressed="false">Vision</button>
             <button type="button" class="tool" id="tool-person" aria-pressed="false">Person in cell</button>
           </div>
@@ -64,6 +65,7 @@
 
         <div class="stage">
           <div id="canvas" class="canvas"></div>
+          <p class="tcp" id="tcp" aria-label="Tool position"></p>
           <div class="ft" id="ft" aria-label="Flange force" hidden>
             <p class="ft__head"><span>Flange force</span><strong id="ft-value">0.0 N</strong></p>
             <canvas id="ft-trace" width="200" height="44" aria-hidden="true"></canvas>

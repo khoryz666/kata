@@ -212,7 +212,8 @@ select.bar-cell:hover {
   inset: 0;
   /* Station labels carry their own z-index; keep them under the panels laid over the view. */
   isolation: isolate;
-  --model-notice-bottom: 12px;
+  /* Above the tool position readout */
+  --model-notice-bottom: 62px;
 }
 
 .canvas canvas {
@@ -312,6 +313,38 @@ select.bar-cell:hover {
   font-family: var(--i-mono);
 }
 
+/* The selected or running step's target */
+.cell-label--target {
+  border-color: #7cc4ff;
+  color: #d6ecff;
+}
+
+.cell-label--target::before {
+  background: #7cc4ff;
+}
+
+/* Where the tool is, in the controller's base frame */
+.tcp {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 2;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--i-r-tag);
+  background: rgba(22, 24, 27, 0.86);
+  font-family: var(--i-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: #c9ccd1;
+  white-space: pre;
+  pointer-events: none;
+}
+
+.tcp:empty {
+  display: none;
+}
+
 /* The reach distance at the rim, beside the edge rather than on it */
 .cell-measure {
   translate: calc(50% + 8px) 0;
@@ -326,7 +359,7 @@ select.bar-cell:hover {
 /* Flange force: an instrument readout over the twin, while a program plays */
 .ft {
   position: absolute;
-  left: 12px;
+  right: 12px;
   bottom: 12px;
   width: 224px;
   padding: 8px 10px;
@@ -656,6 +689,15 @@ select.bar-cell:hover {
   align-items: baseline;
   gap: 10px;
   padding: 6px 16px;
+  cursor: pointer;
+}
+
+.steps li:hover:not(.active) {
+  background: var(--i-ground);
+}
+
+.steps li:focus-visible {
+  outline-offset: -2px;
 }
 
 .steps .n {
