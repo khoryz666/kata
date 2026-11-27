@@ -40,6 +40,15 @@ export function trapezoid(dist: number, v: number, a: number): Profile {
 }
 
 /** Fraction of the distance covered after t seconds of a move with this profile (0..1). */
+/**
+ * How far through a segment the clock is, from 0 to 1. A segment that takes no time (a move
+ * home from home) is done as soon as it starts, never 0/0.
+ */
+export function segmentFraction(time: number, start: number, duration: number): number {
+  if (duration <= 0) return time >= start ? 1 : 0;
+  return Math.min(1, Math.max(0, (time - start) / duration));
+}
+
 export function progress(p: Profile, t: number): number {
   const { duration: T, ramp: r } = p;
   if (T <= 0 || t >= T) return 1;

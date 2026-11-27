@@ -2,7 +2,7 @@ import { BOX, CellState, KINDS, LOCATION_BY_ID } from "./cell.ts";
 import { HOME_JOINTS, arcPoint, arcThrough, axesOf, cross3, currentArm, forward, heldCentre, heldCentreY, lerpJoints, lerpPose, quatApply, quatFromAxes, quatMul, solveIK, toolQuat, type Joints } from "./kinematics.ts";
 import type { Grasp, Program, Segment } from "./motion.ts";
 import { SETTLE, wrenchAt, type Wrench } from "./forces.ts";
-import { progress } from "./profile.ts";
+import { progress, segmentFraction } from "./profile.ts";
 import { quatFromYaw, sampleFrames, type Quat } from "./physics.ts";
 import type { CellScene } from "./scene.ts";
 
@@ -101,7 +101,7 @@ export class Player {
       const seg = this.program.segments[i];
       const t0 = this.starts[i];
       if (this.time < t0) break;
-      const p = Math.min(1, (this.time - t0) / seg.duration);
+      const p = segmentFraction(this.time, t0, seg.duration);
       step = seg.step;
       joints = this.jointsAt(seg, i, p);
 

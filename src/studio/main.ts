@@ -560,7 +560,7 @@ function updateTimeline(): void {
     return;
   }
   els.time.textContent = `${fmtTime(player.time)} / ${fmtTime(player.duration)}`;
-  if (document.activeElement !== els.scrub) els.scrub.value = String(Math.round((player.time / player.duration) * 1000));
+  if (document.activeElement !== els.scrub) els.scrub.value = String(player.duration > 0 ? Math.round((player.time / player.duration) * 1000) : 1000);
   els.playIcon.setAttribute("d", player.playing ? "M3 2 H6 V12 H3 Z M8 2 H11 V12 H8 Z" : "M3 2 L12 7 L3 12 Z");
   els.play.setAttribute("aria-label", player.playing ? "Pause simulation" : "Play simulation");
 }
