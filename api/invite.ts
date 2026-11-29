@@ -1,7 +1,9 @@
-// POST /api/invite: an owner adds a teammate by email with a role. Someone without an
-// account gets Supabase's invitation email; an existing account is added directly.
+// POST /api/invite: an owner adds a teammate by email with a role. The email is added to the
+// Seventh Axis access list for Kata if it isn't there yet. Someone without an account gets
+// Supabase's invitation email; an existing account is added directly.
 
 import { json, readJson } from "./_lib/http.js";
+import { audit } from "./_lib/audit.js";
 import { UUID, admin, caller, roleIn, supabaseConfigured } from "./_lib/supabase.js";
 
 const ROLES = ["owner", "operator", "viewer"];
@@ -26,6 +28,21 @@ export async function POST(req: Request): Promise<Response> {
   if ((await roleIn(orgId, user.id)) !== "owner") return json({ error: "forbidden" }, 403);
 
   const db = admin();
+
+  // Kata is open only to emails on the access list (migration 0007), and Supabase refuses to
+  // create an account for anyone else ("Database error saving new user"). An owner adding a
+  // teammate lets that person into Kata: add Kata to their entry, keeping any other products.
+  const { data: entry, error: readError } = await db.from("allowed_emails").select("products").eq("email", email).maybeSingle();
+  if (readError) return json({ error: "save_failed" }, 500);
+  const products = (entry?.products as string[] | undefined) ?? [];
+  if (!products.includes("kata")) {
+    const { error: listError } = entry
+      ? await db.from("allowed_emails").update({ products: [...products, "kata"] }).eq("email", email)
+      : await db.from("allowed_emails").insert({ email, products: ["kata"], note: `Invited to a workspace by ${user.email}` });
+    if (listError) return json({ error: "save_failed" }, 500);
+    await audit({ actor: user.id, actorEmail: user.email ?? null, action: "team.access_added", target: email, orgId, detail: { products: ["kata"] } });
+  }
+
   let userId = (await db.rpc("user_id_by_email", { address: email })).data as string | null;
   let invited = false;
   if (!userId) {
