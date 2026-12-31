@@ -190,6 +190,10 @@ export async function serve(config: BridgeConfig, hostOverride: string | undefin
       );
       waiting = null;
       if (!ok) throw new Error("not confirmed at the bridge PC");
+      if (Date.now() > new Date(r.expires_at).getTime()) {
+        await db.rpc("report_run", { run: runId, new_status: "expired", run_detail: "the approval has expired" });
+        throw new Error("the approval has expired");
+      }
       // Claim the run: the database allows approved -> running exactly once.
       const claim = await db.rpc("report_run", { run: runId, new_status: "running" });
       if (claim.error) throw new Error(claim.error.message);
