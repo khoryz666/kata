@@ -24,7 +24,7 @@ export function takeNext(): string | null {
   try {
     const next = sessionStorage.getItem(NEXT_KEY);
     sessionStorage.removeItem(NEXT_KEY);
-    return next?.startsWith("/") ? next : null;
+    return next && next.startsWith("/") && !next.startsWith("//") ? next : null;
   } catch {
     return null;
   }
@@ -42,14 +42,14 @@ const CONSENT_KEY = "sa_consent";
 const CONSENT_TTL_MS = 10 * 60 * 1000;
 
 /**
- * Connecting Claude: remember the consent page across a sign-in, which may come back in another
- * tab (the emailed link), where sessionStorage is empty.
+ * Connecting an MCP client: remember the consent page across a sign-in, which may come back in
+ * another tab (the emailed link), where sessionStorage is empty.
  */
 export function rememberConsent(url: string): void {
   try {
     localStorage.setItem(CONSENT_KEY, JSON.stringify({ url, at: Date.now() }));
   } catch {
-    // they start connecting again from Claude
+    // they start connecting again from their MCP client
   }
 }
 
