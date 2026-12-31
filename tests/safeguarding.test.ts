@@ -49,6 +49,6 @@ test("maxLinearSpeed reads the fastest straight-line move out of a script", () =
 
 test("only a loopback address counts as URSim", async () => {
   const { isLoopback } = await import("../src/shared/hosts.ts");
-  for (const h of ["127.0.0.1", "localhost", "::1", "[::1]", "127.1.2.3"]) assert.ok(isLoopback(h), h);
-  for (const h of ["192.168.1.10", "10.0.0.5", "ur-cell-3.local", "127.0.0.1.evil.com", ""]) assert.ok(!isLoopback(h), h);
+  for (const h of ["127.0.0.1", "::1", "[::1]", "127.1.2.3"]) assert.ok(isLoopback(h), h);
+  for (const h of ["localhost", "192.168.1.10", "10.0.0.5", "ur-cell-3.local", "127.0.0.1.evil.com", ""]) assert.ok(!isLoopback(h), h);
 });
