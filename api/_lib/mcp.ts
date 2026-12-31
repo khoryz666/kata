@@ -1,4 +1,4 @@
-// Kata's MCP server: Claude (claude.ai, Claude Desktop, Claude Code) can read a workspace's cells,
+// Kata's MCP server: MCP clients can read a workspace's cells,
 // plan in Kata's step language, simulate plans in the Studio's own simulator, export URScript and
 // save programs. It can't approve or run anything: a saved program waits for an operator in Kata,
 // and only an approval made there (api/approve.ts) ever reaches a robot.
@@ -18,11 +18,9 @@ import { DESKTOP_PAGES, PLAYBACK, RATES, checkCommand, type DesktopCommand, type
 export const PROTOCOL_VERSIONS = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"];
 const LATEST_HANDSHAKE = "2025-11-25";
 const SERVER = { name: "kata", title: "Kata by Seventh Axis", version: "1.0.0" };
-/** Browsers may only call from these origins; Claude's own servers and local clients send no Origin. */
-const ORIGINS = [/^https:\/\/([a-z0-9-]+\.)*claude\.ai$/, /^https:\/\/([a-z0-9-]+\.)*claude\.com$/, /^https:\/\/([a-z0-9-]+\.)*anthropic\.com$/];
 const MAX_BODY = 256_000;
 
-/** Who is calling: a Kata user, signed in through an OAuth client (Claude). */
+/** Who is calling: a Kata user, signed in through an OAuth MCP client. */
 export interface Caller {
   userId: string;
   email: string;
@@ -95,7 +93,7 @@ export function resourceMetadataUrl(req: Request): string {
 
 export async function handleMcp(req: Request, deps: Deps): Promise<Response> {
   const origin = req.headers.get("origin");
-  if (origin && origin !== new URL(req.url).origin && !ORIGINS.some((o) => o.test(origin))) return send({ error: "forbidden_origin" }, 403);
+  if (origin && origin !== new URL(req.url).origin) return send({ error: "forbidden_origin" }, 403);
   if (req.method !== "POST") return send(null, 405, { Allow: "POST" });
 
   const version = req.headers.get("mcp-protocol-version");
@@ -159,7 +157,7 @@ async function dispatch(msg: RpcRequest, caller: Caller, deps: Deps, header: str
         }
         return rpcResult(msg.id, { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out, null, 1) }], ...(typeof out === "string" ? {} : { structuredContent: out }) });
       } catch (e) {
-        // A tool that can't do what was asked says why, for Claude to fix and try again.
+        // A tool that can't do what was asked says why, for the MCP client to fix and try again.
         const message = e instanceof ToolError ? e.message : "Something went wrong in Kata.";
         if (!(e instanceof ToolError)) console.error("mcp tool failed", tool.name, e);
         return rpcResult(msg.id, { content: [{ type: "text", text: message }], isError: true });
@@ -251,12 +249,12 @@ function simulate(def: CellDefinition, args: Record<string, unknown>): Simulated
     const plan = validatePlan(raw, start.describe(), "ai");
     const program = buildProgram(plan, start);
     const clean = !program.issues.length && plan.steps.length > 0 && !plan.playground;
-    const script = clean ? toURScript(program, { instruction: typeof args.instruction === "string" ? args.instruction : "Planned with Claude", generatedAt: new Date() }) : null;
+    const script = clean ? toURScript(program, { instruction: typeof args.instruction === "string" ? args.instruction : "Planned with MCP", generatedAt: new Date() }) : null;
     return { plan, program, start, script };
   });
 }
 
-/** What Claude needs back from a simulation: whether it is clean, what is wrong, and what the plan does. */
+/** What an MCP client needs back from a simulation: whether it is clean, what is wrong, and what the plan does. */
 function report(cell: { id: string; name: string }, s: Simulated) {
   const rows = planRows(s.plan, s.program, s.start).slice(0, 200).map((r) => `${"  ".repeat(r.depth)}${r.numbered ? `${r.step + 1}. ` : ""}${r.op}${r.detail ? ` ${r.detail}` : ""}${r.issue ? "  <- problem" : ""}`);
   return {
@@ -425,7 +423,7 @@ const TOOLS: Tool[] = [
 const onScreen = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
 const OFFLINE =
-  "Kata for Windows isn't listening on any of the user's PCs: ask them to open it and sign in (it stays in the system tray when its window is closed), and check that \"Let Claude control Kata\" is ticked in its tray menu. Then try again.";
+  "Kata for Windows isn't listening on any of the user's PCs: ask them to open it and sign in (it stays in the system tray when its window is closed), and check that \"Allow live MCP control\" is ticked in its tray menu. Then try again.";
 
 /** Checks a command, sends it to the user's desktop app, and returns what it answered or says why it couldn't. */
 async function toDesktop(caller: Caller, store: Store, raw: Record<string, unknown>): Promise<DesktopReply> {

@@ -1,5 +1,5 @@
-// /mcp: Kata's remote MCP server, for Claude (claude.ai and Claude Desktop custom connectors,
-// Claude Code). It plans, simulates, exports and saves programs; it never approves or runs them.
+// /mcp: Kata's remote MCP server for OAuth-authenticated MCP clients.
+// It plans, simulates, exports and saves programs; it never approves or runs them.
 // The protocol and the tools are in _lib/mcp.ts; signing in is OAuth 2.1 through Supabase Auth
 // (/.well-known/oauth-protected-resource names it).
 

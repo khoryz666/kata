@@ -2,7 +2,7 @@ import { busy, h, toast } from "../dom.ts";
 import { db } from "../supabase.ts";
 
 /**
- * Connecting Claude (or another MCP client) to Kata: Supabase's OAuth server sends the signed-in
+ * Connecting an MCP client to Kata: Supabase's OAuth server sends the signed-in
  * user here with ?authorization_id=…, and they approve or deny it. Approving lets the client plan,
  * simulate and save programs in their workspaces; it can never approve or run one.
  */
@@ -10,7 +10,7 @@ export async function consentView(root: HTMLElement, authorizationId: string): P
   const { data, error } = await db.auth.oauth.getAuthorizationDetails(authorizationId);
   if (error || !data) {
     root.replaceChildren(
-      h("section", { class: "auth" }, h("p", { class: "eyebrow" }, "Kata"), h("h1", {}, "This link has expired"), h("p", { class: "auth__lede" }, "Start connecting again from Claude: sign-in links work once and only for a few minutes.")),
+      h("section", { class: "auth" }, h("p", { class: "eyebrow" }, "Kata"), h("h1", {}, "This link has expired"), h("p", { class: "auth__lede" }, "Start connecting again from your MCP client: sign-in links work once and only for a few minutes.")),
     );
     return;
   }
@@ -51,7 +51,7 @@ export async function consentView(root: HTMLElement, authorizationId: string): P
       ),
       h("p", { class: "auth__lede" }, "It can't approve a program or move a robot: that always takes an operator in Kata."),
       h("div", { class: "auth__form" }, allow, deny),
-      h("p", { class: "auth__note" }, `After you choose, you go back to ${host}. You can disconnect it later from Claude's settings.`),
+      h("p", { class: "auth__note" }, `After you choose, you go back to ${host}. You can disconnect it later from your client's settings.`),
     ),
   );
 }

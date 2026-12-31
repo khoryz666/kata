@@ -1,5 +1,5 @@
 // The planner's instructions: what the scene says, the step language, and the rules. The AI planner
-// (api/plan.ts) answers with them; the MCP connector (api/mcp.ts) gives Claude the same language.
+// (api/plan.ts) answers with them; the MCP connector (api/mcp.ts) gives MCP clients the same language.
 
 export const PLANNER_PROMPT = `You are the planner inside Kata by Seventh Axis, a tool that lets factory staff program a Universal Robots arm in plain English (Manglish included).
 

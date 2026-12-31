@@ -74,7 +74,7 @@ scene.setRobot(HOME_JOINTS, 0.24);
 const modeReady: Promise<PlannerMode> = plannerMode();
 let busy = false;
 let player: Player | null = null;
-/** The plan step the player is on, for Claude's view of the window. */
+/** The plan step the player is on, for the MCP view of the window. */
 let shownStep: number | null = null;
 let current: { plan: Plan; program: Program; instruction: string; start: CellState; script: string } | null = null;
 let stopListening: (() => void) | null = null;
@@ -364,7 +364,7 @@ async function send(instruction: string): Promise<void> {
   done();
 }
 
-/** Shows a checked plan: the reply, the program and its problems, then plays it. Typed or sent by Claude. start: the cell's contents before it. */
+/** Shows a checked plan: the reply, the program and its problems, then plays it. Typed or sent over MCP. start: the cell's contents before it. */
 function present(result: Checked, instruction: string, start: CellState): void {
   const { plan: p, program } = result;
   history.push({ role: "user", text: instruction });
@@ -984,19 +984,19 @@ void modeReady.then((m) => {
 });
 
 
-// Claude driving the Studio from Kata for Windows ----------------------------------------
-// The desktop app passes on commands from Claude (src/shared/desktop.ts). They only show:
+// MCP client driving the Studio from Kata for Windows ------------------------------------
+// The desktop app passes on commands from an MCP client (src/shared/desktop.ts). They only show:
 // a plan plays in the simulator as if typed here, never on a robot, and approving stays a
 // person's job in Kata.
 
-const CLAUDE_CELL = "claude";
+const MCP_CELL = "mcp";
 
-/** Lists a cell Claude opened (one from the user's workspace) in the cell picker. */
-function listClaudeCell(def: CellDefinition): void {
-  let option = cellPick.querySelector<HTMLOptionElement>(`option[value="${CLAUDE_CELL}"]`);
+/** Lists a cell an MCP client opened (one from the user's workspace) in the cell picker. */
+function listMcpCell(def: CellDefinition): void {
+  let option = cellPick.querySelector<HTMLOptionElement>(`option[value="${MCP_CELL}"]`);
   if (!option) {
     option = document.createElement("option");
-    option.value = CLAUDE_CELL;
+    option.value = MCP_CELL;
     cellPick.append(option);
   }
   option.textContent = `${def.name} · ${def.arm ?? "UR10e"} · workspace`;
@@ -1008,14 +1008,14 @@ async function cellFor(named: PlayCell): Promise<{ def: CellDefinition; key: str
     if (CELLS[named.key]) return { def: CELLS[named.key], key: named.key };
     const checked = validateCell(named.definition);
     if (!checked.cell) throw new Error(`That cell isn't valid: ${checked.errors.slice(0, 3).join("; ")}.`);
-    return { def: { ...checked.cell, name: named.name || checked.cell.name }, key: CLAUDE_CELL };
+    return { def: { ...checked.cell, name: named.name || checked.cell.name }, key: MCP_CELL };
   }
   if (CELLS[named.id]) return { def: CELLS[named.id], key: named.id };
   const { data, error } = await db.from("cells").select("name, definition").eq("id", named.id).maybeSingle();
   if (error || !data) throw new Error(`No cell ${named.id} in your workspaces.`);
   const checked = validateCell(data.definition);
   if (!checked.cell) throw new Error(`Cell ${data.name} isn't valid any more: fix it in Kata first.`);
-  return { def: { ...checked.cell, name: data.name }, key: CLAUDE_CELL };
+  return { def: { ...checked.cell, name: data.name }, key: MCP_CELL };
 }
 
 /** Where step n (from 1) begins on the timeline, in seconds. */
@@ -1028,7 +1028,7 @@ function stepTime(program: Program, n: number): number | null {
   return null;
 }
 
-/** What the Studio shows now, for Claude. */
+/** What the Studio shows now, for an MCP client. */
 function studioStatus(): Record<string, unknown> {
   const steps = current ? planRows(current.plan, current.program, current.start).filter((r) => r.numbered).length : 0;
   return {
@@ -1053,7 +1053,7 @@ function studioStatus(): Record<string, unknown> {
   };
 }
 
-async function playFromClaude(c: Extract<DesktopCommand, { kind: "play" }>): Promise<Record<string, unknown>> {
+async function playFromMcp(c: Extract<DesktopCommand, { kind: "play" }>): Promise<Record<string, unknown>> {
   if (busy) throw new Error("The Studio is planning something the user typed; try again in a moment.");
   let named = c.cell;
   let steps = c.steps;
@@ -1078,14 +1078,14 @@ async function playFromClaude(c: Extract<DesktopCommand, { kind: "play" }>): Pro
   els.statsPanel.hidden = false;
   scene.setBelt(0);
   scene.setMachine(1, 0, 0);
-  if (key === CLAUDE_CELL) listClaudeCell(def);
+  if (key === MCP_CELL) listMcpCell(def);
   useCell(def, new CellState(def.objects), key);
   lastBefore = null;
   lastCell = null;
   history.length = 0;
   shownStep = null;
 
-  addBot(`From your conversation with Claude: ${instruction}`, { tag: "Claude" });
+  addBot(`From your MCP client: ${instruction}`, { tag: "MCP" });
   const start = state.clone();
   const plan = validatePlan({ reply: "", question: null, steps, max_speed_mm_s: speed ?? SPEED_LIMITS.default }, start.describe(), "ai");
   const program = plan.steps.length ? buildProgram(plan, start) : null;
@@ -1096,7 +1096,7 @@ async function playFromClaude(c: Extract<DesktopCommand, { kind: "play" }>): Pro
 handleDesktopCommands(async (raw) => {
   const c = checkCommand(raw);
   if (typeof c === "string") return { ok: false, error: c };
-  if (c.kind === "play") return { ok: true, result: await playFromClaude(c) };
+  if (c.kind === "play") return { ok: true, result: await playFromMcp(c) };
   if (c.kind === "playback") {
     if (!player || !current) return { ok: false, error: "Nothing is loaded in the Studio: play a plan first." };
     if (c.rate !== undefined) {

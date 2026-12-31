@@ -1,6 +1,6 @@
-// GET /.well-known/oauth-protected-resource (RFC 9728): how a client such as Claude signs in to use
+// GET /.well-known/oauth-protected-resource (RFC 9728): how an MCP client signs in to use
 // the MCP server at /mcp. The authorization server is Supabase Auth's OAuth 2.1 server, so Kata
-// users sign in with their own accounts and approve Claude on Kata's consent page (/oauth/consent).
+// users sign in with their own accounts and approve the client on Kata's consent page (/oauth/consent).
 
 import { json } from "./_lib/http.js";
 

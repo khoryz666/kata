@@ -1,4 +1,4 @@
-// Claude driving Kata for Windows, live, where the user can watch. A command reaches the desktop
+// An MCP client driving Kata for Windows, live, where the user can watch. A command reaches the desktop
 // app one of two ways: from the Kata connector (api/_lib/desktop.ts) over the user's own private
 // Realtime channel, or from the MCP server the desktop app runs on 127.0.0.1. Either way the
 // desktop app shows its window, opens the page and, for a plan, plays it in the Studio's
@@ -8,7 +8,7 @@
 /** The user's channel to their desktop apps. Row-level security lets only that user (and the server) on it. */
 export const desktopTopic = (userId: string) => `desktop:${userId}`;
 
-/** Pages Claude can open. */
+/** Pages an MCP client can open. */
 export const DESKTOP_PAGES = ["studio", "program", "approvals", "runs", "robots", "cells", "team"] as const;
 export type DesktopPage = (typeof DESKTOP_PAGES)[number];
 
@@ -33,7 +33,7 @@ export interface DesktopReply {
   ok: boolean;
   /** What the window shows now, or what the command did. */
   result?: Record<string, unknown>;
-  /** Why it couldn't, in plain words for Claude to pass on. */
+  /** Why it couldn't, in plain words for the MCP client to pass on. */
   error?: string;
   /** A picture of the window, base64 JPEG. */
   image?: string;
@@ -73,7 +73,7 @@ export function checkCommand(raw: unknown): DesktopCommand | string {
       else return "play needs the cell, or a saved program's id.";
       if (!Array.isArray(c.steps) || !c.steps.length) return "play needs the plan's steps.";
       if (c.steps.length > MAX_STEPS) return `A plan to show has at most ${MAX_STEPS} steps.`;
-      return { kind: "play", cell: named, steps: c.steps, ...speed, instruction: instruction || "Planned with Claude" };
+      return { kind: "play", cell: named, steps: c.steps, ...speed, instruction: instruction || "Planned with MCP" };
     }
     case "playback": {
       if (!PLAYBACK.includes(c.action as PlaybackAction)) return `action must be one of ${PLAYBACK.join(", ")}.`;
@@ -88,7 +88,7 @@ export function checkCommand(raw: unknown): DesktopCommand | string {
   }
 }
 
-/** What a command does, in a few words, for the notice the user sees while Claude is driving. */
+/** What a command does, in a few words, for the notice the user sees during live MCP control. */
 export function describeCommand(c: DesktopCommand): string {
   switch (c.kind) {
     case "open":

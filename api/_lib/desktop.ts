@@ -1,4 +1,4 @@
-// Sends Claude's commands to the user's Kata for Windows and waits for its answer
+// Sends MCP display commands to the user's Kata for Windows and waits for its answer
 // (src/shared/desktop.ts, supabase/migrations/0019_desktop_control.sql). The command goes out
 // on the user's own Realtime channel through the broadcast API; the desktop app writes its
 // answer to desktop_replies, which this reads back and deletes.

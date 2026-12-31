@@ -73,13 +73,13 @@ async function boot(): Promise<void> {
     tabs.hidden = true;
     return setPasswordView(view, app.user.email ?? "", () => void boot());
   }
-  // Connecting Claude to Kata (Supabase's OAuth server sends people here): approve or deny it.
+  // Connecting an MCP client to Kata (Supabase's OAuth server sends people here): approve or deny it.
   if (authorization) {
     takeConsent();
     tabs.hidden = true;
     return consentView(view, authorization);
   }
-  // Signed in to connect Claude, and the sign-in came back somewhere else: carry on connecting.
+  // Signed in to connect an MCP client, and the sign-in came back somewhere else: carry on connecting.
   const consent = takeConsent();
   if (consent) return location.replace(consent);
   // Came from a locked page such as the Studio: go back there.

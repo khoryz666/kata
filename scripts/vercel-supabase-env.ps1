@@ -70,4 +70,4 @@ try {
 }
 
 Write-Host ""
-Write-Host "Done. The next deployment uses the new values: tell Claude to push, or redeploy in Vercel."
+Write-Host "Done. The next deployment uses the new values: push, or redeploy in Vercel."

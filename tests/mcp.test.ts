@@ -21,7 +21,7 @@ const { GET: resourceMetadata } = await import("../api/oauth-protected-resource.
 const { DEFAULT_CELL } = await import("../src/studio/cell.ts");
 
 const URL_ = "https://kata.example/mcp";
-const ME: Caller = { userId: "u1", email: "me@factory.my", clientId: "claude" };
+const ME: Caller = { userId: "u1", email: "me@factory.my", clientId: "mcp-client" };
 const ORG = "11111111-1111-4111-8111-111111111111";
 const CELL: CellRow = { id: "22222222-2222-4222-8222-222222222222", orgId: ORG, name: "Line 2", definition: { ...DEFAULT_CELL, name: "Line 2" } };
 
@@ -88,15 +88,16 @@ test("stateless transport: GET and DELETE are 405, notifications 202, and a batc
   assert.equal(out[1].error?.code, -32601);
 });
 
-test("only Claude's origins (or none) may call it, and unknown protocol versions are refused", async () => {
+test("only same-origin (or no Origin) may call it, and unknown protocol versions are refused", async () => {
   assert.equal((await handleMcp(post({ jsonrpc: "2.0", id: 1, method: "ping" }, { Origin: "https://evil.example" }), deps())).status, 403);
-  assert.equal((await handleMcp(post({ jsonrpc: "2.0", id: 1, method: "ping" }, { Origin: "https://claude.ai" }), deps())).status, 200);
+  assert.equal((await handleMcp(post({ jsonrpc: "2.0", id: 1, method: "ping" }, { Origin: "https://claude.ai" }), deps())).status, 403);
+  assert.equal((await handleMcp(post({ jsonrpc: "2.0", id: 1, method: "ping" }, { Origin: new URL(URL_).origin }), deps())).status, 200);
   assert.equal((await handleMcp(post({ jsonrpc: "2.0", id: 1, method: "ping" }, { "MCP-Protocol-Version": "1999-01-01" }), deps())).status, 400);
   assert.equal((await handleMcp(post({ jsonrpc: "2.0", id: 1, method: "ping" }, { "MCP-Protocol-Version": "2026-07-28" }), deps())).status, 200);
 });
 
-test("initialize agrees a version and tells Claude how to use Kata", async () => {
-  const { result } = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } });
+test("initialize agrees a version and tells MCP clients how to use Kata", async () => {
+  const { result } = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "mcp-client", version: "1" } });
   assert.equal(result!.protocolVersion, "2025-06-18");
   assert.deepEqual(result!.capabilities, { tools: { listChanged: false } });
   assert.match(String(result!.instructions), /cannot approve or run programs/);
@@ -240,7 +241,7 @@ test("the desktop tools check their commands, and say when no desktop is listeni
   assert.ok(r.isError);
   assert.match(r.text, /isn't listening/);
 
-  const refused = fakeStore({ desktop: async () => ({ ok: false, error: "Claude's control is off on this PC." }) });
+  const refused = fakeStore({ desktop: async () => ({ ok: false, error: "Live MCP control is off on this PC." }) });
   assert.match((await call("show_in_kata", { page: "studio" }, deps(refused))).text, /control is off/);
 });
 

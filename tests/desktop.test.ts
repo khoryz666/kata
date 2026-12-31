@@ -1,4 +1,4 @@
-// Claude's commands for Kata for Windows (src/shared/desktop.ts): only known commands, in the shape expected.
+// MCP commands for Kata for Windows (src/shared/desktop.ts): only known commands, in the shape expected.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkCommand, describeCommand, pagePath } from "../src/shared/desktop.ts";
@@ -23,7 +23,7 @@ test("play needs a cell and steps, or a saved program", () => {
   assert.equal(typeof checkCommand({ kind: "play", steps: [{ op: "home" }] }), "string");
   assert.equal(typeof checkCommand({ kind: "play", cell, steps: Array.from({ length: 401 }, () => ({ op: "home" })) }), "string");
   const ok = checkCommand({ kind: "play", cell, steps: [{ op: "home" }], instruction: "  " });
-  assert.ok(typeof ok !== "string" && ok.kind === "play" && ok.instruction === "Planned with Claude");
+  assert.ok(typeof ok !== "string" && ok.kind === "play" && ok.instruction === "Planned with MCP");
   assert.deepEqual(checkCommand({ kind: "play", cell: { id: "bench" }, steps: [{ op: "home" }], instruction: "x" }), { kind: "play", cell: { id: "bench" }, steps: [{ op: "home" }], instruction: "x" });
   assert.deepEqual(checkCommand({ kind: "play", program_id: "p-1" }), { kind: "play", program_id: "p-1", instruction: "" });
 });
